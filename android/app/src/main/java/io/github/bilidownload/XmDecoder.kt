@@ -7,7 +7,7 @@ package io.github.bilidownload
  * and a 24-bit little-endian data offset at 0x0C.
  */
 internal object XmDecoder {
-    const val DAMAGED = "无法解析这个 XM 文件：文件可能损坏或格式不受支持。"
+    const val DAMAGED = "无法识别的 XM 加密音频文件。"
 
     private val MAGIC1 = byteArrayOf(0x69, 0x66, 0x6D, 0x74) // "ifmt"
     private val MAGIC2 = byteArrayOf(0xFE.toByte(), 0xFE.toByte(), 0xFE.toByte(), 0xFE.toByte())
@@ -22,21 +22,22 @@ internal object XmDecoder {
     fun isXm(head: ByteArray): Boolean =
         head.size >= 12 && matches(head, 0, MAGIC1) && matches(head, 8, MAGIC2)
 
-    fun decode(bytes: ByteArray): DecodedAudio {
-        if (!isXm(bytes)) throw BiliException(DAMAGED)
-        val type = String(bytes, 4, 4, Charsets.ISO_8859_1)
+    fun payload(head: ByteArray, size: Long): AudioPayload {
+        if (head.size < 0x10 || !isXm(head)) throw BiliException(DAMAGED)
+        val type = String(head, 4, 4, Charsets.ISO_8859_1)
         val extension = CONTAINERS[type] ?: throw BiliException(DAMAGED)
-        val key = bytes[0x0F].toInt() and 0xFF
-        val dataOffset = (bytes[0x0C].toInt() and 0xFF) or
-            ((bytes[0x0D].toInt() and 0xFF) shl 8) or
-            ((bytes[0x0E].toInt() and 0xFF) shl 16)
-        if (bytes.size <= 0x10) throw BiliException(DAMAGED)
-        val audio = bytes.copyOfRange(0x10, bytes.size)
-        if (dataOffset >= audio.size) throw BiliException(DAMAGED)
-        for (index in dataOffset until audio.size) {
-            audio[index] = (((audio[index].toInt() and 0xFF) - key) xor 0xFF).toByte()
+        val key = head[0x0F].toInt() and 0xFF
+        val dataOffset = (head[0x0C].toInt() and 0xFF) or
+            ((head[0x0D].toInt() and 0xFF) shl 8) or
+            ((head[0x0E].toInt() and 0xFF) shl 16)
+        val audioSize = size - 0x10
+        if (audioSize <= 0 || dataOffset > audioSize) throw BiliException(DAMAGED)
+        return AudioPayload(0x10, audioSize, extension = extension) { buffer, count, offset ->
+            val firstEncryptedByte = (dataOffset - offset).coerceIn(0, count.toLong()).toInt()
+            for (index in firstEncryptedByte until count) {
+                buffer[index] = (((buffer[index].toInt() and 0xFF) - key) xor 0xFF).toByte()
+            }
         }
-        return DecodedAudio(audio, extension, AudioSniff.codec(extension), 0)
     }
 
     private fun matches(bytes: ByteArray, offset: Int, magic: ByteArray): Boolean {

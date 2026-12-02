@@ -1,15 +1,21 @@
+using System.Buffers.Binary;
 using System.Text;
 
 namespace BiliDownload.Core;
 
 /// <summary>
-/// QQ 音乐 .qmc*/.tkm/.bkc*/QQ 十六进制扩展名 解密（QMCv1 静态密码）。
-/// 算法来源：docs/netease-research.md §B.2。带 QTag/尾部 key 及 QMCv2 EncV2（TEA 派生）的文件暂不支持，会给出明确提示。
+/// QQ 音乐 QMCv1 和带内嵌密钥的 QMCv2 解密。算法来源：docs/netease-research.md §B.2–B.3。
 /// </summary>
 public static class QmcDecoder
 {
-    private const byte FirstSegmentSize = 0x80;
+    public const string InvalidMessage = "无法解锁 QQ 音乐加密文件。文件可能已损坏或密钥无效。";
+
+    private const int FirstSegmentSize = 0x80;
     private const int SegmentSize = 5120;
+    private const int MaxQTagSize = 64 * 1024;
+    private const int LegacyKeySizeLimit = 0x400;
+    private const uint TeaDelta = 0x9E3779B9;
+    private const int TeaCycles = 16;
 
     private const string StaticCipherBoxHex =
         "77 48 32 73 DE F2 C0 C8 95 EC 30 B2 51 C3 E1 A0 9E E6 9D CF FA 7F 14 D1 CE B8 DC C3 4A 67 93 D6 " +
@@ -22,16 +28,19 @@ public static class QmcDecoder
         "06 5F 4D CF 3D 1A FE 20 77 E4 D9 DA F9 A4 2B 76 1C 71 DB 00 BC FD 0C 6C A5 47 F7 F6 00 79 4A 11";
 
     private static readonly byte[] StaticCipherBox = ParseHex(StaticCipherBoxHex);
-    private static readonly byte[] EncV2Prefix = Encoding.ASCII.GetBytes("QQMusic EncV2,Key:");
+    private static ReadOnlySpan<byte> EncV2Prefix => "QQMusic EncV2,Key:"u8;
+    private static ReadOnlySpan<byte> EncV2MixKey1 => "386ZJY!@#*$%^&)("u8;
+    private static ReadOnlySpan<byte> EncV2MixKey2 => "**#!(#$%&^a1cZ,T"u8;
+    private static ReadOnlySpan<byte> SimpleKey => [0x69, 0x56, 0x46, 0x38, 0x2B, 0x20, 0x15, 0x0B];
 
     /// <summary>文件名是否属于 QMC 家族。</summary>
     public static bool IsQmcName(string? fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName)) return false;
-        var name = Path.GetFileName(fileName).ToLowerInvariant();
-        var extension = Path.GetExtension(name);
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
         return extension.StartsWith(".qmc", StringComparison.Ordinal)
                || extension.StartsWith(".bkc", StringComparison.Ordinal)
+               || IsKeyedExtension(extension)
                || extension is ".tkm"
                || extension is ".666c6163" or ".6d7033" or ".6f6767" or ".6d3461" or ".776176";
     }
@@ -45,151 +54,259 @@ public static class QmcDecoder
     }
 
     /// <summary>QMCv1 静态密码为异或流，加密与解密相同。</summary>
-    public static void ApplyStaticCipher(Span<byte> audio)
+    public static void ApplyStaticCipher(Span<byte> audio) => ApplyStaticCipher(audio, 0);
+
+    public static void ApplyStaticCipher(Span<byte> audio, long offset)
     {
-        for (var i = 0; i < audio.Length; i++) audio[i] ^= StaticMask(i);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        for (var i = 0; i < audio.Length; i++) audio[i] ^= StaticMask(offset + i);
     }
 
     /// <summary>QMCv2 Map 流密码（异或流，加解密相同）。</summary>
-    public static void ApplyMapCipher(Span<byte> audio, ReadOnlySpan<byte> key)
+    public static void ApplyMapCipher(Span<byte> audio, ReadOnlySpan<byte> key) => ApplyMapCipher(audio, key, 0);
+
+    public static void ApplyMapCipher(Span<byte> audio, ReadOnlySpan<byte> key, long offset)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
         if (key.Length == 0) throw new ArgumentException("QMC 密钥不能为空", nameof(key));
         for (var i = 0; i < audio.Length; i++)
         {
-            var offset = (long)i;
-            if (offset > 0x7FFF) offset %= 0x7FFF;
-            var index = (int)((offset * offset + 71214) % key.Length);
-            audio[i] ^= Rotate(key[index], index & 7);
+            var position = offset + i;
+            if (position > 0x7FFF) position %= 0x7FFF;
+            var index = (int)((position * position + 71214) % key.Length);
+            var shift = ((index & 7) + 4) % 8;
+            audio[i] ^= (byte)(((key[index] << shift) | (key[index] >> shift)) & 0xFF);
         }
     }
 
     /// <summary>QMCv2 RC4 分段流密码（异或流，加解密相同）。</summary>
-    public static void ApplyRc4Cipher(Span<byte> audio, ReadOnlySpan<byte> key)
+    public static void ApplyRc4Cipher(Span<byte> audio, ReadOnlySpan<byte> key) => ApplyRc4Cipher(audio, key, 0);
+
+    public static void ApplyRc4Cipher(Span<byte> audio, ReadOnlySpan<byte> key, long offset)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
         if (key.Length == 0) throw new ArgumentException("QMC 密钥不能为空", nameof(key));
-        var length = key.Length;
-        var state = new byte[length];
-        for (var i = 0; i < length; i++) state[i] = (byte)i;
-        var j = 0;
-        for (var i = 0; i < length; i++)
-        {
-            j = (state[i] + j + key[i % length]) % length;
-            (state[i], state[j]) = (state[j], state[i]);
-        }
-
-        var hash = 1u;
-        for (var i = 0; i < length; i++)
-        {
-            var value = key[i];
-            if (value == 0) continue;
-            var next = (uint)((hash * (ulong)value) & 0xFFFFFFFF);
-            if (next == 0 || next <= hash) break;
-            hash = next;
-        }
-
-        var first = Math.Min(audio.Length, (int)FirstSegmentSize);
-        var offset = 0;
-        for (var i = 0; i < first; i++) audio[i] ^= key[GetSegmentKey(key, hash, offset + i)];
-        if (first >= audio.Length) return;
-
-        offset = first;
-        var segment = offset / SegmentSize;
-        var skip = offset % SegmentSize + GetSegmentKey(key, hash, segment);
-        var scratch = (byte[])state.Clone();
-        var sj = 0;
-        var sk = 0;
-        var outputIndex = first;
-        for (var step = -skip; step < audio.Length - first; step++)
-        {
-            sj = (sj + 1) % length;
-            sk = (scratch[sj] + sk) % length;
-            (scratch[sk], scratch[sj]) = (scratch[sj], scratch[sk]);
-            if (step >= 0) audio[outputIndex++] ^= scratch[(scratch[sj] + scratch[sk]) % length];
-        }
+        new Rc4Cipher(key.ToArray()).Apply(audio, offset);
     }
 
-    /// <summary>由尾部 key 文本派生密钥（base64；EncV2 前缀暂不支持）。</summary>
+    /// <summary>由尾部 Base64 文本派生 QMCv2 密钥，包含 EncV2 封装。</summary>
     public static byte[] DeriveKey(string keyText)
     {
-        if (string.IsNullOrWhiteSpace(keyText))
-            throw new BiliException(EncryptedAudio.UnsupportedMessage, BiliErrorKind.Unknown);
-        byte[] raw;
+        if (string.IsNullOrWhiteSpace(keyText)) throw Invalid();
         try
         {
-            raw = Convert.FromBase64String(keyText.Trim());
+            var raw = Convert.FromBase64String(keyText.Trim().TrimEnd('\0'));
+            if (raw.AsSpan().StartsWith(EncV2Prefix))
+            {
+                var firstLayer = DecryptTencentTea(raw.AsSpan(EncV2Prefix.Length), EncV2MixKey1);
+                var innerKey = DecryptTencentTea(firstLayer, EncV2MixKey2);
+                raw = Convert.FromBase64String(Encoding.ASCII.GetString(innerKey).TrimEnd('\0'));
+            }
+
+            const int prefixLength = 8;
+            if (raw.Length < prefixLength + 16) throw Invalid();
+            var prefix = raw.AsSpan(0, prefixLength);
+            Span<byte> teaKey = stackalloc byte[16];
+            for (var i = 0; i < prefixLength; i++)
+            {
+                teaKey[i * 2] = SimpleKey[i];
+                teaKey[i * 2 + 1] = prefix[i];
+            }
+
+            var suffix = DecryptTencentTea(raw.AsSpan(prefixLength), teaKey);
+            suffix.CopyTo(raw.AsSpan(prefixLength));
+            return raw.AsSpan(0, prefixLength + suffix.Length).ToArray();
         }
         catch (FormatException)
         {
-            throw new BiliException(EncryptedAudio.UnsupportedMessage, BiliErrorKind.Unknown);
+            throw Invalid();
         }
-
-        if (raw.Length >= EncV2Prefix.Length && raw.AsSpan(0, EncV2Prefix.Length).SequenceEqual(EncV2Prefix))
-            throw new BiliException(EncryptedAudio.QmcV2UnsupportedMessage, BiliErrorKind.Unknown);
-        if (raw.Length < 16)
-            throw new BiliException(EncryptedAudio.UnsupportedMessage, BiliErrorKind.Unknown);
-        return raw;
     }
 
     /// <summary>解密 QMC 文件，输出明文音频。</summary>
     public static DecodedAudio Decode(Stream input, Stream output, string? fileName)
     {
-        var file = EncryptedAudio.ReadAllBytes(input);
-        if (file.Length < 16)
-            throw new BiliException(EncryptedAudio.UnsupportedMessage, BiliErrorKind.Unknown);
-
-        var name = Path.GetFileName(fileName ?? "").ToLowerInvariant();
-        var tailText = file.Length >= 4 ? Encoding.ASCII.GetString(file, file.Length - 4, 4) : "";
-
-        if (tailText == "STag")
+        using var bufferedInput = EncryptedAudio.BufferUnseekable(input);
+        input = bufferedInput ?? input;
+        var extension = Path.GetExtension(fileName ?? "").ToLowerInvariant();
+        if (extension == ".mflach") throw KeyUnavailable();
+        var (audioLength, key) = ReadFooter(input, IsKeyedExtension(extension));
+        EncryptedAudio.AudioTransform transform = key switch
         {
-            // 只有 STag 没有密钥，属于不支持的新格式。
-            throw new BiliException(EncryptedAudio.UnsupportedMessage, BiliErrorKind.Unknown);
-        }
+            null => ApplyStaticCipher,
+            { Length: > 300 } => new Rc4Cipher(key).Apply,
+            _ => (chunk, offset) => ApplyMapCipher(chunk, key, offset)
+        };
 
-        if (tailText == "QTag")
-        {
-            // QTag 尾部密钥必须经过 QmcDeriveKey（TEA）派生，属于暂未实现的 QMCv2 能力。
-            throw new BiliException(EncryptedAudio.QmcV2UnsupportedMessage, BiliErrorKind.Unknown);
-        }
-
-        var keySize = ReadUInt32LittleEndian(file, file.Length - 4);
-        if (keySize is > 0 and < 0x400)
-        {
-            // 老式尾部 key 同样需要 QmcDeriveKey（TEA）派生；与 QTag 一样明确提示而不是输出错误音频。
-            throw new BiliException(EncryptedAudio.QmcV2UnsupportedMessage, BiliErrorKind.Unknown);
-        }
-
-        // 无尾部密钥：整文件按 QMCv1 静态密码异或（offset 从 0 开始）。
-        var audio = file.AsSpan().ToArray();
-        ApplyStaticCipher(audio);
-
-        var extension = NcmDecoder.SniffExtension(audio.AsSpan(0, Math.Min(audio.Length, 16)))
-                        ?? EncryptedAudio.ExtensionFromName(name, ".mp3");
-        output.Write(audio);
-        return new DecodedAudio(extension, NcmDecoder.CodecFromExtension(extension), 0, audio.Length,
-            new MusicTags(""), null, "");
+        input.Position = 0;
+        var audioExtension = EncryptedAudio.CopyAudio(input, output, audioLength, InvalidMessage,
+            transform, requireAudioHeader: key is not null) ?? EncryptedAudio.ExtensionFromName(fileName, ".mp3");
+        return EncryptedAudio.AudioResult(audioExtension, audioLength);
     }
 
-    private static byte Rotate(byte value, int bits)
+    private static (long AudioLength, byte[]? Key) ReadFooter(Stream input, bool requiresKey)
     {
-        var shift = (bits + 4) % 8;
-        return shift == 0 ? value : (byte)(((value << shift) | (value >> (8 - shift))) & 0xFF);
+        var length = input.Length;
+        if (length < 16) throw Invalid();
+        Span<byte> footer = stackalloc byte[8];
+        input.Position = length - footer.Length;
+        if (input.ReadAtLeast(footer, footer.Length, false) != footer.Length) throw Invalid();
+
+        var marker = footer[4..];
+        if (marker.SequenceEqual("STag"u8)) throw KeyUnavailable();
+
+        var hasQTag = marker.SequenceEqual("QTag"u8);
+        var footerSize = hasQTag ? 8 : 4;
+        var keySize = hasQTag
+            ? BinaryPrimitives.ReadUInt32BigEndian(footer)
+            : BinaryPrimitives.ReadUInt32LittleEndian(marker);
+        if (!hasQTag && (keySize == 0 || keySize >= LegacyKeySizeLimit))
+        {
+            if (requiresKey) throw Invalid();
+            return (length, null);
+        }
+
+        var audioLength = length - footerSize - keySize;
+        if (keySize is 0 or > MaxQTagSize || audioLength <= 0) throw Invalid();
+
+        var keyText = new byte[(int)keySize];
+        input.Position = audioLength;
+        if (input.ReadAtLeast(keyText, keyText.Length, false) != keyText.Length) throw Invalid();
+
+        var keyEnd = hasQTag ? keyText.AsSpan().IndexOf((byte)',') : keyText.Length;
+        if (keyEnd <= 0) throw Invalid();
+        return (audioLength, DeriveKey(Encoding.ASCII.GetString(keyText, 0, keyEnd)));
     }
 
-    private static int GetSegmentKey(ReadOnlySpan<byte> key, uint hash, long id)
+    private static bool IsKeyedExtension(string extension) =>
+        extension is ".mflac" or ".mflac0" or ".mgg" or ".mgg0" or ".mgg1" or ".mggl";
+
+    // Tencent TEA chains the current ciphertext with the previous decrypted intermediate block.
+    private static byte[] DecryptTencentTea(ReadOnlySpan<byte> input, ReadOnlySpan<byte> key)
     {
-        var seed = key[(int)(id % key.Length)];
-        var denominator = (double)(id + 1) * seed;
-        if (denominator == 0) return 0;
-        var index = (long)(hash / denominator * 100);
-        return (int)(index % key.Length);
+        if (input.Length < 16 || input.Length % 8 != 0) throw Invalid();
+
+        var key0 = BinaryPrimitives.ReadUInt32BigEndian(key);
+        var key1 = BinaryPrimitives.ReadUInt32BigEndian(key[4..]);
+        var key2 = BinaryPrimitives.ReadUInt32BigEndian(key[8..]);
+        var key3 = BinaryPrimitives.ReadUInt32BigEndian(key[12..]);
+        var plain = new byte[input.Length];
+        ulong previousCiphertext = 0;
+        ulong previousMixed = 0;
+        for (var offset = 0; offset < input.Length; offset += 8)
+        {
+            var ciphertext = BinaryPrimitives.ReadUInt64BigEndian(input[offset..]);
+            var mixed = DecryptTeaBlock(ciphertext ^ previousMixed, key0, key1, key2, key3);
+            BinaryPrimitives.WriteUInt64BigEndian(plain.AsSpan(offset), mixed ^ previousCiphertext);
+            previousCiphertext = ciphertext;
+            previousMixed = mixed;
+        }
+
+        var bodyStart = 1 + (plain[0] & 7) + 2;
+        var bodyEnd = plain.Length - 7;
+        if (bodyStart > bodyEnd || plain.AsSpan(bodyEnd).IndexOfAnyExcept((byte)0) >= 0) throw Invalid();
+        return plain.AsSpan(bodyStart, bodyEnd - bodyStart).ToArray();
     }
 
-    private static uint ReadUInt32LittleEndian(byte[] buffer, int offset) =>
-        (uint)(buffer[offset] | buffer[offset + 1] << 8 | buffer[offset + 2] << 16 | buffer[offset + 3] << 24);
+    private static ulong DecryptTeaBlock(ulong block, uint key0, uint key1, uint key2, uint key3)
+    {
+        unchecked
+        {
+            var left = (uint)(block >> 32);
+            var right = (uint)block;
+            var sum = TeaDelta * TeaCycles;
+            for (var cycle = 0; cycle < TeaCycles; cycle++)
+            {
+                right -= ((left << 4) + key2) ^ (left + sum) ^ ((left >> 5) + key3);
+                left -= ((right << 4) + key0) ^ (right + sum) ^ ((right >> 5) + key1);
+                sum -= TeaDelta;
+            }
+            return ((ulong)left << 32) | right;
+        }
+    }
 
-    private static uint ReadUInt32BigEndian(byte[] buffer, int offset) =>
-        (uint)(buffer[offset] << 24 | buffer[offset + 1] << 16 | buffer[offset + 2] << 8 | buffer[offset + 3]);
+    private sealed class Rc4Cipher
+    {
+        private readonly byte[] _key;
+        private readonly byte[] _state;
+        private readonly byte[] _scratch;
+        private readonly uint _hash = 1;
+
+        public Rc4Cipher(byte[] key)
+        {
+            _key = key;
+            _state = new byte[key.Length];
+            _scratch = new byte[key.Length];
+            for (var i = 0; i < key.Length; i++) _state[i] = unchecked((byte)i);
+
+            var j = 0;
+            for (var i = 0; i < key.Length; i++)
+            {
+                j = (_state[i] + j + key[i]) % key.Length;
+                (_state[i], _state[j]) = (_state[j], _state[i]);
+            }
+
+            foreach (var value in key)
+            {
+                if (value == 0) continue;
+                var next = unchecked(_hash * value);
+                if (next <= _hash) break;
+                _hash = next;
+            }
+        }
+
+        public void Apply(Span<byte> audio, long offset)
+        {
+            if (offset < FirstSegmentSize)
+            {
+                var firstLength = Math.Min(audio.Length, FirstSegmentSize - (int)offset);
+                for (var i = 0; i < firstLength; i++)
+                {
+                    var index = GetSegmentKey(offset + i);
+                    if (index >= 0) audio[i] ^= _key[index];
+                }
+                audio = audio[firstLength..];
+                offset += firstLength;
+            }
+
+            while (!audio.IsEmpty)
+            {
+                var withinSegment = (int)(offset % SegmentSize);
+                var length = Math.Min(audio.Length, SegmentSize - withinSegment);
+                var skip = withinSegment + Math.Max(0, GetSegmentKey(offset / SegmentSize));
+                ApplySegment(audio[..length], skip);
+                audio = audio[length..];
+                offset += length;
+            }
+        }
+
+        private void ApplySegment(Span<byte> audio, int skip)
+        {
+            _state.CopyTo(_scratch, 0);
+            var j = 0;
+            var k = 0;
+            var length = _scratch.Length;
+            for (var i = -skip; i < audio.Length; i++)
+            {
+                j = (j + 1) % length;
+                k = (_scratch[j] + k) % length;
+                (_scratch[j], _scratch[k]) = (_scratch[k], _scratch[j]);
+                if (i >= 0) audio[i] ^= _scratch[(_scratch[j] + _scratch[k]) % length];
+            }
+        }
+
+        private int GetSegmentKey(long id)
+        {
+            var seed = _key[(int)(id % _key.Length)];
+            if (seed == 0) return -1;
+            var index = (long)(_hash / ((id + 1.0) * seed) * 100);
+            return (int)(index % _key.Length);
+        }
+    }
+
+    private static BiliException Invalid() => new(InvalidMessage, BiliErrorKind.Unknown);
+
+    private static BiliException KeyUnavailable() => new(EncryptedAudio.QmcKeyUnavailableMessage, BiliErrorKind.Unknown);
 
     private static byte[] ParseHex(string text) => Convert.FromHexString(text.Replace(" ", ""));
 }

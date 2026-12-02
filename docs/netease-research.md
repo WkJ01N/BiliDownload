@@ -346,9 +346,9 @@ FF F1          -> aac
 2. **加密-解密往返**：在测试代码里实现 `EncryptNcm`（A.4 的逆过程，35 行左右），用固定 keyData/固定元数据/固定音频生成样本（即 KAT-3），断言解码结果逐字节相等 + 元数据对象相等；再随机化 keyData 长度(1..32)、metaLen=0、coverFrameLen 变体跑 property test。
 3. **真实文件冒烟**：把 `taurusxin/ncmdump/test/test.ncm`（474,617B）放进 testdata，断言：输出首字节是 `ID3` 或 `fLaC`、输出长度 = 文件长度 - audioStart、能解析出音频标签；再与 taurusxin 的 ncmdump 可执行文件（或 unlock-music CLI）比对输出 sha256（CI 外跑一次即可）。
 
-## A.9 `.uc`（网易云 App 缓存，可选，不在 MVP）
+## A.9 `.uc`（网易云 App 缓存）
 
-- unlock-music 有 `src/decrypt/ncmcache.ts`（`.uc` 文件，固定 996 字节头部的缓存格式）。⚠️ 未展开研究；若要做，读该文件即可（体积小、逻辑简单）。
+- 将整个文件逐字节异或 `0xA3`，再从解密后的音频头确定扩展名。参考 [unlock-music 的缓存解密实现](https://git.dov.moe/Mirror/unlock-music/compare/83124ee4bf..c4f07f08dc773c267491bbf78e3d48bf230569c1?show-outdated=&style=split&whitespace=ignore-eol)。
 - BiliDownload 作为下载器抓不到 App 缓存，**建议直接不做**。
 
 ---
@@ -363,7 +363,7 @@ FF F1          -> aac
 | 扩展名 | 平台/来源 | 容器 | unlock-music 支持 |
 |---|---|---|---|
 | `.ncm` | 网易云音乐 | mp3/flac | ✅ 完整 |
-| `.uc` | 网易云 App 缓存 | 自定义 996B 头 | ✅（`ncmcache.ts`，浏览器版有条件限制） |
+| `.uc` | 网易云 App 缓存 | 全文件 XOR `0xA3` | ✅（`ncmcache.ts`） |
 | `.qmc0/.qmc3` | QQ 音乐 Android | mp3 | ✅（v2 优先，失败降级 v1） |
 | `.qmc2/.qmc4/.qmc6/.qmc8` | QQ 音乐 Android | ogg | ✅ 同上 |
 | `.qmcflac` / `.qmcogg` | QQ 音乐 | flac / ogg | ✅ 同上 |
@@ -377,7 +377,7 @@ FF F1          -> aac
 | `.tm2/.tm6` | QQ 音乐 iOS | m4a（仅改头） | ✅ |
 | `.kwm` | 酷我音乐 | mp3/flac/aac 等 | ✅ |
 | `.xm`（以及伪装成 `.wav/.mp3/.flac/.m4a` 的虾米文件） | 虾米音乐 | 多种 | ✅ |
-| `.kgm/.kgma/.vpr` | 酷狗音乐 | 多种 | ✅（依赖 WASM/外部 `@jixun/kugou-crypto`，算法不在本仓库） |
+| `.kgm/.kgma/.vpr` | 酷狗音乐 | 多种 | ✅ v3 密钥槽 1 可纯代码离线解锁 |
 | `.ofl_en` | JOOX Music（QQ 音乐海外版） | ? | ✅（`joox.ts`，本报告未展开） |
 | `.x2m/.x3m` | 喜马拉雅 Android | ? | ✅（`x2m.ts`，未展开） |
 | `.mg3d` | 咪咕音乐 | wav | ✅（`mg3d.ts`，未展开） |
@@ -509,7 +509,7 @@ return rawDec.subarray(0, 8 + sub.length);                      // 5) 前 8 字�
   encrypt：`sum=0; repeat rounds/2: sum+=delta; v0 += ((v1<<4)+k0) ^ (v1+sum) ^ ((v1>>>5)+k1); v1 += ((v0<<4)+k2) ^ (v0+sum) ^ ((v0>>>5)+k3);`
   decrypt：`sum = delta*rounds/2; repeat rounds/2: v1 -= ((v0<<4)+k2) ^ (v0+sum) ^ ((v0>>>5)+k3); v0 -= ((v1<<4)+k0) ^ (v1+sum) ^ ((v1>>>5)+k1); sum-=delta;`
 - `simpleKey` 固定值（`simpleMakeKey(106,8)`，建议直接作为常量，避免浮点差异）：
-  `0x9A, 0x2F, 0x25, 0x59, 0x46, 0xA1, 0xF1, 0xA8` —— ⚠️ 该 8 字节为推导值（`tan` 运算），实现前请用一次自检打印核对；如不符，请严格按公式 `0xff & |tan(106+i*0.1)|*100` 复算。
+  `0x69, 0x56, 0x46, 0x38, 0x2B, 0x20, 0x15, 0x0B`。见 [unlock-music 的密钥派生测试向量](https://git.edik.cn/github/unlock-music/commit/a9aaa40ec48a75967882ef95951bf4f7fccf7a9d)。
 
 ### 3) 两套流密码（`QmcMapCipher` / `QmcRC4Cipher`，见 `qmc_cipher.ts`）
 - `QmcMapCipher(key)`（派生 key 长度 ≤ 300）：
@@ -583,12 +583,11 @@ audio = file[0x10..]；for cur = dataOffset .. audio.Length-1: audio[cur] = (aud
 
 **实现工作量**：0.5 人日。
 
-## B.7 `.kgm/.kgma/.vpr`（酷狗）——❌ 不建议做
+## B.7 `.kgm/.kgma/.vpr`（酷狗）
 
 - 魔数：`VprHeader = [0x05,0x28,0xBC,0x96,0xE9,0xE4,0x5A,0x43,0x91,0xAA,0xBD,0xD0,0x7A,0xF5,0x36,0x31]`，`KgmHeader = [0x7C,0xD5,0x32,0xEB,0x86,0x02,0x7F,0x4B,0xA8,0xAF,0xA6,0x8E,0x0F,0xFF,0x99,0x14]`。
-- `headerLen = u32LE(file[0x10..0x14])`；`key1 = file[0x1C..0x2C] + [0]`；`audio = file[headerLen..]`。
-- 逐字节变换函数 `decryptKgmByteAtOffsetV2` / `decryptVprByteAtOffset` 在外部 npm 包 `@jixun/kugou-crypto`（作者 jixunmoe）中，**不在 unlock-music 本仓库**——移植 C#/Kotlin 需要额外逆向/翻译该包（含多组密钥表与 MD5/RC4 派生）。
-- 工作量 2–4 人日且法规/维护风险高，**建议不做**。
+- v3 头部的小端字段依次为音频偏移量（`0x10`）、加密版本（`0x14`）和密钥槽号（`0x18`），文件密钥位于 `0x2C..0x3B`。KGM 和 VPR 的 v3 密钥槽 1 共用解密算法，可以纯代码、流式处理，并用固定的合成密文和明文做离线校验。参考 [Kotlin 实现](https://github.com/Brayn-Studio/freenote/blob/main/app/src/main/java/com/ncmdecrypt/MusicDecoder.kt#L984-L1044) 和 [Rust 实现](https://github.com/Aaron-gx/KGG-Decryptor/blob/main/tauri-app/src-tauri/src/formats.rs#L70-L136)。
+- 其他版本和密钥槽会显示中文错误。v4 的实现依赖额外的密钥表，v5 需要酷狗客户端数据库中的逐曲密钥，超出文件自身可提供的材料。
 
 ## B.8 其它格式（一句话结论）
 - `.tm0/.tm3/.tm2/.tm6`：只把文件头前 8 字节改成 `00 00 00 20 66 74 79 70`（"ftyp" 头）即得明文（`tm.ts`）。
@@ -603,7 +602,8 @@ audio = file[0x10..]；for cur = dataOffset .. audio.Length-1: audio[cur] = (aud
 | Phase 2（建议） | QMCv1 静态（qmc0/qmc3/qmcflac/qmcogg/tkm/bkc*/hex 名） | +0.5–1 人日 | 覆盖 QQ 音乐**存量老文件**；一段常量表 + 异或，成本极低 |
 | Phase 3（可选） | KWM + XM | +1–1.5 人日 | 酷我/虾米用户少但实现简单，边际成本低 |
 | Phase 4（需求驱动） | QMCv2（mflac/mgg/mggl/qmc 新格式） | 3–5 人日 | QQ 音乐 2022+ 下载主力格式；需要 TEA+RC4+Map 三件套与真实样本回归，**先确认需求再做** |
-| 不做 | KGM/VPR、mflach、mg3d/x2m/ofl_en/mmp4/.uc | — | 依赖外部包 / 平台边缘化 / 无样本 |
+| 已实现 | .uc、KGM/KGMA/VPR v3 密钥槽 1 | — | 支持纯代码离线解锁，并有固定的自测样本 |
+| 暂未实现 | 其他 KGM/VPR 版本和密钥槽、mflach、mg3d/x2m/ofl_en/mmp4 | — | 需要额外密钥材料或独立验证 |
 
 > 结论：对"网易云音乐下载"这个主诉，**NCM 单独就够**；其余格式属于"顺带解锁"的增强，建议按上表分阶段，且解码器统一为一个 `IEncryptedAudioDecoder` 接口 + `{扩展名 → decoder}` 注册表，便于后续增量。
 

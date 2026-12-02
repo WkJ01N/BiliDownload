@@ -368,6 +368,10 @@ public static class NcmDecoder
         if (head.Length >= 4 && head[..4].SequenceEqual("OggS"u8)) return ".ogg";
         if (head.Length >= 8 && head[4..8].SequenceEqual("ftyp"u8)) return ".m4a";
         if (head.Length >= 4 && head[..4].SequenceEqual("RIFF"u8)) return ".wav";
+        if (head.StartsWith("MAC "u8)) return ".ape";
+        if (head.StartsWith("FRM8"u8)) return ".dff";
+        ReadOnlySpan<byte> asfPrefix = [0x30, 0x26, 0xB2, 0x75];
+        if (head.Length >= 8 && head.StartsWith(asfPrefix)) return ".wma";
         if (head.Length >= 2 && head[0] == 0xFF && (head[1] & 0xF6) == 0xF0) return ".aac";
         if (head.Length >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0) return ".mp3";
         return null;
@@ -399,6 +403,8 @@ public static class NcmDecoder
         ".ogg" => "OGG",
         ".aac" => "AAC",
         ".ape" => "APE",
+        ".wma" => "WMA",
+        ".dff" => "DFF",
         _ => "Unknown"
     };
 

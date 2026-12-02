@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -169,23 +170,77 @@ public sealed class NeteaseTests
         Assert.True(cipher.SequenceEqual(data));
     }
 
-    [Fact]
-    public void QmcQTagTailKeyIsRejectedWithClearMessage()
-    {
-        // QTag 尾部 key 必须经过 QmcDeriveKey（TEA）派生，属于暂未支持的 QMCv2 能力；
-        // 这里确认解码器给出明确提示，而不是输出无法播放的“已解锁”音频。
-        var key = new byte[16];
-        for (var i = 0; i < key.Length; i++) key[i] = (byte)(0x40 + i);
-        var keyText = Convert.ToBase64String(key);
-        var file = new byte[64]
-            .Concat(Encoding.ASCII.GetBytes(keyText))
-            .Concat(BigEndian((uint)keyText.Length))
-            .Concat(Encoding.ASCII.GetBytes("QTag"))
-            .ToArray();
+    // Fixed synthetic known answers computed from unlock-music's QMCv2 format.
+    private const string QmcMapKeyHex = "172a3d506376899cafc2d5e8fb0e2134475a6d8093a6b9cc";
+    private const string QmcMapKeyText = "Fyo9UGN2iZxeCyXmIMRhK2F5Ka3j8rSHBQ/yC3TVeyGR/hY/CaXESQ==";
+    private const string QmcMapEncV2KeyText =
+        "UVFNdXNpYyBFbmNWMixLZXk6/UgKbjocHn4C40+xwLuC/zxN7DZpfQMTrpqPn7/P83zSxnHY90PV9qorqc7Yn2RG" +
+        "0F4VOavFByTS7qivWSTBTQXiKDQbyJxBAfVPtuSKxz5fbthcgCVprQ==";
+    private const string QmcRc4KeyText =
+        "Eluk7TeAyRMJQRU0LWVZ9AOIog+GJbZLU9jhLLSIW+a7Ow/sjQvuusiV4figNbIOXqA0UogW9ct+/8GN95sbqtJ" +
+        "pMcmyoppzbhBqUe1tuz6d3OTteAPpt/VQTLeLR5JDGNqi8VPtJ7BCZpmYigqjJF2EUtPMqEl9/F2c0QqSJllfQcl" +
+        "CT2alZ5ewsVKej3L0r08vw/o5iaO+ks4vMk2+80JP8Ic0mS/plYO3KzFZczjgEVSiQBJE2gHrjQ/dCivW9eD0Paz" +
+        "TExKLswLg9k2d0h7ygF7oKzz6RMmHkweOeLMsaIKou0sAnsrIhz9GsuVLQa6ql0XLd2jNZWlBD072bXCXqppMN" +
+        "3X78/TDSqVpOP7Jpg1ol+q3C9vbWC8fJfzBmbNJAoRHKN4sl7gPtyCF1URTNbP5p1KGtOH6FePSQP2o8OyzPBnKOTimHy7HjU9R";
+    private const string KgmV3HeaderHex =
+        "7cd532eb86027f4ba8afa68e0fff991440000000030000000100000000000000000000000000000000000000" +
+        "000102030405060708090a0b0c0d0e0f00000000";
 
+    [Theory]
+    [InlineData(QmcMapKeyText, false)]
+    [InlineData(QmcMapEncV2KeyText, true)]
+    public void QmcV2MapKnownAnswerAndRoundTrip(string keyText, bool qTag)
+    {
+        var key = QmcDecoder.DeriveKey(keyText);
+        Assert.Equal(Hex(QmcMapKeyHex), key);
+        var audio = AudioFixture("OggS"u8);
+        var encrypted = audio.ToArray();
+        QmcDecoder.ApplyMapCipher(encrypted, key);
+        Assert.Equal("49e7e3096fd37a3639336fe3de65592627db7d05d1595bc7e0bba60713ca0ef2",
+            HexOf(SHA256.HashData(encrypted)));
+
+        using var input = new MemoryStream(QmcWithFooter(encrypted, keyText, qTag));
+        using var output = new MemoryStream();
+        var decoded = EncryptedAudio.Unlock(input, output, "song.MGG1");
+        Assert.Equal(".ogg", decoded.Extension);
+        Assert.Equal(audio.Length, decoded.AudioBytes);
+        Assert.Equal(audio, output.ToArray());
+    }
+
+    [Fact]
+    public void QmcV2Rc4KnownAnswerAndRoundTripAcrossSegments()
+    {
+        var key = QmcDecoder.DeriveKey(QmcRc4KeyText);
+        Assert.Equal(Enumerable.Range(0, 320).Select(i => (byte)((i * 73 + 17) % 255 + 1)), key);
+        var audio = AudioFixture("fLaC"u8);
+        var encrypted = audio.ToArray();
+        QmcDecoder.ApplyRc4Cipher(encrypted, key);
+        Assert.Equal("5a07fd97c65ae739aec6f44173ca92724a624d806802f99a28b579027d1109b5",
+            HexOf(SHA256.HashData(encrypted)));
+
+        using var input = new MemoryStream(QmcWithFooter(encrypted, QmcRc4KeyText, false));
+        using var output = new MemoryStream();
+        var decoded = EncryptedAudio.Unlock(input, output, "song.mflac0");
+        Assert.Equal(".flac", decoded.Extension);
+        Assert.Equal(audio.Length, decoded.AudioBytes);
+        Assert.Equal(audio, output.ToArray());
+    }
+
+    [Fact]
+    public void QmcV2RejectsCorruptFooter()
+    {
+        var file = QmcWithFooter(new byte[64], "!invalid base64!", true);
+        using var output = new MemoryStream();
         var error = Assert.Throws<BiliException>(() =>
-            QmcDecoder.Decode(new MemoryStream(file), new MemoryStream(), "song.qmc0"));
-        Assert.Contains("QMCv2", error.Message);
+            EncryptedAudio.Unlock(new MemoryStream(file), output, "song.mflac"));
+        Assert.Equal(QmcDecoder.InvalidMessage, error.Message);
+        Assert.Equal(0, output.Length);
+
+        file.AsSpan(file.Length - 8, 4).Fill(0xff);
+        error = Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream(file), output, "song.mflac"));
+        Assert.Equal(QmcDecoder.InvalidMessage, error.Message);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]
@@ -195,16 +250,16 @@ public sealed class NeteaseTests
         Encoding.ASCII.GetBytes("STag").CopyTo(file, 28);
         var error = Assert.Throws<BiliException>(() =>
             QmcDecoder.Decode(new MemoryStream(file), new MemoryStream(), "song.qmc0"));
-        Assert.Equal(EncryptedAudio.UnsupportedMessage, error.Message);
+        Assert.Equal(EncryptedAudio.QmcKeyUnavailableMessage, error.Message);
     }
 
     [Fact]
-    public void QmcV2KeyIsRejectedWithClearMessage()
+    public void QmcV2RejectsTruncatedEncV2Key()
     {
         var raw = Encoding.ASCII.GetBytes("QQMusic EncV2,Key:" + "aaaaaaaa");
         var keyText = Convert.ToBase64String(raw);
         var error = Assert.Throws<BiliException>(() => QmcDecoder.DeriveKey(keyText));
-        Assert.Contains("QMCv2", error.Message);
+        Assert.Equal(QmcDecoder.InvalidMessage, error.Message);
     }
 
     [Fact]
@@ -217,6 +272,12 @@ public sealed class NeteaseTests
         Assert.True(QmcDecoder.IsQmcName("song.bkcflac"));
         Assert.True(QmcDecoder.IsQmcName("song.bkcmp3"));
         Assert.True(QmcDecoder.IsQmcName("song.666c6163"));
+        Assert.True(QmcDecoder.IsQmcName("song.MFLAC"));
+        Assert.True(QmcDecoder.IsQmcName("song.mflac0"));
+        Assert.True(QmcDecoder.IsQmcName("song.mgg"));
+        Assert.True(QmcDecoder.IsQmcName("song.mgg0"));
+        Assert.True(QmcDecoder.IsQmcName("song.mgg1"));
+        Assert.True(QmcDecoder.IsQmcName("song.mggl"));
         Assert.False(QmcDecoder.IsQmcName("song.mp3"));
         Assert.False(QmcDecoder.IsQmcName("bkc_demo.mp3"));
     }
@@ -256,7 +317,7 @@ public sealed class NeteaseTests
         var keyText = "123456789";
         var predef = Encoding.ASCII.GetBytes("MoOtOiTvINGwd2E6n0E1i7L5t2IoOoNk");
 
-        var plain = Encoding.ASCII.GetBytes("ID3fake-kwm-audio-" + new string('z', 100));
+        var plain = AudioFixture("ID3"u8);
         var file = new byte[0x400 + plain.Length];
         Encoding.ASCII.GetBytes("yeelion-kuwo-tme").CopyTo(file, 0);
         for (var i = 0; i < 8; i++) file[0x18 + i] = (byte)(keyValue >> (8 * i));
@@ -286,7 +347,7 @@ public sealed class NeteaseTests
     [Fact]
     public void XmRoundTrips()
     {
-        var plain = Encoding.ASCII.GetBytes("ID3fake-xm-audio-" + new string('w', 61));
+        var plain = AudioFixture("ID3"u8);
         const byte key = 0x5A;
         var file = new byte[0x10 + plain.Length];
         Encoding.ASCII.GetBytes("ifmt").CopyTo(file, 0);
@@ -326,6 +387,7 @@ public sealed class NeteaseTests
     {
         Assert.True(EncryptedAudio.IsEncrypted("song.ncm", "CTENFDAM"u8));
         Assert.True(EncryptedAudio.IsEncrypted("song.qmcflac", ReadOnlySpan<byte>.Empty));
+        Assert.True(EncryptedAudio.IsEncrypted("song.UC", ReadOnlySpan<byte>.Empty));
         Assert.True(EncryptedAudio.IsEncrypted("song.kwm", Encoding.ASCII.GetBytes("yeelion-kuwo-tme")));
         Assert.False(EncryptedAudio.IsEncrypted("song.mp3", "ID3"u8));
         Assert.False(EncryptedAudio.IsEncrypted("song.ncm", ReadOnlySpan<byte>.Empty));
@@ -341,6 +403,91 @@ public sealed class NeteaseTests
         var damaged = Assert.Throws<BiliException>(() =>
             EncryptedAudio.Unlock(new MemoryStream(Encoding.ASCII.GetBytes("CTENFDAM")), new MemoryStream(), "bad.ncm"));
         Assert.Equal(NcmDecoder.DamagedMessage, damaged.Message);
+    }
+
+    [Theory]
+    [InlineData("ID3", ".mp3")]
+    [InlineData("fLaC", ".flac")]
+    [InlineData("OggS", ".ogg")]
+    public void NeteaseUcRoundTripsAndSniffsAudio(string header, string extension)
+    {
+        var audio = AudioFixture(Encoding.ASCII.GetBytes(header));
+        var encrypted = audio.Select(value => (byte)(value ^ 0xA3)).ToArray();
+        using var output = new MemoryStream();
+        var decoded = EncryptedAudio.Unlock(new MemoryStream(encrypted), output, "track.UC");
+        Assert.Equal(extension, decoded.Extension);
+        Assert.Equal(audio.Length, decoded.AudioBytes);
+        Assert.Equal(audio, output.ToArray());
+    }
+
+    [Theory]
+    [InlineData(".kgm")]
+    [InlineData(".kgma")]
+    [InlineData(".VPR")]
+    public void KugouV3KnownAnswerAcrossChunks(string extension)
+    {
+        var header = Hex(KgmV3HeaderHex);
+        if (extension == ".VPR") Hex("0528bc96e9e45a4391aabdd07af53631").CopyTo(header, 0);
+        var ciphertext = AudioFixture(Hex("90e659ae"));
+        using var input = new MemoryStream([.. header, .. ciphertext]);
+        using var output = new MemoryStream();
+
+        var decoded = EncryptedAudio.Unlock(input, output, "song" + extension);
+
+        Assert.Equal(".flac", decoded.Extension);
+        Assert.Equal(ciphertext.Length, decoded.AudioBytes);
+        Assert.Equal("1c5ca9f33f6474727397d9287820be3f6b0bc0d07348b3315da360fcab1db0fc",
+            HexOf(SHA256.HashData(output.ToArray())));
+    }
+
+    [Fact]
+    public void KugouV5ReportsMissingDatabaseKey()
+    {
+        var header = Hex(KgmV3HeaderHex);
+        header[0x14] = 5;
+        using var output = new MemoryStream();
+        var error = Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream(header), output, "song.kgm"));
+        Assert.Equal(KgmDecoder.DatabaseKeyMessage, error.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void KugouCorruptHeaderDoesNotProduceAudio()
+    {
+        using var output = new MemoryStream();
+        var error = Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream(new byte[32]), output, "song.kgma"));
+        Assert.Equal(KgmDecoder.InvalidMessage, error.Message);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public async Task LocalUnlockContinuesAfterDamagedCacheWithoutLeavingPartialOutput()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var damaged = Path.Combine(directory.FullName, "bad.uc");
+            var valid = Path.Combine(directory.FullName, "good.uc");
+            var destination = Path.Combine(directory.FullName, "output");
+            await File.WriteAllBytesAsync(damaged, new byte[32]);
+            var audio = AudioFixture("fLaC"u8);
+            await File.WriteAllBytesAsync(valid, audio.Select(value => (byte)(value ^ 0xA3)).ToArray());
+
+            var result = await LocalAudioUnlock.UnlockAsync([damaged, valid], destination);
+
+            Assert.Equal(1, result.FailureCount);
+            Assert.Equal(1, result.SuccessCount);
+            Assert.Equal(UcDecoder.InvalidMessage, result.Files[0].Message);
+            var output = Assert.Single(Directory.GetFiles(destination));
+            Assert.Equal(Path.Combine(destination, "good.flac"), output);
+            Assert.Equal(audio, await File.ReadAllBytesAsync(output));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -668,8 +815,29 @@ public sealed class NeteaseTests
 
     private static string HexOf(ReadOnlySpan<byte> value) => Convert.ToHexString(value).ToLowerInvariant();
 
-    private static byte[] BigEndian(uint value) =>
-        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+    private static byte[] AudioFixture(ReadOnlySpan<byte> header)
+    {
+        var payload = new byte[163_853];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 31 + 7);
+        header.CopyTo(payload);
+        return payload;
+    }
+
+    private static byte[] QmcWithFooter(byte[] encrypted, string keyText, bool qTag)
+    {
+        var key = Encoding.ASCII.GetBytes(qTag ? keyText + ",123456,2" : keyText);
+        var file = new byte[encrypted.Length + key.Length + (qTag ? 8 : 4)];
+        encrypted.CopyTo(file, 0);
+        key.CopyTo(file, encrypted.Length);
+        var trailer = file.AsSpan(encrypted.Length + key.Length);
+        if (qTag)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(trailer, key.Length);
+            "QTag"u8.CopyTo(trailer[4..]);
+        }
+        else BinaryPrimitives.WriteInt32LittleEndian(trailer, key.Length);
+        return file;
+    }
 
     [Fact]
     public async Task NeteaseClientRejectsTrialUrlAndDegradesToPlayableLevel()

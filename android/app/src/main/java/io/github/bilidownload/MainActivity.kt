@@ -425,18 +425,22 @@ class MainActivity : ComponentActivity() {
                     message = "正在解锁本地音频…"; messageIsError = false
                     try {
                         val outcome = localUnlock.unlock(uris) { index, total, name ->
-                            message = "正在解锁 ${index + 1}/$total：$name"
-                            messageIsError = false
+                            if (index < total) {
+                                message = "正在解锁 ${index + 1}/$total：$name"
+                                messageIsError = false
+                            }
                         }
                         message = when {
-                            outcome.unlocked > 0 -> "已解锁 ${outcome.unlocked} 个音频文件。" +
-                                (outcome.failures.firstOrNull()?.let { "（部分失败：$it）" } ?: "")
-                            outcome.failures.isNotEmpty() -> outcome.failures.first()
+                            outcome.failures.isNotEmpty() -> "已解锁 ${outcome.unlocked} 个，失败 ${outcome.failures.size} 个：" +
+                                outcome.failures.take(2).joinToString("；")
+                            outcome.unlocked > 0 -> "已解锁 ${outcome.unlocked} 个音频文件，可在下载目录查看。"
                             else -> "没有找到可解锁的音频文件。"
                         }
                         messageIsError = outcome.unlocked == 0 && outcome.failures.isNotEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        message = if (e is BiliException) e.message.orEmpty() else "解锁失败，请检查文件后重试。"
+                        message = if (e is BiliException) e.message.orEmpty() else "解锁失败，请检查文件或目录权限。"
                         messageIsError = true
                     } finally {
                         unlocking = false
@@ -1112,6 +1116,7 @@ class MainActivity : ComponentActivity() {
                                             trackIds = Bundle()
                                         },
                                         unlocking = unlocking,
+                                        // SAF filters by MIME, so keep vendor formats visible and validate them after selection.
                                         onUnlockLocal = { unlockPicker.launch(arrayOf("*/*")) },
                                         sizes = sizes,
                                         sizeLoading = sizeLoading,

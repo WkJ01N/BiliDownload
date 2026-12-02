@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -8,6 +9,7 @@ public static class KwmDecoder
 {
     /// <summary>非法 KWM 文件提示。</summary>
     public const string InvalidMessage = "不是有效的 KWM 文件。";
+    private const int HeaderSize = 0x400;
 
     private static readonly byte[] Magic1 = Encoding.ASCII.GetBytes("yeelion-kuwo-tme");
     private static readonly byte[] Magic2 = BuildMagic2();
@@ -20,47 +22,42 @@ public static class KwmDecoder
     /// <summary>解密 KWM 文件，输出明文音频；非 KWM 但属于明文 AAC 时直接原样输出。</summary>
     public static DecodedAudio Decode(Stream input, Stream output)
     {
-        var file = EncryptedAudio.ReadAllBytes(input);
-        if (file.Length < 16) throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
-
-        if (!IsKwm(file))
-        {
-            // 部分 .kwm 实际是明文 AAC，按原样输出。
-            var aacSniff = NcmDecoder.SniffExtension(file.AsSpan(0, Math.Min(file.Length, 16)));
-            if (aacSniff == ".aac")
-            {
-                output.Write(file);
-                return new DecodedAudio(".aac", "AAC", 0, file.Length, new MusicTags(""), null, "");
-            }
-
+        using var bufferedInput = EncryptedAudio.BufferUnseekable(input);
+        input = bufferedInput ?? input;
+        input.Position = 0;
+        Span<byte> head = stackalloc byte[16];
+        if (input.ReadAtLeast(head, head.Length, false) != head.Length)
             throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
+
+        if (!IsKwm(head))
+        {
+            if (NcmDecoder.SniffExtension(head) != ".aac")
+                throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
+
+            input.Position = 0;
+            var length = input.Length;
+            EncryptedAudio.CopyAudio(input, output, length, InvalidMessage);
+            return EncryptedAudio.AudioResult(".aac", length);
         }
 
-        if (file.Length < 0x400) throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
-
-        var fileKey = file.AsSpan(0x18, 8);
-        ulong keyValue = 0;
-        for (var i = 7; i >= 0; i--) keyValue = (keyValue << 8) | fileKey[i];
+        if (input.Length <= HeaderSize) throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
+        input.Position = 0x18;
+        Span<byte> fileKey = stackalloc byte[8];
+        if (input.ReadAtLeast(fileKey, fileKey.Length, false) != fileKey.Length)
+            throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
+        var keyValue = BinaryPrimitives.ReadUInt64LittleEndian(fileKey);
         var keyText = keyValue.ToString(CultureInfo.InvariantCulture);
         var keyMask = new byte[32];
-        if (keyText.Length > 32)
-        {
-            for (var i = 0; i < 32; i++) keyMask[i] = (byte)(PredefinedKey[i] ^ keyText[i]);
-        }
-        else
-        {
-            var builder = new StringBuilder(32);
-            while (builder.Length < 32) builder.Append(keyText);
-            for (var i = 0; i < 32; i++) keyMask[i] = (byte)(PredefinedKey[i] ^ builder[i]);
-        }
+        for (var i = 0; i < keyMask.Length; i++) keyMask[i] = (byte)(PredefinedKey[i] ^ keyText[i % keyText.Length]);
 
-        var audio = file.AsSpan(0x400).ToArray();
-        for (var i = 0; i < audio.Length; i++) audio[i] ^= keyMask[i % 32];
-
-        var extension = NcmDecoder.SniffExtension(audio.AsSpan(0, Math.Min(audio.Length, 16))) ?? ".mp3";
-        output.Write(audio);
-        return new DecodedAudio(extension, NcmDecoder.CodecFromExtension(extension), 0, audio.Length,
-            new MusicTags(""), null, "");
+        input.Position = HeaderSize;
+        var audioLength = input.Length - HeaderSize;
+        var extension = EncryptedAudio.CopyAudio(input, output, audioLength, InvalidMessage,
+            (chunk, offset) =>
+            {
+                for (var i = 0; i < chunk.Length; i++) chunk[i] ^= keyMask[(int)((offset + i) % keyMask.Length)];
+            }) ?? ".mp3";
+        return EncryptedAudio.AudioResult(extension, audioLength);
     }
 
     private static byte[] BuildMagic2()

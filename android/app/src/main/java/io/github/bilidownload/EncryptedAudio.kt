@@ -1,6 +1,9 @@
 package io.github.bilidownload
 
+import java.io.DataInputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Result of decoding one encrypted audio file. Pure JVM value type (no `android.*`).
@@ -31,7 +34,9 @@ data class DecodedAudioMeta(
 
 /** Magic-number based audio extension/codec/MIME detection shared by all decoders. */
 internal object AudioSniff {
-    fun extension(data: ByteArray): String {
+    fun extension(data: ByteArray): String = knownExtension(data) ?: ".mp3"
+
+    fun knownExtension(data: ByteArray): String? {
         if (data.size >= 3 && data[0] == 'I'.code.toByte() && data[1] == 'D'.code.toByte() && data[2] == '3'.code.toByte()) return ".mp3"
         if (data.size >= 4) {
             val head = String(data, 0, 4, Charsets.ISO_8859_1)
@@ -46,9 +51,10 @@ internal object AudioSniff {
                 if (String(data, 4, 4, Charsets.ISO_8859_1) == "ftyp") return ".m4a"
                 if (data[0] == 0x30.toByte() && data[1] == 0x26.toByte() && data[2] == 0xB2.toByte() && data[3] == 0x75.toByte()) return ".wma"
             }
-            if (data[0] == 0xFF.toByte() && (data[1].toInt() and 0xF6) == 0xF0) return ".aac"
         }
-        return ".mp3"
+        if (isAac(data)) return ".aac"
+        if (data.size >= 2 && data[0] == 0xFF.toByte() && (data[1].toInt() and 0xE0) == 0xE0) return ".mp3"
+        return null
     }
 
     fun isAac(data: ByteArray): Boolean = data.size >= 2 && data[0] == 0xFF.toByte() && (data[1].toInt() and 0xF6) == 0xF0
@@ -99,96 +105,107 @@ internal object AudioSniff {
 object EncryptedAudio {
     const val UNSUPPORTED = "暂不支持这种加密音频格式。"
     const val DAMAGED = "无法解析这个加密音频文件：文件可能损坏或格式不受支持。"
+    internal const val UC_DAMAGED = "无法识别网易云音乐缓存中的音频。文件可能已损坏。"
+    internal const val SUPPORTED_FORMATS = "支持 .ncm、.uc、.qmc*、.mflac、.mflac0、.mgg*、.tkm、.bkc*、.kwm、.xm、.kgm、.kgma 和 .vpr（v3，密钥槽 1）"
 
     private val PLAIN_EXTENSIONS = setOf("mp3", "flac", "ogg", "opus", "m4a", "mp4", "wav", "aac", "wma", "ape", "dff")
+    private val KUGOU_EXTENSIONS = setOf("kgm", "kgma", "vpr")
 
     private val UNSUPPORTED_FORMATS = mapOf(
-        "mflac" to "QMCv2", "mflac0" to "QMCv2", "mflac1" to "QMCv2", "mflac2" to "QMCv2", "mflach" to "QMCv2",
-        "mgg" to "QMCv2", "mgg0" to "QMCv2", "mgg1" to "QMCv2", "mggl" to "QMCv2",
-        "kgm" to "酷狗 KGM", "kgma" to "酷狗 KGM", "vpr" to "酷狗 VPR",
-        "uc" to "虾米 UC", "mg3d" to "咪咕 MG3D", "x2m" to "X2M", "x3m" to "X3M",
+        "mflac1" to "QMCv2", "mflac2" to "QMCv2",
+        "mg3d" to "咪咕 MG3D", "x2m" to "X2M", "x3m" to "X3M",
         "ofl_en" to "OFL", "mmp4" to "MMP4"
     )
 
     fun extensionOf(fileName: String?): String? = QmcDecoder.extensionOf(fileName)
 
+    internal fun canDecode(fileName: String?, head: ByteArray): Boolean =
+        isEncrypted(fileName, head) || extensionOf(fileName) in PLAIN_EXTENSIONS
+
     /** True when [head]/[fileName] identify a file that must go through [decode]. */
     fun isEncrypted(fileName: String?, head: ByteArray): Boolean {
-        if (NcmDecoder.isNcm(head) || KwmDecoder.isKwm(head) || XmDecoder.isXm(head)) return true
+        if (NcmDecoder.isNcm(head) || KwmDecoder.isKwm(head) || XmDecoder.isXm(head) || KgmDecoder.isKgm(head)) return true
         val extension = extensionOf(fileName) ?: return false
-        return extension == "ncm" || extension == "kwm" || extension == "xm" ||
-            extension in UNSUPPORTED_FORMATS || QmcDecoder.isQmcExtension(fileName)
+        return extension == "ncm" || extension == "kwm" || extension == "xm" || extension == "uc" ||
+            extension in KUGOU_EXTENSIONS || isUnsupported(fileName) || QmcDecoder.isQmcExtension(fileName)
     }
 
     /** True when the extension alone marks an unsupported (but recognised) encrypted format. */
     fun isUnsupported(fileName: String?): Boolean {
         val extension = extensionOf(fileName) ?: return false
-        return extension in UNSUPPORTED_FORMATS
+        return extension in UNSUPPORTED_FORMATS || extension == "mflach"
     }
 
     fun unsupportedMessage(fileName: String?): String {
         val extension = extensionOf(fileName).orEmpty()
+        if (extension == "mflach") return QmcDecoder.NO_KEY
         val format = UNSUPPORTED_FORMATS[extension]
         return if (format != null) "暂不支持这种加密音频格式（$format）。" else UNSUPPORTED
     }
 
     fun decode(file: File, fileName: String = file.name): DecodedAudio = decode(fileName, file.readBytes())
 
-    /**
-     * Decode [source] into a plain audio file under [outputDirectory], streaming `.ncm` directly
-     * from disk so large lossless/Hi-Res files do not exhaust the Android heap.
-     */
+    /** Decode [source] with bounded buffers and publish the finished output under [outputDirectory]. */
     fun decodeToFile(source: File, fileName: String, outputDirectory: File, baseName: String): Pair<File, DecodedAudioMeta> {
-        val head = ByteArray(16).let { buf ->
-            source.inputStream().use { input ->
-                val read = input.read(buf)
-                if (read <= 0) ByteArray(0) else buf.copyOf(read)
-            }
-        }
-        if (NcmDecoder.isNcm(head)) {
-            val staging = File(outputDirectory, "$baseName.ncm.tmp")
-            val meta = try {
-                source.inputStream().buffered(64 * 1024).use { input ->
-                    staging.outputStream().buffered(64 * 1024).use { output ->
-                        NcmDecoder.decodeStream(input, output)
+        val staging = File.createTempFile("decoded-", ".tmp", outputDirectory)
+        try {
+            val meta = source.inputStream().use { input ->
+                val length = input.channel.size()
+                fun readAt(offset: Long, count: Int): ByteArray {
+                    input.channel.position(offset)
+                    return ByteArray(count).also { DataInputStream(input).readFully(it) }
+                }
+                val head = readAt(0, minOf(length, 0x3C).toInt())
+                staging.outputStream().buffered(64 * 1024).use { output ->
+                    if (NcmDecoder.isNcm(head)) {
+                        input.channel.position(0)
+                        NcmDecoder.decodeStream(input.buffered(64 * 1024), output)
+                    } else {
+                        val payload = audioPayload(fileName, head, length, ::readAt)
+                        input.channel.position(payload.start)
+                        payload.decode(input, output)
                     }
                 }
-            } catch (e: Exception) {
-                staging.delete()
-                throw e
             }
             val finalFile = File(outputDirectory, baseName + meta.extension)
-            if (finalFile.exists()) finalFile.delete()
-            if (!staging.renameTo(finalFile)) {
-                staging.copyTo(finalFile, overwrite = true)
-                staging.delete()
-            }
+            Files.move(staging.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             return finalFile to meta
+        } finally {
+            staging.delete()
         }
-        val decoded = decode(fileName, source.readBytes())
-        val finalFile = File(outputDirectory, baseName + decoded.extension)
-        finalFile.writeBytes(decoded.audio)
-        return finalFile to DecodedAudioMeta(
-            decoded.extension, decoded.codec, decoded.bitrate, decoded.tags, decoded.cover, decoded.coverMime
-        )
     }
 
     fun decode(fileName: String?, bytes: ByteArray): DecodedAudio {
+        if (NcmDecoder.isNcm(bytes)) return NcmDecoder.decode(bytes)
+        return audioPayload(fileName, bytes, bytes.size.toLong()) { offset, count ->
+            bytes.copyOfRange(offset.toInt(), offset.toInt() + count)
+        }.decode(bytes)
+    }
+
+    private fun audioPayload(fileName: String?, head: ByteArray, length: Long, readAt: (Long, Int) -> ByteArray): AudioPayload {
         val extension = extensionOf(fileName)
         return when {
-            NcmDecoder.isNcm(bytes) -> NcmDecoder.decode(bytes)
-            KwmDecoder.isKwm(bytes) -> KwmDecoder.decode(bytes)
-            XmDecoder.isXm(bytes) -> XmDecoder.decode(bytes)
-            extension == "kwm" -> KwmDecoder.decode(bytes)
-            extension == "xm" -> XmDecoder.decode(bytes)
-            extension in UNSUPPORTED_FORMATS -> throw BiliException(unsupportedMessage(fileName))
-            QmcDecoder.isQmcExtension(fileName) || QmcDecoder.UNSUPPORTED_NAMES.contains(extension) -> QmcDecoder.decode(bytes, fileName)
+            KwmDecoder.isKwm(head) -> KwmDecoder.payload(head, length)
+            XmDecoder.isXm(head) -> XmDecoder.payload(head, length)
+            KgmDecoder.isKgm(head) -> KgmDecoder.payload(head, length)
+            extension == "kwm" -> KwmDecoder.payload(head, length)
+            extension == "xm" -> XmDecoder.payload(head, length)
+            extension == "uc" -> ucPayload(length)
+            extension in KUGOU_EXTENSIONS -> KgmDecoder.payload(head, length)
+            isUnsupported(fileName) -> throw BiliException(unsupportedMessage(fileName))
+            QmcDecoder.isQmcExtension(fileName) -> QmcDecoder.payload(length, fileName, readAt)
             extension == "ncm" -> throw BiliException(NcmDecoder.DAMAGED)
             extension != null && extension in PLAIN_EXTENSIONS -> {
                 val normalized = if (extension == "mp4") ".m4a" else ".$extension"
-                DecodedAudio(bytes, normalized, AudioSniff.codec(normalized), 0)
+                AudioPayload(0, length, extension = normalized)
             }
             else -> throw BiliException(UNSUPPORTED)
+        }
+    }
+
+    private fun ucPayload(length: Long) = AudioPayload(0, length, unknownHeaderMessage = UC_DAMAGED) { buffer, count, _ ->
+        for (index in 0 until count) {
+            buffer[index] = (buffer[index].toInt() xor 0xA3).toByte()
         }
     }
 

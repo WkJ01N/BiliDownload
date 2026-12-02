@@ -81,7 +81,8 @@
             </Button>
             <Button x:Name="RestoreLinkButton" Style="{StaticResource SaltCompactButtonStyle}"
                     Content="填回上次链接" Visibility="Collapsed" Click="RestoreLink_Click"/>
-            <Button x:Name="UnlockAudioButton" Style="{StaticResource SaltTonalButtonStyle}" Click="UnlockAudio_Click">
+            <Button x:Name="UnlockAudioButton" Style="{StaticResource SaltTonalButtonStyle}" Click="UnlockAudio_Click"
+                    ToolTipService.ToolTip="支持 .ncm、.uc、.qmc*、.mflac、.mflac0、.mgg*、.tkm、.bkc*、.kwm、.xm、.kgm、.kgma 和 .vpr（v3，密钥槽 1）">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <FontIcon Glyph="&#xE785;" FontSize="13"/>
                 <TextBlock Text="解锁本地音频"/>

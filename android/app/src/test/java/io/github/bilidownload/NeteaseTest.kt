@@ -229,26 +229,24 @@ class NeteaseTest {
         val bytes = ByteArray(64) { it.toByte() }
         "STag".toByteArray().copyInto(bytes, bytes.size - 4)
         val error = assertThrows(BiliException::class.java) {
-            QmcDecoder.decode(bytes, "track.qmcflac")
+            EncryptedAudio.decode("track.qmcflac", bytes)
         }
         assertEquals(QmcDecoder.NO_KEY, error.message)
     }
 
     @Test
-    fun qmcV2IsRejectedWithClearMessage() {
-        val message = EncryptedAudio.unsupportedMessage("song.mflac")
-        assertTrue(message.contains("QMCv2"))
+    fun qmcV2WithoutValidFooterReportsDamage() {
         val error = assertThrows(BiliException::class.java) {
             EncryptedAudio.decode("song.mflac", ByteArray(32))
         }
-        assertTrue(error.message!!.contains("QMCv2"))
+        assertEquals(QmcDecoder.DAMAGED, error.message)
     }
 
     @Test
     fun xmRoundtrip() {
-        val plain = "fLaC".toByteArray() + ByteArray(220) { (it * 5).toByte() }
+        val plain = "fLaC".toByteArray() + ByteArray(130_987) { (it * 5).toByte() }
         val key = 0x2A
-        val offset = 0
+        val offset = 65_539
         val file = ByteArray(16 + plain.size)
         "ifmt".toByteArray().copyInto(file, 0)
         "FLAC".toByteArray().copyInto(file, 4)
@@ -257,7 +255,8 @@ class NeteaseTest {
         file[13] = ((offset shr 8) and 0xFF).toByte()
         file[14] = ((offset shr 16) and 0xFF).toByte()
         file[15] = key.toByte()
-        for (i in plain.indices) {
+        plain.copyInto(file, 16, 0, offset)
+        for (i in offset until plain.size) {
             file[16 + i] = (((plain[i].toInt() - key) and 0xFF) xor 0xFF).toByte()
         }
 
@@ -265,11 +264,12 @@ class NeteaseTest {
 
         assertArrayEquals(plain, decoded.audio)
         assertEquals(".flac", decoded.extension)
+        assertStreamedAudio("song.xm", file, ".flac", plain)
     }
 
     @Test
     fun kwmRoundtrip() {
-        val plain = "ID3".toByteArray() + ByteArray(300) { (it * 11).toByte() }
+        val plain = "ID3".toByteArray() + ByteArray(130_987) { (it * 11).toByte() }
         val fileKey = 1234567890123456789L
         val file = ByteArray(0x400 + plain.size)
         "yeelion-kuwo-tme".toByteArray().copyInto(file, 0)
@@ -286,6 +286,7 @@ class NeteaseTest {
 
         assertArrayEquals(plain, decoded.audio)
         assertEquals(".mp3", decoded.extension)
+        assertStreamedAudio("song.kwm", file, ".mp3", plain)
     }
 
     @Test
@@ -295,13 +296,28 @@ class NeteaseTest {
         assertTrue(EncryptedAudio.isEncrypted("a.xm", ByteArray(0)))
         assertTrue(EncryptedAudio.isEncrypted("a.qmc0", ByteArray(0)))
         assertTrue(EncryptedAudio.isEncrypted("a.mgg", ByteArray(0)))
+        assertTrue(EncryptedAudio.isEncrypted("a.uc", ByteArray(0)))
+        assertTrue(EncryptedAudio.isEncrypted("a.kgm", ByteArray(0)))
+        assertFalse(EncryptedAudio.isUnsupported("a.kgm"))
         assertFalse(EncryptedAudio.isEncrypted("a.mp3", "ID3".toByteArray()))
         assertFalse(EncryptedAudio.isEncrypted("a.flac", "fLaC".toByteArray()))
         assertNull(EncryptedAudio.decodeIfNeeded("a.mp3", "ID3".toByteArray()))
         assertEquals("audio/mpeg", EncryptedAudio.mime(".mp3"))
         assertEquals("audio/flac", EncryptedAudio.mime(".flac"))
         assertEquals("audio/mp4", EncryptedAudio.mime(".m4a"))
-        assertTrue(EncryptedAudio.unsupportedMessage("a.kgm").contains("KGM"))
+    }
+
+    private fun assertStreamedAudio(fileName: String, bytes: ByteArray, extension: String, expected: ByteArray) {
+        val directory = java.nio.file.Files.createTempDirectory("audio-stream-test").toFile()
+        try {
+            val source = java.io.File(directory, fileName).apply { writeBytes(bytes) }
+            val (file, meta) = EncryptedAudio.decodeToFile(source, fileName, directory, "out")
+            assertEquals("out$extension", file.name)
+            assertEquals(extension, meta.extension)
+            assertArrayEquals(expected, file.readBytes())
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     // ------------------------------------------------------------------ link parsing

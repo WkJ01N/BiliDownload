@@ -214,7 +214,7 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "支持 .ncm / .qmc / .kwm / .xm 加密文件",
+                            text = EncryptedAudio.SUPPORTED_FORMATS,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

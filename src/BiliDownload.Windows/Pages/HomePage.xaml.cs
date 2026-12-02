@@ -681,18 +681,21 @@ public sealed partial class HomePage : Page
         try
         {
             var picker = new Windows.Storage.Pickers.FileOpenPicker();
-            picker.FileTypeFilter.Add("*");
-            foreach (var extension in new[] { ".ncm", ".qmc0", ".qmc2", ".qmc3", ".qmc4", ".qmc6", ".qmc8", ".qmcflac", ".qmcogg", ".tkm", ".bkc", ".bkcflac", ".bkcm4a", ".kwm", ".xm", ".666c6163", ".6d7033", ".6f6767", ".6d3461", ".776176" })
+            foreach (var extension in EncryptedAudio.SelectableExtensions)
                 picker.FileTypeFilter.Add(extension);
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
             var files = await picker.PickMultipleFilesAsync();
             if (files == null || files.Count == 0) return;
             var result = await LocalAudioUnlock.UnlockAsync(files.Select(f => f.Path).ToArray(), App.Services.Settings.DownloadDirectory);
-            var failures = result.Files.Where(f => !f.Success).Select(f => f.Message).Where(m => !string.IsNullOrWhiteSpace(m)).ToArray();
             if (result.FailureCount == 0)
                 Show($"已解锁 {result.SuccessCount} 个音频文件，可在下载目录查看。", InfoBarSeverity.Success);
             else
-                Show($"已解锁 {result.SuccessCount} 个，失败 {result.FailureCount} 个：{string.Join("；", failures.Take(2))}", InfoBarSeverity.Warning);
+            {
+                var failures = result.Files.Where(f => !f.Success).Take(2)
+                    .Select(f => $"{Path.GetFileName(f.SourcePath)}：{f.Message}");
+                Show($"已解锁 {result.SuccessCount} 个，失败 {result.FailureCount} 个：{string.Join("；", failures)}",
+                    result.SuccessCount == 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning);
+            }
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "解锁失败，请检查文件或目录权限。", InfoBarSeverity.Error); }
         finally { Busy.IsActive = false; UnlockAudioButton.IsEnabled = true; }
