@@ -1,6 +1,7 @@
 package io.github.bilidownload
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
+@Immutable
 data class ComponentState(
     val ready: Boolean = false,
     val downloading: Boolean = false,
@@ -162,9 +164,14 @@ class MediaComponents(context: Context) {
                 if (!verifier.verified(archive)) {
                     clearPartialDownloads()
                     openDownload().use { stream ->
+                        var lastEmitMs = 0L
                         verifier.install(stream, archive) { read ->
                             ensureActive()
-                            mutable.value = ComponentState(downloading = true, bytes = read, total = downloadBytes)
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (read >= downloadBytes || now - lastEmitMs >= 100L) {
+                                lastEmitMs = now
+                                mutable.value = ComponentState(downloading = true, bytes = read, total = downloadBytes)
+                            }
                         }
                     }
                 }

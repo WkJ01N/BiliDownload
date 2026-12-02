@@ -54,6 +54,7 @@ internal fun SettingsScreen(
     account: AccountInfo,
     ytAccount: AccountInfo,
     xAccount: AccountInfo,
+    neteaseAccount: AccountInfo = AccountInfo(SessionState.Guest),
     componentState: ComponentState,
     legacyComponents: List<LegacyComponent>,
     theme: String,
@@ -80,6 +81,9 @@ internal fun SettingsScreen(
     onLoginX: () -> Unit,
     onImportXCookies: () -> Unit,
     onClearXSession: () -> Unit,
+    onLoginNetease: () -> Unit = {},
+    onImportNeteaseCookies: () -> Unit = {},
+    onClearNeteaseSession: () -> Unit = {},
     onOpenComponentDialog: () -> Unit,
     onUninstallLegacy: (LegacyComponent) -> Unit,
     onThemeChange: (String) -> Unit,
@@ -110,6 +114,7 @@ internal fun SettingsScreen(
     var showNavAnimParams by remember { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
+    var neteaseMenuOpen by remember { mutableStateOf(false) }
     val namingError = remember(namingDraft) { runCatching { FileNaming.validate(namingDraft) }.exceptionOrNull()?.message }
     val previewName = remember(namingDraft) {
         if (namingError == null) {
@@ -146,8 +151,8 @@ internal fun SettingsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { SettingsSubHeader("账号与平台会话", onBack = { onSubPageChange("Overview") }) }
-                item {
+                item(key = "accounts_header", contentType = "sub_header") { SettingsSubHeader("账号与平台会话", onBack = { onSubPageChange("Overview") }) }
+                item(key = "accounts_card", contentType = "card") {
                     SaltCard {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -173,13 +178,22 @@ internal fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (!account.loggedIn) {
-                                SaltButton(onClick = onLogin, shape = RoundedCornerShape(10.dp)) {
-                                    Text("登录 B 站")
-                                }
-                            } else {
-                                SaltTonalButton(onClick = onLogout, shape = RoundedCornerShape(10.dp)) {
-                                    Text("退出登录")
+                            AnimatedContent(
+                                targetState = account.loggedIn,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.86f, animationSpec = spring(dampingRatio = 0.68f, stiffness = 500f)) + fadeIn(tween(160)))
+                                        .togetherWith(scaleOut(targetScale = 0.86f, animationSpec = tween(110)) + fadeOut(tween(110)))
+                                },
+                                label = "biliAuthBtn",
+                            ) { loggedIn ->
+                                if (!loggedIn) {
+                                    SaltButton(onClick = onLogin, shape = RoundedCornerShape(10.dp)) {
+                                        Text("登录 B 站")
+                                    }
+                                } else {
+                                    SaltTonalButton(onClick = onLogout, shape = RoundedCornerShape(10.dp)) {
+                                        Text("退出登录")
+                                    }
                                 }
                             }
                         }
@@ -200,7 +214,11 @@ internal fun SettingsScreen(
                                         shape = RoundedCornerShape(10.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
-                                        Text(if (ytAccount.loggedIn) "重新登录" else "登录")
+                                        AnimatedContent(
+                                            targetState = if (ytAccount.loggedIn) "重新登录" else "登录",
+                                            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+                                            label = "ytAuthLabel",
+                                        ) { text -> Text(text) }
                                     }
                                     Box {
                                         SaltIconButton(
@@ -213,14 +231,19 @@ internal fun SettingsScreen(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        DropdownMenu(expanded = ytMenuOpen, onDismissRequest = { ytMenuOpen = false }) {
-                                            DropdownMenuItem(
-                                                text = { Text("导入 cookies.txt") },
+                                        SaltDropdownMenu(
+                                            expanded = ytMenuOpen,
+                                            onDismissRequest = { ytMenuOpen = false },
+                                            alignEnd = true,
+                                        ) {
+                                            SaltDropdownMenuItem(
+                                                text = "导入 cookies.txt",
                                                 onClick = { ytMenuOpen = false; onImportYoutubeCookies() },
                                             )
                                             if (ytAccount.loggedIn) {
-                                                DropdownMenuItem(
-                                                    text = { Text("退出登录（移除会话）", color = saltColors().error) },
+                                                SaltDropdownMenuItem(
+                                                    text = "退出登录（移除会话）",
+                                                    destructive = true,
                                                     onClick = { ytMenuOpen = false; onClearYoutubeSession() },
                                                 )
                                             }
@@ -246,7 +269,11 @@ internal fun SettingsScreen(
                                         shape = RoundedCornerShape(10.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
-                                        Text(if (xAccount.loggedIn) "重新登录" else "登录")
+                                        AnimatedContent(
+                                            targetState = if (xAccount.loggedIn) "重新登录" else "登录",
+                                            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+                                            label = "xAuthLabel",
+                                        ) { text -> Text(text) }
                                     }
                                     Box {
                                         SaltIconButton(
@@ -259,15 +286,79 @@ internal fun SettingsScreen(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        DropdownMenu(expanded = xMenuOpen, onDismissRequest = { xMenuOpen = false }) {
-                                            DropdownMenuItem(
-                                                text = { Text("导入 cookies.txt") },
+                                        SaltDropdownMenu(
+                                            expanded = xMenuOpen,
+                                            onDismissRequest = { xMenuOpen = false },
+                                            alignEnd = true,
+                                        ) {
+                                            SaltDropdownMenuItem(
+                                                text = "导入 cookies.txt",
                                                 onClick = { xMenuOpen = false; onImportXCookies() },
                                             )
                                             if (xAccount.loggedIn) {
-                                                DropdownMenuItem(
-                                                    text = { Text("退出登录（移除会话）", color = saltColors().error) },
+                                                SaltDropdownMenuItem(
+                                                    text = "退出登录（移除会话）",
+                                                    destructive = true,
                                                     onClick = { xMenuOpen = false; onClearXSession() },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_play,
+                            title = "网易云音乐账号",
+                            subtitle = if (neteaseAccount.loggedIn) {
+                                "已登录" + (neteaseAccount.username?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: "")
+                            } else {
+                                "未登录 · 点击登录以下载会员、无损或 Hi-Res 音质"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = onLoginNetease,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = if (neteaseAccount.loggedIn) "重新登录" else "登录",
+                                            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+                                            label = "neteaseAuthLabel",
+                                        ) { text -> Text(text) }
+                                    }
+                                    Box {
+                                        SaltIconButton(
+                                            onClick = { neteaseMenuOpen = true },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_more_vert),
+                                                contentDescription = "更多选项",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        SaltDropdownMenu(
+                                            expanded = neteaseMenuOpen,
+                                            onDismissRequest = { neteaseMenuOpen = false },
+                                            alignEnd = true,
+                                        ) {
+                                            SaltDropdownMenuItem(
+                                                text = "导入 cookies.txt",
+                                                onClick = { neteaseMenuOpen = false; onImportNeteaseCookies() },
+                                            )
+                                            if (neteaseAccount.loggedIn) {
+                                                SaltDropdownMenuItem(
+                                                    text = "退出登录（移除会话）",
+                                                    destructive = true,
+                                                    onClick = { neteaseMenuOpen = false; onClearNeteaseSession() },
                                                 )
                                             }
                                         }
@@ -284,8 +375,8 @@ internal fun SettingsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { SettingsSubHeader("外观与交互动效", onBack = { onSubPageChange("Overview") }) }
-                item {
+                item(key = "appearance_header", contentType = "sub_header") { SettingsSubHeader("外观与交互动效", onBack = { onSubPageChange("Overview") }) }
+                item(key = "appearance_theme", contentType = "card") {
                     SaltSectionTitle("主题与显示")
                     SaltCard {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -428,7 +519,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                item {
+                item(key = "appearance_motion", contentType = "card") {
                     SaltSectionTitle("交互与动效")
                     SaltCard {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -492,8 +583,8 @@ internal fun SettingsScreen(
 
                                 AnimatedVisibility(
                                     visible = showPageAnimParams,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut(),
+                                    enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 460f)) + fadeOut(tween(140)),
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -579,8 +670,8 @@ internal fun SettingsScreen(
 
                             AnimatedVisibility(
                                 visible = showNavAnimParams,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut(),
+                                enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) + fadeIn(tween(180)),
+                                exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 460f)) + fadeOut(tween(140)),
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -651,8 +742,8 @@ internal fun SettingsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { SettingsSubHeader("存储、命名与解析", onBack = { onSubPageChange("Overview") }) }
-                item {
+                item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("存储、命名与解析", onBack = { onSubPageChange("Overview") }) }
+                item(key = "download_storage", contentType = "card") {
                     SaltSectionTitle("存储位置")
                     SaltCard {
                         SaltItemRow(
@@ -685,7 +776,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                item {
+                item(key = "download_naming", contentType = "card") {
                     SaltSectionTitle("文件命名模板")
                     SaltCard {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -720,54 +811,57 @@ internal fun SettingsScreen(
                                 )
                             }
 
-                            val namingChevronRotation by animateFloatAsState(
-                                targetValue = if (showNamingVariables) 90f else 0f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
-                                label = "namingChevron",
-                            )
-                            SaltTextButton(
-                                onClick = { showNamingVariables = !showNamingVariables },
-                                contentPadding = PaddingValues(horizontal = 4.dp),
-                            ) {
-                                Text(if (showNamingVariables) "收起命名变量" else "展开并插入命名变量")
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_chevron_right),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .rotate(namingChevronRotation),
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val namingChevronRotation by animateFloatAsState(
+                                    targetValue = if (showNamingVariables) 90f else 0f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                                    label = "namingChevron",
                                 )
-                            }
-
-                            AnimatedVisibility(
-                                visible = showNamingVariables,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut(),
-                            ) {
-                                val variableLabels = remember {
-                                    mapOf(
-                                        "name" to "默认名称",
-                                        "title" to "标题",
-                                        "part" to "分项标题",
-                                        "index" to "序号",
-                                        "bvid" to "BV号",
-                                        "id" to "编号",
+                                SaltTextButton(
+                                    onClick = { showNamingVariables = !showNamingVariables },
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text(if (showNamingVariables) "收起命名变量" else "展开并插入命名变量")
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_chevron_right),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .rotate(namingChevronRotation),
                                     )
                                 }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                                AnimatedVisibility(
+                                    visible = showNamingVariables,
+                                    enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 460f)) + fadeOut(tween(140)),
                                 ) {
-                                    FileNaming.variables.forEach { variable ->
-                                        val chipInteraction = remember { MutableInteractionSource() }
-                                        SuggestionChip(
-                                            onClick = { onNamingDraftChange("$namingDraft{$variable}") },
-                                            label = { Text(variableLabels.getValue(variable)) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            interactionSource = chipInteraction,
-                                            modifier = Modifier.saltPressBounce(chipInteraction, pressedScale = 0.93f, pressedAlpha = 0.85f),
+                                    val variableLabels = remember {
+                                        mapOf(
+                                            "name" to "默认名称",
+                                            "title" to "标题",
+                                            "part" to "分项标题",
+                                            "index" to "序号",
+                                            "bvid" to "BV号",
+                                            "id" to "编号",
                                         )
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.padding(top = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        FileNaming.variables.forEach { variable ->
+                                            val chipInteraction = remember { MutableInteractionSource() }
+                                            SuggestionChip(
+                                                onClick = { onNamingDraftChange("$namingDraft{$variable}") },
+                                                label = { Text(variableLabels.getValue(variable)) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                interactionSource = chipInteraction,
+                                                modifier = Modifier.saltPressBounce(chipInteraction, pressedScale = 0.93f, pressedAlpha = 0.85f),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -788,7 +882,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                item {
+                item(key = "download_behavior", contentType = "card") {
                     SaltSectionTitle("解析与剪贴板行为")
                     SaltCard {
                         SaltSwitchRow(
@@ -816,7 +910,7 @@ internal fun SettingsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item {
+                item(key = "overview_title", contentType = "title") {
                     Text(
                         text = "设置",
                         style = MaterialTheme.typography.headlineSmall,
@@ -824,21 +918,22 @@ internal fun SettingsScreen(
                     )
                 }
 
-                item {
+                item(key = "overview_prefs", contentType = "card") {
                     SaltSectionTitle("偏好设置")
                     SaltCard {
-                        val loggedPlatforms = remember(account.loggedIn, ytAccount.loggedIn, xAccount.loggedIn) {
+                        val loggedPlatforms = remember(account.loggedIn, ytAccount.loggedIn, xAccount.loggedIn, neteaseAccount.loggedIn) {
                             buildList {
                                 if (account.loggedIn) add("B 站")
                                 if (ytAccount.loggedIn) add("YouTube")
                                 if (xAccount.loggedIn) add("X")
+                                if (neteaseAccount.loggedIn) add("网易云音乐")
                             }
                         }
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_account,
                             title = "账号与平台会话",
-                            subtitle = if (loggedPlatforms.isEmpty()) "管理 B 站、YouTube 与 X 登录状态" else "已登录：${loggedPlatforms.joinToString(" · ")}",
-                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/3",
+                            subtitle = if (loggedPlatforms.isEmpty()) "管理 B 站、YouTube、X 与网易云音乐登录状态" else "已登录：${loggedPlatforms.joinToString(" · ")}",
+                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/4",
                             badgeTone = BadgeTone.Success,
                             onClick = { onSubPageChange("Accounts") },
                         )
@@ -873,7 +968,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                item {
+                item(key = "overview_components", contentType = "card") {
                     SaltSectionTitle("组件与扩展")
                     SaltCard {
                         MediaComponentSetting(componentState, onOpenComponentDialog)
@@ -889,7 +984,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                item {
+                item(key = "overview_about", contentType = "card") {
                     SaltSectionTitle("关于")
                     SaltCard {
                         SaltItemRow(
@@ -951,10 +1046,14 @@ private fun SettingsOverviewEntry(
         trailing = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (badgeText != null) {
-                    SaltStatusBadge(badgeText, badgeTone)
+                SaltAnimatedAction(
+                    visible = badgeText != null,
+                    endSpacing = 8.dp,
+                ) {
+                    if (badgeText != null) {
+                        SaltStatusBadge(badgeText, badgeTone)
+                    }
                 }
                 Icon(
                     painter = painterResource(R.drawable.ic_chevron_right),

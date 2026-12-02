@@ -7,6 +7,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly IMediaService media;
     private readonly TaskStore store;
     private readonly Func<string> ffmpeg;
+    private readonly INeteaseService? netease;
     private readonly MediaDownloader downloader = new();
     private readonly string cache;
     private readonly object sync = new();
@@ -20,9 +21,9 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly Task[] workers;
     public event Action? Changed;
 
-    public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg)
+    public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null)
     {
-        this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg;
+        this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
         foreach (var item in store.Load())
         {
             tasks[item.Id] = item.State is DownloadState.Completed or DownloadState.Canceled or DownloadState.Failed ? item :
@@ -33,14 +34,14 @@ public sealed class DownloadQueue : IAsyncDisposable
         workers = Enumerable.Range(0, 2).Select(_ => Task.Run(WorkerAsync)).ToArray();
     }
     public IReadOnlyList<DownloadTaskData> Snapshot() { lock (sync) return tasks.Values.OrderByDescending(t => t.CreatedAt).ToArray(); }
-    public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null)
+    public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false)
     {
         foreach (var item in items)
         {
             DownloadTaskData data;
             lock (sync)
             {
-                if (tasks.Values.Any(t => t.Item.X?.OutputExtension == item.X?.OutputExtension && (t.Item.YoutubeId ?? t.Item.Id) == (item.YoutubeId ?? item.Id) && t.Quality == quality && t.AudioOutput?.Track.Id == audio?.Track.Id && t.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps && t.State is not (DownloadState.Canceled or DownloadState.Failed))) continue;
+                if (tasks.Values.Any(t => t.Item.X?.OutputExtension == item.X?.OutputExtension && (t.Item.YoutubeId ?? t.Item.Id) == (item.YoutubeId ?? item.Id) && t.Quality == quality && t.AudioOutput?.Track.Id == audio?.Track.Id && t.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps && (allowCompletedDuplicate ? t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging or DownloadState.Paused : t.State is not (DownloadState.Canceled or DownloadState.Failed)))) continue;
                 data = new(Guid.NewGuid(), item, quality, directory, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, audio?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: audio);
                 tasks.Add(data.Id, data); revisions[data.Id] = 0; executionGates[data.Id] = new(1);
                 store.SaveAsync(data).GetAwaiter().GetResult();
@@ -138,7 +139,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         var executable = item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif ? "" : ffmpeg();
                         if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
                         else if (item.Item.X?.ExportGif == true) await AudioExporter.CheckGifAsync(executable, ct);
-                        else if (item.Item.X == null) await MediaDownloader.CheckFfmpegAsync(executable, ct);
+                        else if (item.Item.X == null && item.Item.Netease == null) await MediaDownloader.CheckFfmpegAsync(executable, ct);
                         Directory.CreateDirectory(item.Directory);
                         var work = Path.Combine(cache, id.ToString("N")); Directory.CreateDirectory(work);
                         await UpdateAsync(id, revision, t => t with { State = DownloadState.Downloading, Message = "获取媒体源" });
@@ -176,6 +177,20 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 Progress = fraction * 95, Message = item.AudioOutput == null ? "正在下载 YouTube 视频" : "正在下载音轨" }, false).GetAwaiter().GetResult(), ct);
                             videoFiles = tracks.Video; audioFile = tracks.Audio; actualQuality = tracks.Quality;
                             await UpdateAsync(id, revision, t => t with { FormatId = tracks.Format });
+                        }
+                        else if (item.Item.Netease != null)
+                        {
+                            if (netease == null) throw new BiliException("请安装网易云音乐下载组件。", BiliErrorKind.NeteaseSession);
+                            var requestedOutput = item.AudioOutput ?? new AudioOutput(NeteaseQuality.TrackFor(item.Item, item.Quality), 0);
+                            var song = await netease.FetchSongAsync(item.Item, item.Quality, work, fraction => UpdateAsync(id, revision, t => t with {
+                                Progress = fraction * 85, Message = "正在下载网易云音频" }, false).GetAwaiter().GetResult(), ct);
+                            videoFiles = [song.Path]; audioFile = null; actualQuality = item.Quality;
+                            item = item with { AudioOutput = new AudioOutput(song.Track, requestedOutput.Mp3Kbps), FormatId = null };
+                            temporary = Path.Combine(work, "merged" + item.AudioOutput.Extension);
+                            if (item.AudioOutput is { } finalOutput &&
+                                (finalOutput.Mp3Kbps > 0 || !song.Path.EndsWith(finalOutput.Extension, StringComparison.OrdinalIgnoreCase)))
+                                await AudioExporter.CheckAsync(executable, finalOutput, ct);
+                            await UpdateAsync(id, revision, t => t with { AudioOutput = item.AudioOutput });
                         }
                         else
                         for (var attempt = 0; attempt < 3; attempt++)
@@ -216,8 +231,15 @@ public sealed class DownloadQueue : IAsyncDisposable
                         if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct);
                         else if (item.Item.X == null) await MediaDownloader.MergeAsync(executable, videoFiles, audioFile, temporary, ct);
                         ct.ThrowIfCancellationRequested();
-                        var filename = item.OutputFileName ?? (item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
-                            $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
+                        var neteaseExtension = item.AudioOutput?.Extension ?? ".mp3";
+                        var filename = item.Item.Netease != null
+                            ? (item.OutputFileName is { Length: > 0 } preset
+                                ? (preset.EndsWith(neteaseExtension, StringComparison.OrdinalIgnoreCase)
+                                    ? preset
+                                    : Path.ChangeExtension(preset, neteaseExtension))
+                                : FileNaming.Render(item.Item, extension: neteaseExtension))
+                            : item.OutputFileName ?? (item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
+                                $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
                         var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp");
                         try
                         {

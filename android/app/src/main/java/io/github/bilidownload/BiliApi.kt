@@ -111,7 +111,10 @@ class BiliApi(private val session: Session) {
                 val data = catalogs.load(PreviewKey(id, session.generation)) {
                     api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
                 }
-                data.getJSONArray("pages").objects().forEachIndexed { index, p -> items += MediaItem("video:${p.getLong("cid")}", data.getString("title"), p.optString("part"), "video", data.getLong("aid"), data.getString("bvid"), p.getLong("cid"), 0, index + 1, data.optString("pic"), data.getJSONArray("pages").length()) }
+                data.getJSONArray("pages").objects().forEachIndexed { index, p ->
+                    val bvid = data.getString("bvid")
+                    items += MediaItem("video:${p.getLong("cid")}", data.getString("title"), p.optString("part"), "video", data.getLong("aid"), bvid, p.getLong("cid"), 0, index + 1, data.optString("pic"), data.getJSONArray("pages").length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}")
+                }
             } else if (path.contains("/bangumi/") || path.contains("/cheese/")) {
                 val match = Regex("/(ep|ss|md)([0-9]+)").find(path) ?: throw BiliException("请提供分集或系列播放链接。")
                 var prefix = match.groupValues[1]; var id = match.groupValues[2]
@@ -121,7 +124,11 @@ class BiliApi(private val session: Session) {
                 val data = api("https://api.bilibili.com/$endpoint?${if(prefix == "ep") "ep_id" else "season_id"}=$id")
                 val episodes = data.optJSONArray("episodes").objects().toMutableList()
                 data.optJSONArray("section").objects().forEach { episodes += it.optJSONArray("episodes").objects() }
-                episodes.distinctBy { it.optLong("id") }.forEachIndexed { index, e -> items += MediaItem("$kind:${e.getLong("id")}", data.getString("title"), "${e.optString("title")} ${e.optString("long_title")}".trim(), kind, e.optLong("aid"), e.optString("bvid"), e.optLong("cid"), e.getLong("id"), index + 1, e.optString("cover", data.optString("cover")), episodes.distinctBy { it.optLong("id") }.size) }
+                episodes.distinctBy { it.optLong("id") }.forEachIndexed { index, e ->
+                    val epId = e.getLong("id")
+                    val epUrl = "https://www.bilibili.com/" + (if (kind == "course") "cheese/play/ep" else "bangumi/play/ep") + epId
+                    items += MediaItem("$kind:$epId", data.getString("title"), "${e.optString("title")} ${e.optString("long_title")}".trim(), kind, e.optLong("aid"), e.optString("bvid"), e.optLong("cid"), epId, index + 1, e.optString("cover", data.optString("cover")), episodes.distinctBy { it.optLong("id") }.size, sourceUrl = epUrl)
+                }
             } else throw BiliException("请提供视频、番剧、课程或已发布回放的视频链接；首版不录制直播。")
             val rows = items.drop(start)
             if(video != null) {

@@ -1,0 +1,857 @@
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using BiliDownload.Core;
+using Xunit;
+
+namespace BiliDownload.Tests;
+
+/// <summary>
+/// 网易云音乐功能单元测试：KAT 取自 docs/netease-research.md（不联网）。
+/// </summary>
+public sealed class NeteaseTests
+{
+    // ---------------------------------------------------------------------
+    // 常量与测试样本
+    // ---------------------------------------------------------------------
+
+    private const string NcmCoreKeyHex = "687a4852416d736f356b496e62617857";
+    private const string NcmMetaKeyHex = "2331346C6A6B5F215C5D2630553C2728";
+
+    // docs/netease-research.md §A.5 KAT-3：357 字节自造 NCM 样本。
+    private const string NcmKat3Base64 =
+        "Q1RFTkZEQU0BcDAAAAAsztXraer7FFUNRb9h3RcdUIub1lm9WMe+MRfL++xYTe/JutsjGMF+hmi0pFY+fl3WAAAAUlVQQwgGGksnDA1EF0MODAcKBRpKWS4BSBJMJSkSClcyMQEkJCVRWwQMBlEzCigIDzVVW1o0ICEGVAUMECAyFSxWK1MpAFISFzoRJw4GJAlbJwxIEy8vVC1TOQwwFTIHKVYHMCEOISsNJyAEEAUQLygFITUPV1onWxZTWycTBCkSJSsMMSkvAjE7IUwhFEwPCEwJC1IJJ1JMNgUoNjtSMFIiDyIxAiUkCjAKDwwxOikyMAYvEwkHFxkGUBESJhQuOQIEWihIEiUHNCkvFQcUFisNVS8JVAAAAAABAAAAAAAAAAAdrtV6/ssKLKPNhuABzmRT1hZrcIZnfwxvsRENjcyWEQX7TtAc+WYmd3ogFcrKYh0D+GLEl6a726fSHd4Wvj5M";
+
+    private const string WeapiKatJson = """{"ids":"[186016]","br":999000}""";
+    private const string WeapiKatSecret = "0123456789abcdef";
+    private const string WeapiKatParameters = "3v2E7NJu0Wb5B2vwixX9i46QLEecyyZvVoggV3lI2ky1Cb2CLg3hTs+aqQ8PKPsL";
+
+    // 研究文档 §C.2 的 encSecKey KAT：secretKey 反转后左补零到 128 字节，再做 RSA-1024 无填充加密。
+    private const string WeapiKatEncSecKey =
+        "35701388baf89fed412e11269b9c76625d095ecaf17f03fa018abe19ea2d38b949debf242ee39a71ca1f6cda71b1b86a45aa909ee27f7e78e267d34e732f0de948206c3340a788d0003372183e2f753c1f78b66ac23d134ac1fc9b993156520ea826b8aa89a962d4491b4b8d7e08738e1da9b07aa39bf4a7ef0b1c210728cd52";
+
+    private const string EapiKatUrl = "/api/song/enhance/player/url/v1";
+    private const string EapiKatJson = """{"ids":"[186016]","level":"exhigh","encodeType":"flac","header":{"os":"pc","appver":"","osver":"","deviceId":"pyncm!","requestId":"12345678"}}""";
+    private const string EapiKatMd5 = "f27570411e934f008150af1f669efc14";
+    private const string EapiKatParams =
+        "FA90B329E9614F79E79598F37DC2EDB487F00D1BC4C9B24CD57E6C318B9073569338432CD7D98D1A3626E997A2C531218543BC970F66310273D4660DAF94B6719C2FC721B3DDEEEAF7AD2C922A208A3D3AF14D08BA832D5BE8390E493266BD173385AA2E3A22FD1B251A53685F8EE155F0835C858BDC01808F0EF990AF23A107CAD14A8902E3F87A872A58ED8B7EDAA3F679463C1CC0AEE9BD884345695A053CF6B43031D37569A16E5D5B57EE5C07779E9C678DE3D8ADB2BE7AA31A9787960EADD93DAEBF0C976F3D35E1A4661E8212472AE32CCAD7145C2FA2D58C76C479AB0168B5BBDBB14665E511F69818102817";
+
+    private static readonly byte[] NcmKeyData = Encoding.ASCII.GetBytes("0123456789abcdef");
+
+    // ---------------------------------------------------------------------
+    // NCM
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void NcmAesKatsMatchResearchDoc()
+    {
+        var zeros = new byte[16];
+        Assert.Equal("ab5f68602d845323d4be90da5e3ba14ae74397b7406ef7c523c79202d73e2e8c",
+            HexOf(NcmDecoder.EncryptEcb(Hex(NcmCoreKeyHex), zeros)));
+        Assert.Equal("d8fd189af4e6b655d0fe90cf1dfe620ce98511001ca244743a088e6dbedc7342",
+            HexOf(NcmDecoder.EncryptEcb(Hex(NcmMetaKeyHex), zeros)));
+
+        Assert.Equal(HexOf(zeros),
+            HexOf(NcmDecoder.DecryptEcb(Hex(NcmCoreKeyHex),
+                Hex("ab5f68602d845323d4be90da5e3ba14ae74397b7406ef7c523c79202d73e2e8c"))));
+    }
+
+    [Fact]
+    public void NcmKeyBoxKatMatchesResearchDoc()
+    {
+        var box = NcmDecoder.BuildKeyBox(NcmKeyData);
+        Assert.Equal(256, box.Length);
+        Assert.Equal("1dafd779face0c2babc48ceb0dc36a5cc60779639272691b77a80b1691d1880e", HexOf(box.AsSpan(0, 32)));
+        Assert.Equal("fe35d02ff218dd056aa51662e95c42a9", HexOf(box.AsSpan(240, 16)));
+        Assert.Throws<BiliException>(() => NcmDecoder.BuildKeyBox(ReadOnlySpan<byte>.Empty));
+    }
+
+    [Fact]
+    public void NcmKat3DecodesResearchFixture()
+    {
+        var file = Convert.FromBase64String(NcmKat3Base64);
+        Assert.Equal(357, file.Length);
+        Assert.Equal("f0bb566bc637423d91353275cac6d79706712edc3416d0f586a778cd714bda47",
+            HexOf(SHA256.HashData(file)));
+
+        using var output = new MemoryStream();
+        var decoded = NcmDecoder.Decode(new MemoryStream(file), output);
+
+        Assert.Equal("fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+            HexOf(SHA256.HashData(output.ToArray())));
+        Assert.Equal(64L, decoded.AudioBytes);
+        Assert.Equal(".mp3", decoded.Extension);
+        Assert.Equal("MP3", decoded.Codec);
+        Assert.Equal("TestSong", decoded.Tags.Title);
+        Assert.Equal("TestArtist", decoded.Tags.Artist);
+        Assert.Equal("TestAlbum", decoded.Tags.Album);
+        Assert.Null(decoded.Cover);
+    }
+
+    [Fact]
+    public void NcmEncryptNcmRoundTripsWithMetadataAndCover()
+    {
+        var keyData = Encoding.ASCII.GetBytes("round-trip-key-01");
+        var plain = Encoding.ASCII.GetBytes("fLaCfake-flac-audio-" + new string('x', 200));
+        var metadata = """{"musicName":"晴天","artist":[["周杰伦",1]],"album":"叶惠美","format":"flac"}""";
+        byte[] cover = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+
+        using var encrypted = new MemoryStream();
+        NcmDecoder.EncryptNcm(new MemoryStream(plain), encrypted, keyData, metadata, cover);
+        encrypted.Position = 0;
+
+        using var output = new MemoryStream();
+        var decoded = NcmDecoder.Decode(encrypted, output);
+
+        Assert.True(output.ToArray().SequenceEqual(plain));
+        Assert.Equal(".flac", decoded.Extension);
+        Assert.Equal("FLAC", decoded.Codec);
+        Assert.Equal("晴天", decoded.Tags.Title);
+        Assert.Equal("周杰伦", decoded.Tags.Artist);
+        Assert.Equal("叶惠美", decoded.Tags.Album);
+        Assert.Equal(string.Empty, decoded.Tags.Cover);
+        Assert.NotNull(decoded.Cover);
+        Assert.True(decoded.Cover!.SequenceEqual(cover));
+        Assert.Equal("image/png", decoded.CoverMime);
+    }
+
+    [Fact]
+    public void NcmEncryptNcmRoundTripsWithoutMetadata()
+    {
+        var plain = Encoding.ASCII.GetBytes("ID3fake-mp3-audio-" + new string('y', 100));
+        using var encrypted = new MemoryStream();
+        NcmDecoder.EncryptNcm(new MemoryStream(plain), encrypted, NcmKeyData);
+        encrypted.Position = 0;
+
+        using var output = new MemoryStream();
+        var decoded = NcmDecoder.Decode(encrypted, output);
+
+        Assert.True(output.ToArray().SequenceEqual(plain));
+        Assert.Equal(".mp3", decoded.Extension);
+        Assert.Equal(string.Empty, decoded.Tags.Title);
+        Assert.Null(decoded.Cover);
+        Assert.Equal(string.Empty, decoded.CoverMime);
+    }
+
+    [Fact]
+    public void NcmCorruptFileThrowsDamagedMessage()
+    {
+        Assert.True(NcmDecoder.IsNcm("CTENFDAM"u8));
+        Assert.False(NcmDecoder.IsNcm("NOTNECTAR"u8));
+
+        var corrupt = new MemoryStream(Encoding.ASCII.GetBytes("CTENFDAM"));
+        var error = Assert.Throws<BiliException>(() => NcmDecoder.Decode(corrupt, new MemoryStream()));
+        Assert.Equal(NcmDecoder.DamagedMessage, error.Message);
+    }
+
+    // ---------------------------------------------------------------------
+    // QMC
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void QmcStaticMaskMatchesResearchKat()
+    {
+        Assert.Equal("C34AD6CA9067F752D8A166629F5B0900",
+            Convert.ToHexString(Enumerable.Range(0, 16).Select(i => QmcDecoder.StaticMask(i)).ToArray()));
+        Assert.Equal("C300095B9F6266A1D852F76790CAD64A",
+            Convert.ToHexString(Enumerable.Range(0, 16).Select(i => QmcDecoder.StaticMask(0x7FF0 + i)).ToArray()));
+    }
+
+    [Fact]
+    public void QmcStaticCipherRoundTrips()
+    {
+        var data = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        var cipher = data.ToArray();
+        QmcDecoder.ApplyStaticCipher(cipher);
+        Assert.False(cipher.SequenceEqual(data));
+        QmcDecoder.ApplyStaticCipher(cipher);
+        Assert.True(cipher.SequenceEqual(data));
+    }
+
+    [Fact]
+    public void QmcQTagTailKeyIsRejectedWithClearMessage()
+    {
+        // QTag 尾部 key 必须经过 QmcDeriveKey（TEA）派生，属于暂未支持的 QMCv2 能力；
+        // 这里确认解码器给出明确提示，而不是输出无法播放的“已解锁”音频。
+        var key = new byte[16];
+        for (var i = 0; i < key.Length; i++) key[i] = (byte)(0x40 + i);
+        var keyText = Convert.ToBase64String(key);
+        var file = new byte[64]
+            .Concat(Encoding.ASCII.GetBytes(keyText))
+            .Concat(BigEndian((uint)keyText.Length))
+            .Concat(Encoding.ASCII.GetBytes("QTag"))
+            .ToArray();
+
+        var error = Assert.Throws<BiliException>(() =>
+            QmcDecoder.Decode(new MemoryStream(file), new MemoryStream(), "song.qmc0"));
+        Assert.Contains("QMCv2", error.Message);
+    }
+
+    [Fact]
+    public void QmcSTagIsRejected()
+    {
+        var file = new byte[32];
+        Encoding.ASCII.GetBytes("STag").CopyTo(file, 28);
+        var error = Assert.Throws<BiliException>(() =>
+            QmcDecoder.Decode(new MemoryStream(file), new MemoryStream(), "song.qmc0"));
+        Assert.Equal(EncryptedAudio.UnsupportedMessage, error.Message);
+    }
+
+    [Fact]
+    public void QmcV2KeyIsRejectedWithClearMessage()
+    {
+        var raw = Encoding.ASCII.GetBytes("QQMusic EncV2,Key:" + "aaaaaaaa");
+        var keyText = Convert.ToBase64String(raw);
+        var error = Assert.Throws<BiliException>(() => QmcDecoder.DeriveKey(keyText));
+        Assert.Contains("QMCv2", error.Message);
+    }
+
+    [Fact]
+    public void QmcFileNamesAreDetected()
+    {
+        Assert.True(QmcDecoder.IsQmcName("song.qmc0"));
+        Assert.True(QmcDecoder.IsQmcName("song.qmcflac"));
+        Assert.True(QmcDecoder.IsQmcName("song.qmcogg"));
+        Assert.True(QmcDecoder.IsQmcName("song.tkm"));
+        Assert.True(QmcDecoder.IsQmcName("song.bkcflac"));
+        Assert.True(QmcDecoder.IsQmcName("song.bkcmp3"));
+        Assert.True(QmcDecoder.IsQmcName("song.666c6163"));
+        Assert.False(QmcDecoder.IsQmcName("song.mp3"));
+        Assert.False(QmcDecoder.IsQmcName("bkc_demo.mp3"));
+    }
+
+    [Fact]
+    public void EapiHandlesUnicodePayloadWithoutTruncation()
+    {
+        const string url = "/api/song/enhance/player/url/v1";
+        const string json = """{"title":"晴天","artist":"周杰伦"}""";
+        var encryptedHex = EapiCrypto.Encrypt(url, json);
+        var plain = Encoding.UTF8.GetString(NcmDecoder.DecryptEcb(
+            Encoding.UTF8.GetBytes(EapiCrypto.Key),
+            Convert.FromHexString(encryptedHex)));
+        var expectedDigest = HexOf(MD5.HashData(Encoding.UTF8.GetBytes("nobody" + url + "use" + json + "md5forencrypt")));
+        Assert.Equal($"{url}{EapiCrypto.Joiner}{json}{EapiCrypto.Joiner}{expectedDigest}", plain);
+    }
+
+    [Fact]
+    public void EncryptedAudioUnlocksPlaintextAacKwm()
+    {
+        byte[] aac = [0xFF, 0xF1, 0x50, 0x80, 0x02, 0x00, 0xFC, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09];
+        Assert.True(EncryptedAudio.IsEncrypted("track.kwm", aac));
+        using var output = new MemoryStream();
+        var decoded = EncryptedAudio.Unlock(new MemoryStream(aac), output, "track.kwm");
+        Assert.Equal(".aac", decoded.Extension);
+        Assert.True(output.ToArray().SequenceEqual(aac));
+    }
+
+    // ---------------------------------------------------------------------
+    // KWM / XM
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void KwmRoundTrips()
+    {
+        const ulong keyValue = 123456789;
+        var keyText = "123456789";
+        var predef = Encoding.ASCII.GetBytes("MoOtOiTvINGwd2E6n0E1i7L5t2IoOoNk");
+
+        var plain = Encoding.ASCII.GetBytes("ID3fake-kwm-audio-" + new string('z', 100));
+        var file = new byte[0x400 + plain.Length];
+        Encoding.ASCII.GetBytes("yeelion-kuwo-tme").CopyTo(file, 0);
+        for (var i = 0; i < 8; i++) file[0x18 + i] = (byte)(keyValue >> (8 * i));
+        for (var i = 0; i < plain.Length; i++)
+        {
+            // 解码端把十进制密钥循环补齐到 32 字节，再按 i % 32 循环异或；加密样本必须使用同一规则。
+            var pad = keyText[(i % 32) % keyText.Length];
+            file[0x400 + i] = (byte)(plain[i] ^ predef[i % 32] ^ pad);
+        }
+
+        Assert.True(KwmDecoder.IsKwm(file));
+        using var output = new MemoryStream();
+        var decoded = KwmDecoder.Decode(new MemoryStream(file), output);
+        Assert.True(output.ToArray().SequenceEqual(plain));
+        Assert.Equal(".mp3", decoded.Extension);
+    }
+
+    [Fact]
+    public void KwmInvalidFileIsRejected()
+    {
+        var file = new byte[0x400];
+        var error = Assert.Throws<BiliException>(() =>
+            KwmDecoder.Decode(new MemoryStream(file), new MemoryStream()));
+        Assert.Equal(KwmDecoder.InvalidMessage, error.Message);
+    }
+
+    [Fact]
+    public void XmRoundTrips()
+    {
+        var plain = Encoding.ASCII.GetBytes("ID3fake-xm-audio-" + new string('w', 61));
+        const byte key = 0x5A;
+        var file = new byte[0x10 + plain.Length];
+        Encoding.ASCII.GetBytes("ifmt").CopyTo(file, 0);
+        Encoding.ASCII.GetBytes(" MP3").CopyTo(file, 4);
+        file[8] = file[9] = file[10] = file[11] = 0xFE;
+        file[12] = 0;
+        file[13] = 0;
+        file[14] = 0;
+        file[15] = key;
+        for (var i = 0; i < plain.Length; i++) file[0x10 + i] = (byte)(((plain[i] ^ 0xFF) + key) & 0xFF);
+
+        Assert.True(XmDecoder.IsXm(file));
+        using var output = new MemoryStream();
+        var decoded = XmDecoder.Decode(new MemoryStream(file), output);
+        Assert.True(output.ToArray().SequenceEqual(plain));
+        Assert.Equal(".mp3", decoded.Extension);
+    }
+
+    [Fact]
+    public void XmUnknownTypeIsRejected()
+    {
+        var file = new byte[0x20];
+        Encoding.ASCII.GetBytes("ifmt").CopyTo(file, 0);
+        Encoding.ASCII.GetBytes(" XM!").CopyTo(file, 4);
+        file[8] = file[9] = file[10] = file[11] = 0xFE;
+        var error = Assert.Throws<BiliException>(() =>
+            XmDecoder.Decode(new MemoryStream(file), new MemoryStream()));
+        Assert.Equal(XmDecoder.InvalidMessage, error.Message);
+    }
+
+    // ---------------------------------------------------------------------
+    // EncryptedAudio 路由器
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void EncryptedAudioRecognizesSupportedFormats()
+    {
+        Assert.True(EncryptedAudio.IsEncrypted("song.ncm", "CTENFDAM"u8));
+        Assert.True(EncryptedAudio.IsEncrypted("song.qmcflac", ReadOnlySpan<byte>.Empty));
+        Assert.True(EncryptedAudio.IsEncrypted("song.kwm", Encoding.ASCII.GetBytes("yeelion-kuwo-tme")));
+        Assert.False(EncryptedAudio.IsEncrypted("song.mp3", "ID3"u8));
+        Assert.False(EncryptedAudio.IsEncrypted("song.ncm", ReadOnlySpan<byte>.Empty));
+    }
+
+    [Fact]
+    public void EncryptedAudioRejectsUnsupportedFormats()
+    {
+        var error = Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream(new byte[32]), new MemoryStream(), "song.mp3"));
+        Assert.Equal(EncryptedAudio.UnsupportedMessage, error.Message);
+
+        var damaged = Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream(Encoding.ASCII.GetBytes("CTENFDAM")), new MemoryStream(), "bad.ncm"));
+        Assert.Equal(NcmDecoder.DamagedMessage, damaged.Message);
+    }
+
+    // ---------------------------------------------------------------------
+    // weapi / eapi
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void WeapiKatMatchesResearchDoc()
+    {
+        var (parameters, encSecKey) = WeapiCrypto.Encrypt(WeapiKatJson, WeapiKatSecret);
+        Assert.Equal(WeapiKatParameters, parameters);
+        Assert.Equal(WeapiKatEncSecKey, encSecKey);
+        Assert.Equal(256, encSecKey.Length);
+
+        // 固定 secretKey 下 params 可逆，roundtrip 必须还原原 JSON。
+        Assert.Equal(WeapiKatJson, WeapiCrypto.DecryptParams(parameters, WeapiKatSecret));
+    }
+
+    [Fact]
+    public void WeapiRandomSecretStillRoundTrips()
+    {
+        var secret = WeapiCrypto.NewSecretKey();
+        Assert.Equal(16, secret.Length);
+        var (parameters, _) = WeapiCrypto.Encrypt(WeapiKatJson, secret);
+        Assert.Equal(WeapiKatJson, WeapiCrypto.DecryptParams(parameters, secret));
+    }
+
+    [Fact]
+    public void WeapiCsrfTokenIsExtracted()
+    {
+        Assert.Equal("csrf-value", WeapiCrypto.CsrfToken("MUSIC_U=x; __csrf=csrf-value; NMTID=y"));
+        Assert.Equal("", WeapiCrypto.CsrfToken(null));
+        Assert.Equal("", WeapiCrypto.CsrfToken("MUSIC_U=x"));
+    }
+
+    [Fact]
+    public void EapiKatMatchesResearchDoc()
+    {
+        var digestMaterial = "nobody" + EapiKatUrl + "use" + EapiKatJson + "md5forencrypt";
+        Assert.Equal(EapiKatMd5, HexOf(MD5.HashData(Encoding.UTF8.GetBytes(digestMaterial))));
+
+        Assert.Equal(EapiKatParams, EapiCrypto.Encrypt(EapiKatUrl, EapiKatJson));
+    }
+
+    // ---------------------------------------------------------------------
+    // 链接解析
+    // ---------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("https://music.163.com/song?id=186016", "186016")]
+    [InlineData("https://music.163.com/#/song?id=186016", "186016")]
+    [InlineData("https://y.music.163.com/m/song?id=186016&userid=123456", "186016")]
+    [InlineData("https://music.163.com/song/186016", "186016")]
+    [InlineData("https://music.163.com/m/song?id=186016", "186016")]
+    public void NeteaseLinkParsesSongForms(string url, string songId)
+    {
+        var link = NeteaseLink.Parse(new Uri(url));
+        Assert.NotNull(link);
+        Assert.Equal(songId, link!.SongId);
+        Assert.False(link.Short);
+    }
+
+    [Fact]
+    public void NeteaseLinkParsesPlaylistAlbumAndArtist()
+    {
+        Assert.Equal("3778678", NeteaseLink.Parse(new Uri("https://music.163.com/playlist?id=3778678"))!.PlaylistId);
+        Assert.Equal("18905", NeteaseLink.Parse(new Uri("https://music.163.com/#/album?id=18905"))!.AlbumId);
+        Assert.Equal("6452", NeteaseLink.Parse(new Uri("https://music.163.com/artist?id=6452"))!.ArtistId);
+        Assert.Equal("6452", NeteaseLink.Parse(new Uri("https://music.163.com/artist/6452"))!.ArtistId);
+    }
+
+    [Fact]
+    public void NeteaseShortLinksAreDetected()
+    {
+        Assert.True(NeteaseLink.IsShort(new Uri("https://163cn.tv/abcDEF")));
+        var link = NeteaseLink.Parse(new Uri("https://163cn.tv/abcDEF"));
+        Assert.NotNull(link);
+        Assert.True(link!.Short);
+        Assert.True(link.HasTarget);
+    }
+
+    [Fact]
+    public void NeteaseLinkRejectsForeignHosts()
+    {
+        Assert.Null(NeteaseLink.Parse(new Uri("https://example.com/song?id=186016")));
+        Assert.Null(NeteaseLink.Parse(new Uri("https://music.163.com.evil.com/song?id=186016")));
+        Assert.Null(NeteaseLink.Parse(new Uri("ftp://music.163.com/song?id=186016")));
+    }
+
+    [Fact]
+    public void LinkParserExtractsNeteaseShareText()
+    {
+        const string share = "分享单曲: 《晴天》 https://y.music.163.com/m/song?id=186016&userid=123456 (@网易云音乐)";
+        Assert.Empty(LinkParser.Extract(share));
+        var links = LinkParser.ExtractSupported(share);
+        var uri = Assert.Single(links);
+        Assert.Equal("y.music.163.com", uri.Host);
+        Assert.Single(ClipboardPolicy.Links(share));
+    }
+
+    [Fact]
+    public void LinkParserStillHandlesBilibiliLinks()
+    {
+        Assert.Single(LinkParser.Extract("https://www.bilibili.com/video/BV1xx411c7mD"));
+        var bare = LinkParser.Extract("BV1xx411c7mD");
+        Assert.Equal("https://www.bilibili.com/video/BV1xx411c7mD", Assert.Single(bare).AbsoluteUri);
+    }
+
+    // ---------------------------------------------------------------------
+    // 音质
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void NeteaseQualityLevelsMatchDesign()
+    {
+        Assert.Equal(new[] { 128, 192, 320, 999, 1900, 2000 }, NeteaseQuality.Levels.Select(l => l.Code).ToArray());
+        Assert.Equal(new[] { "标准", "高品", "极高", "无损", "Hi-Res", "母带" },
+            NeteaseQuality.Levels.Select(l => l.Label).ToArray());
+        Assert.False(NeteaseQuality.LevelFor(128).Vip);
+        Assert.True(NeteaseQuality.LevelFor(999).Vip);
+        Assert.Equal("flac", NeteaseQuality.LevelFor(999).Container);
+        Assert.Equal("exhigh", NeteaseQuality.LevelFor(320).Level);
+        Assert.Equal(320, NeteaseQuality.LevelFor(500).Code);
+    }
+
+    [Fact]
+    public void NeteaseQualityVariantsRespectMaxBitrate()
+    {
+        Assert.Equal(new[] { 128, 192, 320, 999 },
+            NeteaseQuality.Variants(SongItem(999000)).Select(v => v.Quality).ToArray());
+        Assert.Equal(new[] { 128, 192 },
+            NeteaseQuality.Variants(SongItem(192000)).Select(v => v.Quality).ToArray());
+        Assert.Equal(new[] { 128 },
+            NeteaseQuality.Variants(SongItem(100000)).Select(v => v.Quality).ToArray());
+        Assert.Equal(6, NeteaseQuality.Variants(SongItem(2000000)).Count);
+        Assert.Equal(6, NeteaseQuality.Variants(SongItem(0)).Count);
+    }
+
+    [Fact]
+    public void NeteaseQualityDefaultCodePrefersExhigh()
+    {
+        Assert.Equal(320, NeteaseQuality.DefaultCode(SongItem(999000)));
+        Assert.Equal(320, NeteaseQuality.DefaultCode(SongItem(2000000)));
+        Assert.Equal(192, NeteaseQuality.DefaultCode(SongItem(192000)));
+        Assert.Equal(128, NeteaseQuality.DefaultCode(SongItem(100000)));
+        Assert.Equal(320, NeteaseQuality.DefaultCode(SongItem(0)));
+    }
+
+    [Fact]
+    public void NeteaseQualityTrackForBuildsAudioTrack()
+    {
+        var track = NeteaseQuality.TrackFor(SongItem(999000), 999);
+        Assert.Equal("FLAC", track.Codec);
+        Assert.Equal(999, track.Bitrate);
+        Assert.Equal(".flac", track.Extension);
+        Assert.Equal("晴天", track.Tags?.Title);
+        Assert.Equal("周杰伦", track.Tags?.Artist);
+        Assert.Equal(269d, track.Duration, 3);
+
+        Assert.Equal(".flac", NeteaseQuality.ExtensionFor(999));
+        Assert.Equal(".mp3", NeteaseQuality.ExtensionFor(320));
+        Assert.Equal(10760000L, NeteaseQuality.EstimatedBytes(269, 320));
+        Assert.Null(NeteaseQuality.EstimatedBytes(0, 320));
+        Assert.Equal(999, NeteaseQuality.CapKbps(999000));
+        Assert.Equal(320, NeteaseQuality.CapKbps(320));
+    }
+
+    // ---------------------------------------------------------------------
+    // 会话与 cookie
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void NeteaseSessionValidatesAuthCookie()
+    {
+        Assert.True(NeteaseSession.HasAuthCookie("MUSIC_U=abc; __csrf=def"));
+        Assert.False(NeteaseSession.HasAuthCookie("NMTID=abc"));
+        Assert.False(NeteaseSession.HasAuthCookie(null));
+
+        Assert.Equal("MUSIC_U=abc; __csrf=def", NeteaseSession.Validate("Cookie: MUSIC_U=abc; __csrf=def"));
+        Assert.Contains("MUSIC_U=abc", NeteaseSession.Validate("MUSIC_U=abc"));
+
+        var error = Assert.Throws<BiliException>(() => NeteaseSession.Validate("NMTID=abc"));
+        Assert.Equal(BiliErrorKind.NeteaseSession, error.Kind);
+    }
+
+    [Fact]
+    public void NeteaseSessionImportsNetscapeCookiesFiltered()
+    {
+        var netscape =
+            "# Netscape HTTP Cookie File\n" +
+            ".music.163.com\tTRUE\t/\tFALSE\t4102444800\tMUSIC_U\tabc123\n" +
+            ".music.163.com\tTRUE\t/\tFALSE\t4102444800\t__csrf\tcsrf-value\n" +
+            "example.com\tTRUE\t/\tFALSE\t4102444800\tOTHER\tnope\n";
+        var header = NeteaseSession.FromNetscape(netscape);
+        Assert.Contains("MUSIC_U=abc123", header);
+        Assert.Contains("__csrf=csrf-value", header);
+        Assert.DoesNotContain("OTHER", header);
+
+        var withChinese = NeteaseSession.FromCookieHeader("MUSIC_U=abc; __csrf=def");
+        Assert.Equal("MUSIC_U=abc; __csrf=def", withChinese);
+    }
+
+    [Fact]
+    public void NeteaseSessionExpiredCookiesAreSkipped()
+    {
+        var expired =
+            "# Netscape HTTP Cookie File\n" +
+            ".music.163.com\tTRUE\t/\tFALSE\t1000000000\tMUSIC_U\tabc\n";
+        Assert.Throws<BiliException>(() => NeteaseSession.FromNetscape(expired));
+    }
+
+    [Fact]
+    public void NeteaseSessionMergePrefersLaterValues()
+    {
+        var merged = NeteaseSession.Merge("MUSIC_U=old; a=1", "MUSIC_U=new; b=2");
+        Assert.Contains("MUSIC_U=new", merged);
+        Assert.Contains("a=1", merged);
+        Assert.Contains("b=2", merged);
+        Assert.DoesNotContain("MUSIC_U=old", merged);
+    }
+
+    // ---------------------------------------------------------------------
+    // 客户端会话（不联网）
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void NeteaseClientRestoresAndExportsSession()
+    {
+        using var client = new NeteaseClient(new StubHandler());
+        client.RestoreSession("MUSIC_U=token-value; __csrf=csrf-value; NMTID=nmtid");
+        Assert.Equal(SessionState.Saved, client.SessionState);
+        Assert.True(client.IsLoggedIn);
+
+        var header = client.ExportCookieHeader();
+        Assert.Contains("MUSIC_U=token-value", header);
+        Assert.Equal("csrf-value", WeapiCrypto.CsrfToken(header));
+
+        client.ClearSession();
+        Assert.Equal(SessionState.Guest, client.SessionState);
+        Assert.Equal(string.Empty, client.ExportCookieHeader());
+    }
+
+    [Fact]
+    public async Task NeteaseClientRejectsInputWithoutNeteaseLink()
+    {
+        using var client = new NeteaseClient(new StubHandler());
+        var error = await Assert.ThrowsAsync<BiliException>(() => client.ResolveAsync("hello"));
+        Assert.Contains("网易云音乐链接", error.Message);
+    }
+
+    [Fact]
+    public void NeteaseClientRestoreWithoutAuthCookieStaysGuest()
+    {
+        using var client = new NeteaseClient(new StubHandler());
+        client.RestoreSession("NMTID=only-nmtid");
+        Assert.Equal(SessionState.Guest, client.SessionState);
+        Assert.False(client.IsLoggedIn);
+    }
+
+    // ---------------------------------------------------------------------
+    // MediaRouter 路由（不联网）
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public async Task MediaRouterRoutesNeteaseItems()
+    {
+        using var bili = new BiliClient(new StubHandler());
+        using var netease = new NeteaseClient(new StubHandler());
+        var router = new MediaRouter(bili, new YoutubeEngine(() => null, "bridge.py", () => null), () => false, netease);
+        var item = SongItem(999000);
+
+        var variants = await ((IMediaService)router).GetVariantsAsync(item);
+        Assert.Equal(4, variants.Count);
+        Assert.Equal(new[] { 128, 192, 320, 999 }, variants.Select(v => v.Quality).ToArray());
+
+        Assert.Empty(await router.AudioAsync(item));
+
+        var planError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => ((IMediaService)router).GetPlanAsync(item, 320));
+        Assert.Contains("网易云音乐", planError.Message);
+
+        var output = new AudioOutput(NeteaseQuality.TrackFor(item, 320), 0);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => ((IAudioPlanSource)router).AudioPlanAsync(item, output, CancellationToken.None));
+    }
+
+    // ---------------------------------------------------------------------
+    // BiliErrorKind / AuthRecovery / 文件名
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void NeteaseErrorKindsAndRecoveryCopy()
+    {
+        Assert.True(Enum.IsDefined(typeof(BiliErrorKind), BiliErrorKind.NeteaseSession));
+        Assert.True(Enum.IsDefined(typeof(BiliErrorKind), BiliErrorKind.NeteaseVip));
+
+        Assert.True(AuthRecovery.NeedsLogin(BiliErrorKind.NeteaseSession, SessionState.Guest));
+        Assert.False(AuthRecovery.NeedsLogin(BiliErrorKind.NeteaseVip, SessionState.Guest));
+        Assert.Contains("网易云音乐登录已过期", AuthRecovery.Message(BiliErrorKind.NeteaseSession, SessionState.Guest));
+        Assert.Contains("VIP", AuthRecovery.Message(BiliErrorKind.NeteaseVip, SessionState.Guest));
+    }
+
+    [Fact]
+    public void FileNamingUsesArtistAndTitleForNetease()
+    {
+        var item = SongItem();
+        Assert.Equal("周杰伦 - 晴天.mp3", FileNaming.Render(item, extension: ".mp3"));
+        Assert.Equal("03 周杰伦 - 晴天.flac",
+            FileNaming.Render(SongItem(2000000, "ne:playlist:3778678", 3), extension: ".flac"));
+        Assert.Equal("我的晴天.mp3", FileNaming.Render(item, custom: "我的晴天", extension: ".mp3"));
+        Assert.Equal("1-晴天.mp3", FileNaming.Render(item, template: "{index}-{title}", extension: ".mp3"));
+    }
+
+    // ---------------------------------------------------------------------
+    // 辅助
+    // ---------------------------------------------------------------------
+
+    private static MediaItem SongItem(int maxBitrate = 2000000, string? playlistId = null, int index = 1) => new(
+        "ne:186016", "晴天", "周杰伦", "https://p1.music.126.net/cover.jpg", MediaKind.Video,
+        0, "", 0, 0, index, "https://music.163.com/song?id=186016",
+        PartCount: 1, YoutubeId: null, PlaylistId: playlistId, Music: true, X: null,
+        Netease: new NeteaseSong("186016", "周杰伦", "叶惠美", "https://p1.music.126.net/cover.jpg", 269000, maxBitrate, 0));
+
+    private static byte[] Hex(string value) => Convert.FromHexString(value);
+
+    private static string HexOf(ReadOnlySpan<byte> value) => Convert.ToHexString(value).ToLowerInvariant();
+
+    private static byte[] BigEndian(uint value) =>
+        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+
+    [Fact]
+    public async Task NeteaseClientRejectsTrialUrlAndDegradesToPlayableLevel()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "netease-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var seenCdnCookie = false;
+            var sawRedirect = false;
+            var mp3Bytes = MinimalMp3();
+            using var handler = new DelegateHandler(req =>
+            {
+                var uri = req.RequestUri!.AbsoluteUri;
+                if (uri.Contains("/api/song/enhance/player/url/v1", StringComparison.Ordinal))
+                {
+                    if (uri.Contains("level=lossless", StringComparison.Ordinal))
+                        return JsonResponse("""{"code":200,"data":[{"url":"http://m701.music.126.net/trial.mp3","br":128000,"type":"mp3","level":"standard","code":200,"freeTrialInfo":{"start":0,"end":30}}]}""");
+                    if (uri.Contains("level=exhigh", StringComparison.Ordinal))
+                        return JsonResponse("""{"code":200,"data":[{"url":"http://m701.music.126.net/full-redirect.mp3","br":320000,"type":"mp3","level":"exhigh","code":200,"freeTrialInfo":null}]}""");
+                }
+                if (uri.Contains("/weapi/song/enhance/player/url", StringComparison.Ordinal))
+                    return JsonResponse("""{"code":200,"data":[{"url":null,"code":404}]}""");
+                if (uri == "https://m701.music.126.net/full-redirect.mp3")
+                {
+                    seenCdnCookie |= req.Headers.Contains("Cookie");
+                    sawRedirect = true;
+                    var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                    redirect.Headers.Location = new Uri("https://m801.music.126.net/final.mp3");
+                    return redirect;
+                }
+                if (uri == "https://m801.music.126.net/final.mp3")
+                {
+                    seenCdnCookie |= req.Headers.Contains("Cookie");
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(mp3Bytes) };
+                }
+                return JsonResponse("""{"code":200,"data":[]}""");
+            });
+            using var client = new NeteaseClient(handler);
+            var download = await client.FetchAsync(SongItem(999000), 999, temp);
+            Assert.True(sawRedirect);
+            Assert.False(seenCdnCookie);
+            Assert.EndsWith(".mp3", download.Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("MP3", download.Track.Codec);
+            Assert.Equal(mp3Bytes.Length, new FileInfo(download.Path).Length);
+        }
+        finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+    }
+
+    [Fact]
+    public async Task NeteaseClientThrowsVipWhenOnlyTrialAvailable()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "netease-trial-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            using var handler = new DelegateHandler(_ => JsonResponse(
+                """{"code":200,"data":[{"url":"https://m701.music.126.net/trial.mp3","br":128000,"type":"mp3","level":"standard","code":200,"freeTrialInfo":{"start":0,"end":30}}]}"""));
+            using var client = new NeteaseClient(handler);
+            var error = await Assert.ThrowsAsync<BiliException>(() => client.FetchAsync(SongItem(999000), 320, temp));
+            Assert.Equal(BiliErrorKind.NeteaseVip, error.Kind);
+        }
+        finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+    }
+
+    [Fact]
+    public async Task NeteaseClientQrReloginPrefersFreshJsonCookie()
+    {
+        using var handler = new DelegateHandler(_ => JsonResponse(
+            """{"code":803,"cookie":"MUSIC_U=new-token; __csrf=new-csrf","nickname":"新用户","userId":42}"""));
+        using var client = new NeteaseClient(handler);
+        client.RestoreSession("MUSIC_U=old-token; __csrf=old-csrf", "旧用户");
+        var poll = await client.PollQrLoginAsync("qr-key");
+        Assert.Equal(NeteaseQrState.Confirmed, poll.State);
+        Assert.Contains("MUSIC_U=new-token", poll.CookieHeader);
+        Assert.DoesNotContain("MUSIC_U=old-token", poll.CookieHeader);
+
+        var blankPageUrl = SongItem() with { PageUrl = "" };
+        Assert.Equal("https://music.163.com/song?id=186016", blankPageUrl.CanonicalPageUrl());
+    }
+
+    [Fact]
+    public async Task NeteaseClientPlaylistUsesApiEndpoint()
+    {
+        var paths = new List<string>();
+        using var handler = new DelegateHandler(req =>
+        {
+            paths.Add(req.RequestUri!.AbsolutePath);
+            if (req.RequestUri.AbsolutePath == "/api/v6/playlist/detail")
+                return JsonResponse("""{"code":200,"playlist":{"name":"测试歌单","trackIds":[{"id":186016}],"tracks":[{"id":186016,"name":"晴天","ar":[{"name":"周杰伦"}],"al":{"name":"叶惠美","picUrl":"http://p1.music.126.net/a.jpg"},"dt":269000,"fee":0,"st":0}]}}""");
+            return JsonResponse("""{"code":404}""");
+        });
+        using var client = new NeteaseClient(handler);
+        var catalogs = await client.ResolveAsync("https://music.163.com/playlist?id=3778678");
+        var catalog = Assert.Single(catalogs);
+        Assert.Equal("测试歌单", catalog.Title);
+        Assert.Single(catalog.Items);
+        Assert.Contains("/api/v6/playlist/detail", paths);
+    }
+
+    [Fact]
+    public async Task DownloadQueueNeteaseDowngradeUpdatesExtensionWithoutFfmpeg()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "netease-queue-" + Guid.NewGuid().ToString("N"));
+        var outputDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var item = SongItem(999000);
+            var mp3Bytes = MinimalMp3();
+            var stubNetease = new StubNeteaseService(work =>
+            {
+                var file = Path.Combine(work, "song.mp3");
+                File.WriteAllBytes(file, mp3Bytes);
+                var track = new AudioTrack("ne:186016-exhigh", "MP3", 320, "zh", 2, 1, false, mp3Bytes.Length, mp3Bytes.Length,
+                    new MusicTags("晴天", "周杰伦", "叶惠美", ""), "mp3", false);
+                return new NeteaseDownload(file, track);
+            });
+            using var bili = new BiliClient(new StubHandler());
+            var router = new MediaRouter(bili, new YoutubeEngine(() => null, "bridge.py", () => null), () => false);
+            await using var queue = new DownloadQueue(router, new TaskStore(root), Path.Combine(root, "cache"),
+                () => Path.Combine(root, "missing-ffmpeg.exe"), stubNetease);
+            var flacOutput = new AudioOutput(NeteaseQuality.TrackFor(item, 999), 0);
+            await queue.AddAsync([item], 999, outputDir,
+                new Dictionary<string, string> { [item.Id] = "周杰伦 - 晴天.flac" },
+                flacOutput.Track.Id, flacOutput);
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            DownloadTaskData? task = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                task = Assert.Single(queue.Snapshot());
+                if (task.State is DownloadState.Completed or DownloadState.Failed) break;
+                await Task.Delay(50);
+            }
+            Assert.NotNull(task);
+            Assert.Equal(DownloadState.Completed, task!.State);
+            Assert.NotNull(task.FilePath);
+            Assert.EndsWith(".mp3", task.FilePath!, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(task.FilePath));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (Directory.Exists(root)) try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+
+    private static byte[] MinimalMp3()
+    {
+        // Minimal ID3v2.3 header (10 bytes, size=0) + one MPEG1 Layer3 128kbps 44.1kHz stereo frame (417 bytes).
+        var data = new byte[10 + 417];
+        data[0] = (byte)'I'; data[1] = (byte)'D'; data[2] = (byte)'3'; data[3] = 3;
+        data[10] = 0xFF; data[11] = 0xFB; data[12] = 0x90; data[13] = 0x00;
+        return data;
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, Encoding.UTF8, "application/json")
+    };
+
+    private sealed class DelegateHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+
+    private sealed class StubNeteaseService(Func<string, NeteaseDownload> fetch) : INeteaseService
+    {
+        public Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
+            Action<double>? progress, CancellationToken ct = default) => Task.FromResult(fetch(workDirectory));
+    }
+
+    /// <summary>返回固定 JSON 的 HttpMessageHandler，用于不联网的客户端构造。</summary>
+    private sealed class StubHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json")
+            });
+    }
+}

@@ -42,9 +42,14 @@ class DownloadEngine(private val context: Context) {
     private suspend fun runEntry(id: String, notify: (DownloadEntry) -> Unit) {
         locks.getOrPut(id) { Mutex() }.withLock {
             val job = currentCoroutineContext().job; running[id] = job
+            var lastProgressEmitMs = 0L
             fun update(state: String = "Downloading", progress: Float? = null, message: String) {
-                BiliApplication.store.update(id) { it.copy(state = state, progress = progress ?: it.progress, message = message) }
-                BiliApplication.store.get(id)?.let(notify)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (state == "Downloading" && progress != null && progress < 0.94f && now - lastProgressEmitMs < 250L) {
+                    return
+                }
+                lastProgressEmitMs = now
+                BiliApplication.store.updateProgress(id, state, progress, message)?.let(notify)
             }
             val entry = BiliApplication.store.get(id) ?: return@withLock
             if (entry.state != "Queued") { running.remove(id, job); return@withLock }
@@ -78,6 +83,42 @@ class DownloadEngine(private val context: Context) {
                     BiliApplication.store.get(id)?.let(notify)
                     directory.deleteRecursively()
                     if(document == null) BiliApplication.youtube.clean(id)
+                    return@withLock
+                }
+                if(entry.item.netease != null) {
+                    val download = BiliApplication.netease.fetchSong(entry, entry.quality, directory) { fraction, message ->
+                        update(progress = fraction * .92f, message = message)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    var file = download.audio
+                    var extension = download.extension
+                    var mime = EncryptedAudio.mime(download.extension)
+                    if(selection != null && selection.needsProcessor) {
+                        update("Merging", .95f, "处理音频")
+                        val output = File(directory, "merged" + selection.extension)
+                        exportAudio(listOf(file), output, selection, entry.item)
+                        file = output
+                        extension = selection.extension
+                        mime = selection.mime
+                    } else {
+                        runCatching {
+                            AudioTags.write(
+                                file,
+                                selection?.track?.tags ?: download.output.track.tags
+                                    ?: MusicTags(entry.item.title, artist = entry.item.partTitle, cover = entry.item.cover)
+                            )
+                        }
+                    }
+                    val preferredName = entry.outputFileName ?: FileNaming.renderNetease(entry.item, extension = extension)
+                    // The response may have downgraded the level, so trust the real container over the requested one.
+                    val filename = if (preferredName.endsWith(extension, ignoreCase = true)) preferredName
+                    else preferredName.substringBeforeLast('.', preferredName) + extension
+                    update("Merging", .99f, "保存音频")
+                    val uri = publish(file, filename, mime)
+                    val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
+                    BiliApplication.store.update(id) { it.copy(state="Completed", progress=1f, message="下载完成", uri=uri.toString(), audioOutput=resolvedOutput, finalFileName=runCatching { resolverName(uri) }.getOrNull() ?: filename) }
+                    BiliApplication.store.get(id)?.let(notify)
+                    directory.deleteRecursively()
                     return@withLock
                 }
                 var videos = emptyList<File>(); var audio: File? = null

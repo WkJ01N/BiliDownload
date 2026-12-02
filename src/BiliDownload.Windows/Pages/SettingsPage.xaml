@@ -1,455 +1,583 @@
 <Page x:Class="BiliDownload_Windows.Pages.SettingsPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <ScrollViewer>
-    <StackPanel Padding="24,18,24,28" Spacing="16" MaxWidth="880" HorizontalAlignment="Stretch">
-      <TextBlock Text="设置" Style="{StaticResource SaltPageTitleStyle}" Margin="0,0,0,8"/>
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:controls="using:BiliDownload_Windows.Controls">
+  <Grid Padding="24,14,24,0" MaxWidth="920" HorizontalAlignment="Stretch">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
 
-      <!-- Section 1: Accounts & Sessions -->
-      <StackPanel>
-        <TextBlock Text="账号与平台会话" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
+    <!-- Page Title -->
+    <TextBlock Text="设置" Style="{StaticResource SaltPageTitleStyle}" Margin="0,0,0,12"/>
+
+    <!-- Top Pinned Category Tab Bar -->
+    <Border x:Name="CategorySegment" Grid.Row="1" Style="{StaticResource SaltSubCardStyle}" Padding="4" CornerRadius="12"
+            Margin="0,0,0,12" SizeChanged="CategorySegment_SizeChanged">
+      <Grid>
+        <Border x:Name="CategoryPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                Background="{ThemeResource SaltCardBackgroundBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="9"/>
+        <Grid ColumnSpacing="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Button x:Name="TabBtnGeneral" Content="常规与启动" Tag="0" Style="{StaticResource SaltSegmentButtonStyle}" Click="CategoryTab_Click"/>
+          <Button x:Name="TabBtnAppearance" Grid.Column="1" Content="外观" Tag="1" Style="{StaticResource SaltSegmentButtonStyle}" Click="CategoryTab_Click"/>
+          <Button x:Name="TabBtnAccounts" Grid.Column="2" Content="账号" Tag="2" Style="{StaticResource SaltSegmentButtonStyle}" Click="CategoryTab_Click"/>
+          <Button x:Name="TabBtnStorage" Grid.Column="3" Content="存储与命名" Tag="3" Style="{StaticResource SaltSegmentButtonStyle}" Click="CategoryTab_Click"/>
+          <Button x:Name="TabBtnComponents" Grid.Column="4" Content="组件与关于" Tag="4" Style="{StaticResource SaltSegmentButtonStyle}" Click="CategoryTab_Click"/>
+        </Grid>
+      </Grid>
+    </Border>
+
+    <!-- Top Pinned Notice Banner (Always Visible) -->
+    <Grid x:Name="NoticeHost" Grid.Row="2" Visibility="Collapsed" CornerRadius="12" Margin="0,0,0,12">
+      <InfoBar x:Name="Notice" IsOpen="False" CornerRadius="12"/>
+      <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
+    </Grid>
+
+    <!-- Scrollable Category Content -->
+    <ScrollViewer Grid.Row="3">
+      <StackPanel Padding="0,0,0,28" Spacing="16">
+
+        <!-- TAB 0: General & Startup (Default) -->
+        <StackPanel x:Name="PanelGeneral" Spacing="16">
           <StackPanel>
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltAccentSoftBackgroundBrush}">
-                <FontIcon Glyph="&#xE77B;" FontSize="17" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                  <TextBlock Text="Bilibili 账号" Style="{StaticResource SaltCardTitleStyle}"/>
-                  <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1">
-                    <TextBlock Text="B 站" FontSize="11" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+            <TextBlock Text="开机启动与窗口行为" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltAccentSoftBackgroundBrush}">
+                    <FontIcon Glyph="&#xE7E8;" FontSize="17" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
                   </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="开机自动启动" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="AutoStartCaption" Text="登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="AutoStartSwitch" Grid.Column="2" AutomationProperties.AutomationId="AutoStartSwitch"
+                                OnContent="" OffContent="" MinWidth="0" Toggled="AutoStartSwitch_Toggled"/>
+                </Grid>
+
+                <StackPanel x:Name="StartMinimizedRow" Visibility="Collapsed">
+                  <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                  <Grid Padding="18,13" ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                      <FontIcon Glyph="&#xE921;" FontSize="16" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                      <TextBlock Text="开机时静默最小化到托盘" FontWeight="SemiBold"/>
+                      <TextBlock Text="开机自启后直接驻留系统托盘待命，不弹出主窗口" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <ToggleSwitch x:Name="StartMinimizedSwitch" Grid.Column="2" AutomationProperties.AutomationId="StartMinimizedSwitch"
+                                  OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                  </Grid>
                 </StackPanel>
-                <TextBlock x:Name="AccountStatus" Text="未登录" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button x:Name="AccountLoginButton" Content="扫码登录" Style="{StaticResource SaltPillAccentButtonStyle}" Click="Login_Click"/>
-                <Button x:Name="AccountLogoutButton" Visibility="Collapsed" Content="退出登录" Style="{StaticResource SaltTonalButtonStyle}" Click="Logout_Click"/>
-              </StackPanel>
-            </Grid>
 
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
 
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE714;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="YouTube 账号" Style="{StaticResource SaltCardTitleStyle}"/>
-                <TextBlock x:Name="YoutubeStatus" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="YoutubeLoginButton" Content="登录 YouTube" Style="{StaticResource SaltTonalButtonStyle}" Click="YoutubeLogin_Click"/>
-                <Button x:Name="YoutubeMoreButton" Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
-                  <FontIcon Glyph="&#xE712;" FontSize="14"/>
-                  <Button.Flyout>
-                    <MenuFlyout>
-                      <MenuFlyoutItem Text="导入 cookies.txt" Click="YoutubeImport_Click"/>
-                      <MenuFlyoutItem x:Name="YoutubeRemoveMenuItem" Text="退出登录（移除会话）" Click="YoutubeRemove_Click"/>
-                    </MenuFlyout>
-                  </Button.Flyout>
-                </Button>
-              </StackPanel>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE8BD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="X（Twitter）账号" Style="{StaticResource SaltCardTitleStyle}"/>
-                <TextBlock x:Name="XStatus" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="XLoginButton" Content="登录 X" Style="{StaticResource SaltTonalButtonStyle}" Click="XLogin_Click"/>
-                <Button x:Name="XMoreButton" Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
-                  <FontIcon Glyph="&#xE712;" FontSize="14"/>
-                  <Button.Flyout>
-                    <MenuFlyout>
-                      <MenuFlyoutItem Text="导入 cookies.txt" Click="XImport_Click"/>
-                      <MenuFlyoutItem x:Name="XRemoveMenuItem" Text="退出登录（移除会话）" Click="XRemove_Click"/>
-                    </MenuFlyout>
-                  </Button.Flyout>
-                </Button>
-              </StackPanel>
-            </Grid>
-          </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <!-- Section 2: Appearance & Accent -->
-      <StackPanel>
-        <TextBlock Text="外观与个性化" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
-          <StackPanel>
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="外观模式" FontWeight="SemiBold"/>
-                <TextBlock Text="切换浅色、深色或跟随系统设置" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <Border x:Name="ThemeSegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
-                      HorizontalAlignment="Right" SizeChanged="ThemeSegment_SizeChanged">
-                <Grid>
-                  <Border x:Name="ThemePill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
-                          Background="{ThemeResource SaltCardBackgroundBrush}"
-                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
-                  <Grid ColumnSpacing="2">
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="78"/>
-                      <ColumnDefinition Width="78"/>
-                      <ColumnDefinition Width="78"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="ThemeBtnDefault" Content="跟随系统" Tag="Default" Click="ThemeSegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                    <Button x:Name="ThemeBtnLight" Grid.Column="1" Content="浅色" Tag="Light" Click="ThemeSegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                    <Button x:Name="ThemeBtnDark" Grid.Column="2" Content="深色" Tag="Dark" Click="ThemeSegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                  </Grid>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE8BB;" FontSize="16" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="关闭窗口时" FontWeight="SemiBold"/>
+                    <TextBlock Text="决定点击关闭按钮后最小化到托盘或直接退出应用" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ComboBox x:Name="CloseBehaviorBox" Grid.Column="2" MinWidth="148" SelectedValuePath="Tag"
+                            SelectionChanged="CloseBehaviorBox_SelectionChanged">
+                    <ComboBoxItem Content="每次询问" Tag="Ask"/>
+                    <ComboBoxItem Content="最小化到托盘" Tag="Tray"/>
+                    <ComboBoxItem Content="退出应用" Tag="Exit"/>
+                  </ComboBox>
                 </Grid>
-              </Border>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltAccentSoftBackgroundBrush}">
-                <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="主题强调色" FontWeight="SemiBold"/>
-                <TextBlock x:Name="AccentLabel" Text="品牌粉" Style="{StaticResource SaltCaptionStyle}"/>
               </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <Button x:Name="AccentPink" Tag="Pink" Width="32" Height="32" Padding="0" CornerRadius="16"
-                        Background="#D6409F" BorderThickness="2" ToolTipService.ToolTip="品牌粉" Click="AccentSwatch_Click">
-                  <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="13" Foreground="#FCFCFC"/>
-                </Button>
-                <Button x:Name="AccentBlue" Tag="Blue" Width="32" Height="32" Padding="0" CornerRadius="16"
-                        Background="#0090FF" BorderThickness="2" ToolTipService.ToolTip="海盐蓝" Click="AccentSwatch_Click">
-                  <FontIcon x:Name="CheckBlue" Glyph="&#xE73E;" FontSize="13" Foreground="#FCFCFC" Visibility="Collapsed"/>
-                </Button>
-                <Button x:Name="AccentJade" Tag="Jade" Width="32" Height="32" Padding="0" CornerRadius="16"
-                        Background="#29A383" BorderThickness="2" ToolTipService.ToolTip="翡翠绿" Click="AccentSwatch_Click">
-                  <FontIcon x:Name="CheckJade" Glyph="&#xE73E;" FontSize="13" Foreground="#FCFCFC" Visibility="Collapsed"/>
-                </Button>
-                <Button x:Name="AccentAmber" Tag="Amber" Width="32" Height="32" Padding="0" CornerRadius="16"
-                        Background="#E2A336" BorderThickness="2" ToolTipService.ToolTip="琥珀金" Click="AccentSwatch_Click">
-                  <FontIcon x:Name="CheckAmber" Glyph="&#xE73E;" FontSize="13" Foreground="#FCFCFC" Visibility="Collapsed"/>
-                </Button>
-              </StackPanel>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE8FD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="列表显示密度" FontWeight="SemiBold"/>
-                <TextBlock Text="调整下载队列与已完成卡片大小与间距" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <Border x:Name="DensitySegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
-                      HorizontalAlignment="Right" SizeChanged="DensitySegment_SizeChanged">
-                <Grid>
-                  <Border x:Name="DensityPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
-                          Background="{ThemeResource SaltCardBackgroundBrush}"
-                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
-                  <Grid ColumnSpacing="2">
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="78"/>
-                      <ColumnDefinition Width="78"/>
-                      <ColumnDefinition Width="78"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="DensityBtnCompact" Content="紧凑" Tag="Compact" Click="DensitySegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                    <Button x:Name="DensityBtnStandard" Grid.Column="1" Content="标准" Tag="Standard" Click="DensitySegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                    <Button x:Name="DensityBtnComfortable" Grid.Column="2" Content="宽松" Tag="Comfortable" Click="DensitySegment_Click"
-                            Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="0,6" FontSize="13" HorizontalAlignment="Stretch"/>
-                  </Grid>
-                </Grid>
-              </Border>
-            </Grid>
+            </Border>
           </StackPanel>
-        </Border>
-      </StackPanel>
 
-      <!-- Section 3: Storage & Naming -->
-      <StackPanel>
-        <TextBlock Text="存储与文件命名" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
           <StackPanel>
-            <StackPanel Padding="18,16" Spacing="12">
-              <Grid ColumnSpacing="12">
+            <TextBlock Text="剪贴板、解析与系统通知" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <Grid Padding="18,12" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE77F;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="窗口获得焦点时识别剪贴板" FontWeight="SemiBold"/>
+                    <TextBlock Text="切回应用窗口时自动检测剪贴板中的可下载链接" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="DetectSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,12" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xEA8F;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="程序运行时监听剪贴板" FontWeight="SemiBold"/>
+                    <TextBlock Text="在后台或托盘运行时复制链接自动弹出系统通知" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="MonitorSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,12" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE896;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="点击通知后自动下载" FontWeight="SemiBold"/>
+                    <TextBlock Text="开启后直接下载链接指定的单项，关闭则先在解析页确认" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="AutoDownloadSwitch" Grid.Column="2" AutomationProperties.AutomationId="AutoDownloadSwitch"
+                                OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,12" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="展开分 P、剧集和播放列表" FontWeight="SemiBold"/>
+                    <TextBlock Text="开启后展示完整分 P、剧集或播放列表供批量勾选" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="ExpandRelatedSwitch" Grid.Column="2" AutomationProperties.AutomationId="ExpandRelatedSwitch"
+                                OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE7E7;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="系统通知状态" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="NotificationStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <HyperlinkButton Grid.Column="2" Content="通知设置" NavigateUri="ms-settings:notifications" Padding="6,6"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- TAB 1: Appearance & Personalization -->
+        <StackPanel x:Name="PanelAppearance" Visibility="Collapsed" Spacing="16">
+          <StackPanel>
+            <TextBlock Text="主题与界面密度" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="外观模式" FontWeight="SemiBold"/>
+                    <TextBlock Text="切换浅色、深色或跟随 Windows 系统主题（立即生效）" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <Border x:Name="ThemeSegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
+                          HorizontalAlignment="Right" SizeChanged="ThemeSegment_SizeChanged">
+                    <Grid>
+                      <Border x:Name="ThemePill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                              Background="{ThemeResource SaltCardBackgroundBrush}"
+                              BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
+                      <Grid ColumnSpacing="2">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="76"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="ThemeBtnDefault" Content="跟随系统" Tag="Default" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
+                        <Button x:Name="ThemeBtnLight" Grid.Column="1" Content="浅色" Tag="Light" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
+                        <Button x:Name="ThemeBtnDark" Grid.Column="2" Content="深色" Tag="Dark" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
+                      </Grid>
+                    </Grid>
+                  </Border>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltAccentSoftBackgroundBrush}">
+                    <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="主题强调色" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="AccentLabel" Text="品牌粉" Style="{StaticResource SaltCaptionStyle}"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="AccentPink" Tag="Pink" Style="{StaticResource SaltSwatchButtonStyle}"
+                            Background="#D6409F" ToolTipService.ToolTip="品牌粉" Click="AccentSwatch_Click">
+                      <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC"/>
+                    </Button>
+                    <Button x:Name="AccentBlue" Tag="Blue" Style="{StaticResource SaltSwatchButtonStyle}"
+                            Background="#0090FF" ToolTipService.ToolTip="海盐蓝" Click="AccentSwatch_Click">
+                      <FontIcon x:Name="CheckBlue" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
+                    </Button>
+                    <Button x:Name="AccentJade" Tag="Jade" Style="{StaticResource SaltSwatchButtonStyle}"
+                            Background="#29A383" ToolTipService.ToolTip="翡翠绿" Click="AccentSwatch_Click">
+                      <FontIcon x:Name="CheckJade" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
+                    </Button>
+                    <Button x:Name="AccentAmber" Tag="Amber" Style="{StaticResource SaltSwatchButtonStyle}"
+                            Background="#E2A336" ToolTipService.ToolTip="琥珀金" Click="AccentSwatch_Click">
+                      <FontIcon x:Name="CheckAmber" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="列表显示密度" FontWeight="SemiBold"/>
+                    <TextBlock Text="调整下载队列与已完成卡片大小与间距（立即生效）" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <Border x:Name="DensitySegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
+                          HorizontalAlignment="Right" SizeChanged="DensitySegment_SizeChanged">
+                    <Grid>
+                      <Border x:Name="DensityPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                              Background="{ThemeResource SaltCardBackgroundBrush}"
+                              BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
+                      <Grid ColumnSpacing="2">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="76"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="DensityBtnCompact" Content="紧凑" Tag="Compact" Style="{StaticResource SaltSegmentButtonStyle}" Click="DensitySegment_Click"/>
+                        <Button x:Name="DensityBtnStandard" Grid.Column="1" Content="标准" Tag="Standard" Style="{StaticResource SaltSegmentButtonStyle}" Click="DensitySegment_Click"/>
+                        <Button x:Name="DensityBtnComfortable" Grid.Column="2" Content="宽松" Tag="Comfortable" Style="{StaticResource SaltSegmentButtonStyle}" Click="DensitySegment_Click"/>
+                      </Grid>
+                    </Grid>
+                  </Border>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- TAB 2: Accounts & Platform Sessions -->
+        <StackPanel x:Name="PanelAccounts" Visibility="Collapsed" Spacing="16">
+          <StackPanel>
+            <TextBlock Text="账号与平台会话" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltAccentSoftBackgroundBrush}">
+                    <FontIcon Glyph="&#xE77B;" FontSize="17" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="Bilibili 账号" Style="{StaticResource SaltCardTitleStyle}"/>
+                      <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1">
+                        <TextBlock Text="B 站" FontSize="11" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                      </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="AccountStatus" Text="未登录" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="AccountLoginButton" Content="扫码登录" Style="{StaticResource SaltPillAccentButtonStyle}" Click="Login_Click"/>
+                    <Button x:Name="AccountLogoutButton" Visibility="Collapsed" Content="退出登录" Style="{StaticResource SaltTonalButtonStyle}" Click="Logout_Click"/>
+                  </StackPanel>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE714;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="YouTube 账号" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="YoutubeStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="YoutubeLoginButton" Content="登录 YouTube" Style="{StaticResource SaltTonalButtonStyle}" Click="YoutubeLogin_Click"/>
+                    <Button x:Name="YoutubeMoreButton" Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
+                      <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                      <Button.Flyout>
+                        <MenuFlyout>
+                          <MenuFlyoutItem Text="导入 cookies.txt" Click="YoutubeImport_Click"/>
+                          <MenuFlyoutItem x:Name="YoutubeRemoveMenuItem" Text="退出登录（移除会话）" Click="YoutubeRemove_Click"/>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE8BD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="X（Twitter）账号" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="XStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="XLoginButton" Content="登录 X" Style="{StaticResource SaltTonalButtonStyle}" Click="XLogin_Click"/>
+                    <Button x:Name="XMoreButton" Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
+                      <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                      <Button.Flyout>
+                        <MenuFlyout>
+                          <MenuFlyoutItem Text="导入 cookies.txt" Click="XImport_Click"/>
+                          <MenuFlyoutItem x:Name="XRemoveMenuItem" Text="退出登录（移除会话）" Click="XRemove_Click"/>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE8D6;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="网易云音乐账号" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="NeteaseStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="NeteaseLoginButton" Content="登录网易云音乐" Style="{StaticResource SaltTonalButtonStyle}" Click="NeteaseLogin_Click"/>
+                    <Button x:Name="NeteaseMoreButton" Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
+                      <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                      <Button.Flyout>
+                        <MenuFlyout>
+                          <MenuFlyoutItem Text="导入 cookies.txt" Click="NeteaseImport_Click"/>
+                          <MenuFlyoutItem x:Name="NeteaseRemoveMenuItem" Text="退出登录（移除会话）" Click="NeteaseRemove_Click"/>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- TAB 3: Storage & File Naming -->
+        <StackPanel x:Name="PanelStorage" Visibility="Collapsed" Spacing="16">
+          <StackPanel>
+            <TextBlock Text="存储目录与命名规则" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <StackPanel Padding="18,16" Spacing="12">
+                  <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="DirectoryBox" Header="保存目录"/>
+                    <Button Grid.Column="1" Content="选择目录" Style="{StaticResource SaltTonalButtonStyle}"
+                            VerticalAlignment="Bottom" Click="Directory_Click"/>
+                  </Grid>
+
+                  <ComboBox x:Name="XLayout" Header="X 帖子保存方式" HorizontalAlignment="Left" MinWidth="180"
+                            SelectionChanged="XLayout_SelectionChanged">
+                    <ComboBoxItem Content="按帖子建文件夹"/>
+                    <ComboBoxItem Content="按文件类型分类"/>
+                  </ComboBox>
+                </StackPanel>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
+                <StackPanel Padding="18,16" Spacing="12">
+                  <TextBox x:Name="NamingTemplate" AutomationProperties.AutomationId="NamingTemplate"
+                           Header="默认文件名模板" TextChanged="Naming_Changed"/>
+                  <Border Style="{StaticResource SaltSubCardStyle}">
+                    <TextBlock x:Name="NamingPreview" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </Border>
+                  <Expander Header="插入命名变量" HorizontalAlignment="Stretch" CornerRadius="10">
+                    <ItemsControl x:Name="NamingVariables">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8"/>
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Button Content="{Binding Label}" Tag="{Binding Token}" Style="{StaticResource SaltCompactButtonStyle}"
+                                  Click="InsertVariable_Click"/>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Expander>
+                  <controls:SaltWrapPanel HorizontalSpacing="10" VerticalSpacing="8">
+                    <Button Content="保存设置" Style="{StaticResource SaltPillAccentButtonStyle}" Click="Save_Click"/>
+                    <Button Content="恢复默认命名" Style="{StaticResource SaltTonalButtonStyle}" Click="ResetNaming_Click"/>
+                  </controls:SaltWrapPanel>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- TAB 4: Components & About -->
+        <StackPanel x:Name="PanelComponents" Visibility="Collapsed" Spacing="16">
+          <StackPanel>
+            <TextBlock Text="组件管理" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel Padding="18,16" Spacing="12">
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="解析与媒体处理组件" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="ComponentSize" TextWrapping="Wrap" Style="{StaticResource SaltCaptionStyle}"/>
+                  </StackPanel>
+                  <Border Grid.Column="1" Style="{StaticResource SaltAccentPillBadgeStyle}" VerticalAlignment="Center">
+                    <TextBlock x:Name="ComponentStatus" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                  </Border>
+                </Grid>
+
+                <ComboBox x:Name="ComponentChoice" Header="下载组件" HorizontalAlignment="Stretch"
+                          DisplayMemberPath="DisplayName" SelectionChanged="ComponentChoice_Changed"/>
+
+                <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                  <Button x:Name="InstallComponent" Content="下载 / 使用" Style="{StaticResource SaltPillAccentCompactButtonStyle}" Click="InstallComponent_Click"/>
+                  <Button x:Name="CancelComponent" Content="取消下载" Style="{StaticResource SaltCompactButtonStyle}" IsEnabled="False" Click="CancelComponent_Click"/>
+                  <Button x:Name="RemoveComponent" Content="移除组件" Style="{StaticResource SaltDangerCompactButtonStyle}" Click="RemoveComponent_Click"/>
+                  <Button x:Name="BundledComponent" Content="恢复默认工具" Style="{StaticResource SaltCompactButtonStyle}" Click="UseBundled_Click"/>
+                  <Button x:Name="CheckYoutube" Content="检查组件更新" Style="{StaticResource SaltCompactButtonStyle}" Visibility="Collapsed" Click="CheckYoutube_Click"/>
+                </controls:SaltWrapPanel>
+
+                <ProgressBar x:Name="ComponentProgress" Visibility="Collapsed" Maximum="100" Height="6" CornerRadius="3"/>
+                <TextBlock x:Name="ComponentMessage" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0,4"/>
+
+                <Grid ColumnSpacing="10">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBox x:Name="FfmpegBox" Header="FFmpeg 程序路径" PlaceholderText="ffmpeg 或 ffmpeg.exe 的完整路径"/>
+                  <Button Grid.Column="1" Content="应用路径" Style="{StaticResource SaltTonalButtonStyle}"
+                          VerticalAlignment="Bottom" Click="SaveFfmpeg_Click"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <StackPanel>
+            <TextBlock Text="关于" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <Grid Padding="18,14" ColumnSpacing="14">
                 <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="DirectoryBox" Header="保存目录"/>
-                <Button Grid.Column="1" Content="选择保存目录" Style="{StaticResource SaltTonalButtonStyle}"
-                        VerticalAlignment="Bottom" Click="Directory_Click"/>
+                <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                  <Image Source="ms-appx:///Assets/AppIcon.png" Width="24" Height="24" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="BiliDownload" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="VersionLabel" Style="{StaticResource SaltCaptionStyle}"/>
+                </StackPanel>
+                <HyperlinkButton Grid.Column="2" Content="GitHub 仓库" NavigateUri="https://github.com/WkJ01N/BiliDownload" Padding="8,6"/>
               </Grid>
-
-              <ComboBox x:Name="XLayout" Header="X 帖子保存方式" HorizontalAlignment="Left">
-                <ComboBoxItem Content="按帖子建文件夹"/>
-                <ComboBoxItem Content="按文件类型分类"/>
-              </ComboBox>
-            </StackPanel>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <StackPanel Padding="18,16" Spacing="12">
-              <TextBox x:Name="NamingTemplate" Header="默认文件名模板" TextChanged="Naming_Changed"/>
-              <Border Style="{StaticResource SaltSubCardStyle}">
-                <TextBlock x:Name="NamingPreview" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-              </Border>
-              <Expander Header="命名变量" HorizontalAlignment="Stretch" CornerRadius="10">
-                <ItemsControl x:Name="NamingVariables">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                      <VariableSizedWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" ItemWidth="112" ItemHeight="38"/>
-                    </ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                      <Button Content="{Binding Label}" Tag="{Binding Token}" Style="{StaticResource SaltCompactButtonStyle}"
-                              Click="InsertVariable_Click" Margin="0,2,6,2" HorizontalAlignment="Stretch"/>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-              </Expander>
-              <Button Content="恢复默认命名" Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Left" Click="ResetNaming_Click"/>
-            </StackPanel>
-          </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <!-- Section 4: Clipboard & Behavior -->
-      <StackPanel>
-        <TextBlock Text="剪贴板与后台行为" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
-          <StackPanel>
-            <Grid Padding="18,12" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE77F;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="窗口获得焦点时识别剪贴板" FontWeight="SemiBold"/>
-                <TextBlock Text="切回应用窗口时自动检测链接提示" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <ToggleSwitch x:Name="DetectSwitch" Grid.Column="2" OffContent="关闭" OnContent="开启" MinWidth="0"/>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,12" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xEA8F;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="程序运行时监听剪贴板" FontWeight="SemiBold"/>
-                <TextBlock Text="后台复制可下载链接后弹出通知提示" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <ToggleSwitch x:Name="MonitorSwitch" Grid.Column="2" OffContent="关闭" OnContent="开启" MinWidth="0"/>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,12" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE896;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="点击通知后自动下载" FontWeight="SemiBold"/>
-                <TextBlock Text="可选择立即下载单项或先解析确认" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <ToggleSwitch x:Name="AutoDownloadSwitch" Grid.Column="2" AutomationProperties.AutomationId="AutoDownloadSwitch"
-                            OffContent="先解析，确认后下载" OnContent="下载链接指定的单项" MinWidth="0"/>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,12" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE8FD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="展开分 P、剧集和播放列表" FontWeight="SemiBold"/>
-                <TextBlock Text="展示完整分 P、剧集或播放列表，勾选后下载" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <ToggleSwitch x:Name="ExpandRelatedSwitch" Grid.Column="2" AutomationProperties.AutomationId="ExpandRelatedSwitch"
-                            OffContent="仅处理链接指定条目" OnContent="展示完整列表，勾选后下载" MinWidth="0"/>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE7E7;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="系统通知状态" FontWeight="SemiBold"/>
-                <TextBlock x:Name="NotificationStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-              </StackPanel>
-              <HyperlinkButton Grid.Column="2" Content="打开 Windows 通知设置" NavigateUri="ms-settings:notifications" Padding="4,6"/>
-            </Grid>
-
-            <Border Style="{StaticResource SaltInsetDividerStyle}"/>
-
-            <Grid Padding="18,14" ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                <FontIcon Glyph="&#xE8BB;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="关闭窗口时" FontWeight="SemiBold"/>
-                <TextBlock Text="决定点击关闭按钮后最小化托盘或直接退出" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <ComboBox x:Name="CloseBehaviorBox" Grid.Column="2" MinWidth="150" SelectedValuePath="Tag">
-                <ComboBoxItem Content="每次询问" Tag="Ask"/>
-                <ComboBoxItem Content="最小化到托盘" Tag="Tray"/>
-                <ComboBoxItem Content="退出应用" Tag="Exit"/>
-              </ComboBox>
-            </Grid>
-          </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <!-- Section 5: Components -->
-      <StackPanel>
-        <TextBlock Text="组件管理" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
-          <StackPanel Padding="18,16" Spacing="12">
-            <Grid ColumnSpacing="12">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Spacing="2">
-                <TextBlock Text="解析与媒体处理组件" Style="{StaticResource SaltCardTitleStyle}"/>
-                <TextBlock x:Name="ComponentSize" TextWrapping="Wrap" Style="{StaticResource SaltCaptionStyle}"/>
-              </StackPanel>
-              <Border Grid.Column="1" Style="{StaticResource SaltAccentPillBadgeStyle}" VerticalAlignment="Center">
-                <TextBlock x:Name="ComponentStatus" FontSize="12" FontWeight="SemiBold"
-                           Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-              </Border>
-            </Grid>
-
-            <ComboBox x:Name="ComponentChoice" Header="下载组件" HorizontalAlignment="Stretch"
-                      DisplayMemberPath="DisplayName" SelectionChanged="ComponentChoice_Changed"/>
-
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button x:Name="InstallComponent" Content="下载 / 使用" Style="{StaticResource SaltTonalButtonStyle}" Click="InstallComponent_Click"/>
-              <Button x:Name="CancelComponent" Content="取消下载" Style="{StaticResource SaltTonalButtonStyle}" IsEnabled="False" Click="CancelComponent_Click"/>
-              <Button x:Name="RemoveComponent" Content="移除组件" Style="{StaticResource SaltTonalButtonStyle}" Click="RemoveComponent_Click"/>
-              <Button x:Name="BundledComponent" Content="恢复默认工具" Style="{StaticResource SaltTonalButtonStyle}" Click="UseBundled_Click"/>
-              <Button x:Name="CheckYoutube" Content="检查组件更新" Style="{StaticResource SaltTonalButtonStyle}" Visibility="Collapsed" Click="CheckYoutube_Click"/>
-            </StackPanel>
-
-            <ProgressBar x:Name="ComponentProgress" Visibility="Collapsed" Maximum="100" Height="6" CornerRadius="3"/>
-            <TextBlock x:Name="ComponentMessage" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-            <TextBox x:Name="FfmpegBox" Header="FFmpeg 程序路径" PlaceholderText="ffmpeg 或 ffmpeg.exe 的完整路径"/>
-          </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <!-- Save & Notice -->
-      <StackPanel Spacing="10">
-        <Button Content="保存设置" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Left" Click="Save_Click"/>
-        <Grid x:Name="NoticeHost" Visibility="Collapsed" CornerRadius="12">
-          <InfoBar x:Name="Notice" IsOpen="False" CornerRadius="12"/>
-          <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
-        </Grid>
-      </StackPanel>
-
-      <!-- Section 6: About -->
-      <StackPanel>
-        <TextBlock Text="关于" Style="{StaticResource SaltSectionTitleStyle}"/>
-        <Border Style="{StaticResource SaltGroupCardStyle}">
-          <Grid Padding="18,14" ColumnSpacing="14">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-              <Image Source="ms-appx:///Assets/AppIcon.png" Width="24" Height="24" VerticalAlignment="Center" HorizontalAlignment="Center"/>
             </Border>
-            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-              <TextBlock Text="BiliDownload" FontWeight="SemiBold"/>
-              <TextBlock x:Name="VersionLabel" Style="{StaticResource SaltCaptionStyle}"/>
-            </StackPanel>
-            <HyperlinkButton Grid.Column="2" Content="GitHub 仓库" NavigateUri="https://github.com/WkJ01N/BiliDownload" Padding="8,6"/>
-          </Grid>
-        </Border>
+          </StackPanel>
+        </StackPanel>
+
       </StackPanel>
-    </StackPanel>
-  </ScrollViewer>
+    </ScrollViewer>
+  </Grid>
 </Page>

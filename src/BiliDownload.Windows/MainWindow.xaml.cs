@@ -24,6 +24,7 @@ public sealed partial class MainWindow : Window
     private readonly Queue<ActivationRequest> activations = new();
     private bool processingActivation;
     public bool IsExiting => exiting;
+    public bool IsTrayAvailable => tray?.IsAvailable == true;
     private bool expectCommands;
     private string[] expectedLabels = [];
     private readonly bool usingMica;
@@ -54,6 +55,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.4.4";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
@@ -138,24 +140,36 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void AdjustNavigationLayout() => ContentFrame.Margin = new Thickness(0, Navigation.DisplayMode == NavigationViewDisplayMode.Minimal ? 40 : 0, 0, 0);
+    private void AdjustNavigationLayout() => ContentFrame.Margin = new Thickness(0, Navigation.DisplayMode == NavigationViewDisplayMode.Minimal ? 32 : 0, 0, 0);
+
+    private void ForceThemeRefresh(ElementTheme target)
+    {
+        if (Root.RequestedTheme == target)
+        {
+            Root.RequestedTheme = Root.ActualTheme == ElementTheme.Light ? ElementTheme.Dark : ElementTheme.Light;
+        }
+        Root.RequestedTheme = target;
+    }
 
     public void ApplyTheme()
     {
         ThemeAccentHelper.ApplyAccent(App.Services.Settings.AccentColor);
-        Root.RequestedTheme = App.Services.Settings.Theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        var target = App.Services.Settings.Theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        ForceThemeRefresh(target);
         ApplyTitleBarColors();
     }
 
     public void PreviewAccent(string accentKey)
     {
         ThemeAccentHelper.ApplyAccent(accentKey);
+        ForceThemeRefresh(Root.RequestedTheme);
         ApplyTitleBarColors();
     }
 
     public void PreviewTheme(string themeKey)
     {
-        Root.RequestedTheme = themeKey switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        var target = themeKey switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        Root.RequestedTheme = target;
         ApplyTitleBarColors();
     }
 
@@ -199,6 +213,7 @@ public sealed partial class MainWindow : Window
 
     public void OpenXSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectXAccount(); }
     public void OpenYoutubeSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectYoutubeComponent(); }
+    public void OpenNeteaseSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectNeteaseAccount(); }
     public void OpenSettings()
     {
         Navigation.SelectedItem = Navigation.SettingsItem;
@@ -277,7 +292,7 @@ public sealed partial class MainWindow : Window
                 "Canceled" => [],
                 _ => ["暂停", "取消"]
             };
-            expectedLabels = expectedLabels.Append("移除记录").ToArray();
+            expectedLabels = expectedLabels.Concat(["其他格式", "移除记录"]).ToArray();
             Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == page);
             ContentFrame.Navigate(typeof(QueuePage), page, new SuppressNavigationTransitionInfo());
             ((QueuePage)ContentFrame.Content).ShowSmokeState(Enum.Parse<BiliDownload.Core.DownloadState>(state));
@@ -304,25 +319,37 @@ public sealed partial class MainWindow : Window
                 foreach (var descendant in Descendants(child)) yield return descendant;
             }
         }
+        static string ButtonLabel(Button btn)
+        {
+            if (btn.Content is string text && !string.IsNullOrWhiteSpace(text)) return text;
+            var autoName = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(btn);
+            if (!string.IsNullOrWhiteSpace(autoName)) return autoName;
+            return string.Join("", Descendants(btn).OfType<TextBlock>().Select(t => t.Text)).Trim();
+        }
         var details = new List<string> { $"Width={Root.ActualWidth}; DpiScale={Root.XamlRoot?.RasterizationScale}" };
-        var bars = Descendants(Root).OfType<CommandBar>().ToArray();
+        var bars = Descendants(Root).OfType<Controls.SaltWrapPanel>()
+            .Where(p => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(p) == "TaskActionBar")
+            .ToArray();
         if (expectCommands && bars.Length == 0) throw new InvalidOperationException("Expected task commands were not rendered.");
-        foreach (var bar in bars.Where(b => b.PrimaryCommands.OfType<AppBarButton>().Any(c => c.IsInOverflow && c.Visibility == Visibility.Visible))) bar.IsOpen = true;
-        await Task.Delay(150);
-        var visible = bars.SelectMany(b => b.PrimaryCommands.OfType<AppBarButton>()).Where(b => b.Visibility == Visibility.Visible).ToArray();
-        if (expectCommands && !expectedLabels.Order().SequenceEqual(visible.Select(b => b.Label).Order())) throw new InvalidOperationException("Task command visibility does not match its state.");
-        if (visible.Any(b => b.Tag is not BiliDownload_Windows.ViewModels.DownloadTaskViewModel)) throw new InvalidOperationException("Command lost its task binding.");
+        await Task.Delay(120);
+        var visible = bars.SelectMany(b => b.Children.OfType<Button>()).Where(b => b.Visibility == Visibility.Visible).ToArray();
+        if (expectCommands && !expectedLabels.Order().SequenceEqual(visible.Select(ButtonLabel).Order()))
+            throw new InvalidOperationException("Task command visibility does not match its state.");
+        if (visible.Any(b => b.Tag is not BiliDownload_Windows.ViewModels.DownloadTaskViewModel))
+            throw new InvalidOperationException("Command lost its task binding.");
         foreach (var bar in bars)
-            foreach (var button in bar.PrimaryCommands.OfType<AppBarButton>().Where(b => b.Visibility == Visibility.Visible))
+        {
+            foreach (var button in bar.Children.OfType<Button>().Where(b => b.Visibility == Visibility.Visible))
             {
-                if (!button.IsInOverflow && button.ActualWidth > 0)
-                {
-                    var position = button.TransformToVisual(bar).TransformPoint(new Windows.Foundation.Point(0, 0));
-                    if (position.X < -1 || position.X + button.ActualWidth > bar.ActualWidth + 1) throw new InvalidOperationException("Clipped command: " + button.Label);
-                }
-                if (button.IsInOverflow && button.ActualWidth <= 0) throw new InvalidOperationException("Overflow command was not rendered: " + button.Label);
-                details.Add($"{button.Label}: overflow={button.IsInOverflow}");
+                var label = ButtonLabel(button);
+                if (button.ActualWidth <= 0 || button.ActualHeight <= 0)
+                    throw new InvalidOperationException("Command was not rendered: " + label);
+                var position = button.TransformToVisual(bar).TransformPoint(new Windows.Foundation.Point(0, 0));
+                if (position.X < -1 || position.X + button.ActualWidth > bar.ActualWidth + 1.5)
+                    throw new InvalidOperationException("Clipped command: " + label);
+                details.Add($"{label}: {button.ActualWidth:F0}x{button.ActualHeight:F0}@{position.X:F0},{position.Y:F0}");
             }
+        }
         return string.Join("\n", details);
     }
 

@@ -9,12 +9,15 @@ public static class ClipboardPolicy
 
     // Clipboard inspection deliberately does not resolve short URLs or call any API.
     public static string[] Links(string text) => LinkParser.ExtractSupported(text).Where(u => XLink.Parse(u) != null || XLink.IsShort(u) || YoutubeLink.Parse(u) != null ||
+        NeteaseLink.Parse(u) != null || NeteaseLink.IsShort(u) ||
         u.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/video/", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/bangumi/play/", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/bangumi/media/", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/cheese/play/", StringComparison.OrdinalIgnoreCase))
         .Select(u => {
+            if (NeteaseLink.IsShort(u)) return u.GetLeftPart(UriPartial.Path);
+            if (NeteaseLink.Parse(u) != null) return u.AbsoluteUri;
             if (XLink.Parse(u) is {} post) return post.Canonical;
             if (XLink.IsShort(u)) return u.GetLeftPart(UriPartial.Path);
             if (YoutubeLink.Parse(u) is { } youtube) return youtube.Canonical;

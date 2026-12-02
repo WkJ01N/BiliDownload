@@ -14,7 +14,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.bilidownload.ui.components.SaltDropdownMenu
+import io.github.bilidownload.ui.components.SaltDropdownMenuItem
 import io.github.bilidownload.ui.components.SaltOutlinedButton
 
 @Composable
@@ -27,15 +30,21 @@ fun ChoiceMenu(label: String, choices: List<String>, selected: Int, choose: (Int
     )
     Box {
         SaltOutlinedButton(
-            border = BorderStroke(1.dp, saltColors().subtleBorder),
+            border = BorderStroke(1.dp, if (open) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else saltColors().subtleBorder),
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.outlinedButtonColors(containerColor = saltColors().subCard),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             onClick = { open = true },
         ) {
             Text(
-                text = "$label：" + choices.getOrElse(selected) { choices.first() },
+                text = "$label：",
                 style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = choices.getOrElse(selected) { choices.first() },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
             )
             Spacer(Modifier.width(4.dp))
             Icon(
@@ -44,13 +53,14 @@ fun ChoiceMenu(label: String, choices: List<String>, selected: Int, choose: (Int
                 modifier = Modifier
                     .size(14.dp)
                     .rotate(arrowRotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (open) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        SaltDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEachIndexed { i, name ->
-                DropdownMenuItem(
-                    text = { Text(name) },
+                SaltDropdownMenuItem(
+                    text = name,
+                    selected = i == selected,
                     onClick = {
                         open = false
                         choose(i)

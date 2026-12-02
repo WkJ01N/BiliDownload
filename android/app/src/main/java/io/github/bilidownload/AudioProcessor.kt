@@ -99,23 +99,27 @@ class AudioProcessor(private val context: Context) {
 }
 
 object AudioTags {
-    suspend fun write(file: File, tags: MusicTags) = withContext(Dispatchers.IO) {
-        val url = tags.cover.replaceFirst("http://","https://")
-        val cover = if(url.startsWith("https://")) try {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            try {
-                conn.connectTimeout = 4000; conn.readTimeout = 4000
-                conn.inputStream.use { input ->
-                    val bytes = ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                    while(true) {
-                        ensureActive(); val count = input.read(buffer); if(count < 0) break
-                        if(bytes.size() + count > 6 * 1024 * 1024) return@use null
-                        bytes.write(buffer,0,count)
+    suspend fun write(file: File, tags: MusicTags, coverBytes: ByteArray? = null) = withContext(Dispatchers.IO) {
+        val cover = if (coverBytes != null && coverBytes.size > 8) {
+            coverBytes
+        } else {
+            val url = tags.cover.replaceFirst("http://", "https://")
+            if (url.startsWith("https://")) try {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = 4000; conn.readTimeout = 4000
+                    conn.inputStream.use { input ->
+                        val bytes = ByteArrayOutputStream(); val buffer = ByteArray(8192)
+                        while (true) {
+                            ensureActive(); val count = input.read(buffer); if (count < 0) break
+                            if (bytes.size() + count > 6 * 1024 * 1024) return@use null
+                            bytes.write(buffer, 0, count)
+                        }
+                        bytes.toByteArray()
                     }
-                    bytes.toByteArray()
-                }
-            } finally { conn.disconnect() }
-        } catch(e: CancellationException) { throw e } catch(_: Exception) { null } else null
+                } finally { conn.disconnect() }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null
+        }
         ensureActive()
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
             val props = TagLib.getMetadata(fd.dup().detachFd(),false)?.propertyMap ?: hashMapOf()

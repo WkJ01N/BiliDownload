@@ -1,38 +1,110 @@
 package io.github.bilidownload.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.bilidownload.*
 import io.github.bilidownload.R
 import io.github.bilidownload.ui.components.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val ActiveTaskStates = setOf("Queued", "Downloading", "Merging")
+private val RetryableTaskStates = setOf("Paused", "Failed")
+private val SessionFailureKinds = setOf("XSession", "YoutubeSession", "NeteaseSession")
+
+private fun sessionActionLabel(kind: String?): String = when (kind) {
+    "XSession" -> "登录 X"
+    "NeteaseSession" -> "登录网易云音乐"
+    else -> "登录 YouTube"
+}
+private val QueueExpandSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 440f)
+private val QueueShrinkSpec = spring<IntSize>(dampingRatio = 0.92f, stiffness = 480f)
+private val CompactBtnShape = RoundedCornerShape(9.dp)
+private val ComfortableBtnShape = RoundedCornerShape(10.dp)
+private val ProgressClip2 = RoundedCornerShape(2.dp)
+private val ProgressClip3 = RoundedCornerShape(3.dp)
+
+@Composable
+private fun QueuePercentText(progressProvider: () -> Float) {
+    val pct by remember(progressProvider) {
+        derivedStateOf { (progressProvider() * 100f).toInt().coerceIn(0, 100) }
+    }
+    Text(
+        text = "$pct%",
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun CompactQueueProgressStatusText(
+    stateLabel: String,
+    statusMessage: String,
+    isFailed: Boolean,
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val pct by remember(progressProvider) {
+        derivedStateOf { (progressProvider() * 100f).toInt().coerceIn(0, 100) }
+    }
+    Text(
+        text = "$stateLabel $pct% · $statusMessage",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (isFailed) saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -51,6 +123,7 @@ fun QueueScreen(
     onOpenFile: (DownloadEntry) -> Unit,
     onShare: (DownloadEntry) -> Unit,
     onReparseTrackChanged: (DownloadEntry) -> Unit,
+    onRedownloadOther: (DownloadEntry) -> Unit = {},
     onManageSession: (String?) -> Unit,
     onLogin: (String) -> Unit,
     onRetryTask: (DownloadEntry) -> Unit,
@@ -63,8 +136,8 @@ fun QueueScreen(
     val visible = remember(entries, completedOnly) {
         entries.filter { if (completedOnly) it.state == "Completed" else it.state != "Completed" }
     }
-    val activeCount = remember(entries) {
-        entries.count { it.state in listOf("Queued", "Downloading", "Merging") }
+    val activeCount = remember(visible, completedOnly) {
+        if (completedOnly) 0 else visible.count { it.state in ActiveTaskStates }
     }
 
     if (completedOnly && selectionMode) {
@@ -76,6 +149,9 @@ fun QueueScreen(
         "Comfortable" -> 12.dp
         else -> 10.dp
     }
+    val cardContentType = remember(completedOnly, listDensity) {
+        "card_${if (completedOnly) "done" else "queue"}_$listDensity"
+    }
 
     LazyColumn(
         state = listState,
@@ -83,7 +159,7 @@ fun QueueScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(itemGap),
     ) {
-        item {
+        item(key = "header", contentType = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -95,11 +171,13 @@ fun QueueScreen(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (completedOnly) {
                         SaltStatusBadge("共 ${visible.size} 项", if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
-                        if (visible.isNotEmpty()) {
+                        SaltAnimatedAction(
+                            visible = visible.isNotEmpty(),
+                            startSpacing = 6.dp,
+                        ) {
                             SaltTonalButton(
                                 onClick = {
                                     if (selectionMode) onExitSelection() else onEnterSelection(null)
@@ -114,14 +192,24 @@ fun QueueScreen(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = if (selectionMode) "完成" else "多选",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
+                                AnimatedContent(
+                                    targetState = if (selectionMode) "完成" else "多选",
+                                    transitionSpec = {
+                                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)))
+                                            .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.88f, animationSpec = tween(100)))
+                                    },
+                                    label = "multiSelectLabel",
+                                ) { label ->
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
                             }
                         }
                     } else {
                         SaltStatusBadge("进行中 $activeCount", if (activeCount > 0) BadgeTone.Info else BadgeTone.Neutral)
+                        Spacer(Modifier.width(6.dp))
                         SaltStatusBadge("队列 ${visible.size}", BadgeTone.Neutral)
                     }
                 }
@@ -129,18 +217,20 @@ fun QueueScreen(
         }
 
         if (visible.isEmpty()) {
-            item {
-                SaltEmptyState(
-                    iconRes = if (completedOnly) R.drawable.ic_complete else R.drawable.ic_download,
-                    title = if (completedOnly) "暂无已完成内容" else "暂无下载任务",
-                    subtitle = if (completedOnly) "下载并处理完成的内容会显示在这里" else "未完成的下载任务会显示在这里，完成后自动归入「已完成」",
-                    actionLabel = "去解析链接",
-                    onAction = onGoHome,
-                )
+            item(key = "empty", contentType = "empty") {
+                Box(modifier = Modifier.animateItem()) {
+                    SaltEmptyState(
+                        iconRes = if (completedOnly) R.drawable.ic_complete else R.drawable.ic_download,
+                        title = if (completedOnly) "暂无已完成内容" else "暂无下载任务",
+                        subtitle = if (completedOnly) "下载并处理完成的内容会显示在这里" else "未完成的下载任务会显示在这里，完成后自动归入「已完成」",
+                        actionLabel = "去解析链接",
+                        onAction = onGoHome,
+                    )
+                }
             }
         }
 
-        items(visible, key = { it.id }) { entry ->
+        items(visible, key = { it.id }, contentType = { cardContentType }) { entry ->
             val (stateLabel, tone) = when (entry.state) {
                 "Downloading" -> "下载中" to BadgeTone.Info
                 "Merging" -> "合并中" to BadgeTone.Info
@@ -152,17 +242,22 @@ fun QueueScreen(
                 else -> entry.state to BadgeTone.Neutral
             }
             val platformLabel = when {
+                entry.item.netease != null -> "网易云音乐"
                 entry.item.x != null -> "X"
                 entry.item.music -> "YT Music"
                 entry.item.youtubeId != null -> "YouTube"
                 else -> "Bilibili"
             }
-            val animatedProgress by animateFloatAsState(
-                targetValue = entry.progress.coerceIn(0f, 1f),
-                animationSpec = tween(220),
-                label = "progress_${entry.id}",
-            )
-            val pct = (animatedProgress * 100).toInt().coerceIn(0, 100)
+            val progressProvider: () -> Float = if (completedOnly) {
+                remember { { 1f } }
+            } else {
+                val animatedProgressState = animateFloatAsState(
+                    targetValue = entry.progress.coerceIn(0f, 1f),
+                    animationSpec = tween(220),
+                    label = "progress_${entry.id}",
+                )
+                remember(animatedProgressState) { { animatedProgressState.value } }
+            }
             val fileName = entry.finalFileName ?: entry.outputFileName
             val statusMessage = if (entry.state == "Failed" && entry.message.contains("扩展")) {
                 when (entry.failureKind) {
@@ -203,9 +298,7 @@ fun QueueScreen(
                         isSelected = isSelected,
                         platformLabel = platformLabel,
                         stateLabel = stateLabel,
-                        tone = tone,
-                        animatedProgress = animatedProgress,
-                        pct = pct,
+                        progressProvider = progressProvider,
                         fileName = fileName,
                         statusMessage = statusMessage,
                         sessionState = sessionState,
@@ -213,6 +306,7 @@ fun QueueScreen(
                         onOpenFile = { onOpenFile(entry) },
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
+                        onRedownloadOther = { onRedownloadOther(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
@@ -228,8 +322,7 @@ fun QueueScreen(
                         platformLabel = platformLabel,
                         stateLabel = stateLabel,
                         tone = tone,
-                        animatedProgress = animatedProgress,
-                        pct = pct,
+                        progressProvider = progressProvider,
                         fileName = fileName,
                         statusMessage = statusMessage,
                         sessionState = sessionState,
@@ -237,6 +330,7 @@ fun QueueScreen(
                         onOpenFile = { onOpenFile(entry) },
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
+                        onRedownloadOther = { onRedownloadOther(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
@@ -253,8 +347,7 @@ fun QueueScreen(
                         platformLabel = platformLabel,
                         stateLabel = stateLabel,
                         tone = tone,
-                        animatedProgress = animatedProgress,
-                        pct = pct,
+                        progressProvider = progressProvider,
                         fileName = fileName,
                         statusMessage = statusMessage,
                         sessionState = sessionState,
@@ -262,6 +355,7 @@ fun QueueScreen(
                         onOpenFile = { onOpenFile(entry) },
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
+                        onRedownloadOther = { onRedownloadOther(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
@@ -283,9 +377,7 @@ private fun CompactQueueCardContent(
     isSelected: Boolean,
     platformLabel: String,
     stateLabel: String,
-    tone: BadgeTone,
-    animatedProgress: Float,
-    pct: Int,
+    progressProvider: () -> Float,
     fileName: String?,
     statusMessage: String,
     sessionState: SessionState,
@@ -293,6 +385,7 @@ private fun CompactQueueCardContent(
     onOpenFile: () -> Unit,
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
+    onRedownloadOther: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -301,24 +394,28 @@ private fun CompactQueueCardContent(
 ) {
     Column(
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AnimatedVisibility(
-                visible = completedOnly && selectionMode,
-                enter = expandHorizontally(spring(dampingRatio = 0.82f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkHorizontally(tween(140)) + fadeOut(tween(110)),
-            ) {
-                SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+            if (completedOnly) {
+                AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = expandHorizontally(QueueExpandSpec) + fadeIn(tween(150)),
+                    exit = shrinkHorizontally(QueueShrinkSpec) + fadeOut(tween(120)),
+                ) {
+                    Box(modifier = Modifier.padding(end = 10.dp)) {
+                        SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+                    }
+                }
             }
             Cover(
                 url = entry.item.cover,
                 modifier = Modifier.width(56.dp).height(38.dp),
                 cornerRadius = 8.dp,
+                decodeSize = CoverDecodeSize.Thumb,
             )
+            Spacer(Modifier.width(10.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -338,27 +435,74 @@ private fun CompactQueueCardContent(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = saltColors().accentSoftFg,
                     )
-                    Text(
-                        text = if (entry.state == "Completed") (fileName ?: "已完成") else "$stateLabel $pct% · $statusMessage",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (entry.state == "Failed") saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (entry.state == "Completed") {
+                        Text(
+                            text = fileName ?: "已完成",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        CompactQueueProgressStatusText(
+                            stateLabel = stateLabel,
+                            statusMessage = statusMessage,
+                            isFailed = entry.state == "Failed",
+                            progressProvider = progressProvider,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
             AnimatedVisibility(
                 visible = !(completedOnly && selectionMode),
-                enter = expandHorizontally(spring(dampingRatio = 0.84f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkHorizontally(tween(140)) + fadeOut(tween(110)),
+                enter = expandHorizontally(QueueExpandSpec) + fadeIn(tween(150)),
+                exit = shrinkHorizontally(QueueShrinkSpec) + fadeOut(tween(120)),
             ) {
                 Row(
+                    modifier = Modifier.padding(start = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (entry.state == "Completed") {
+                    if (completedOnly) {
                         if (entry.item.x != null || entry.audioOutput != null) {
+                            Box(modifier = Modifier.padding(end = 2.dp)) {
+                                SaltIconButton(onClick = onOpenFile, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_play),
+                                        contentDescription = if (entry.audioOutput != null) "播放音频" else "打开文件",
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.padding(end = 2.dp)) {
+                            SaltIconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_share),
+                                    contentDescription = "分享",
+                                    modifier = Modifier.size(17.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    } else {
+                        val showOpen = entry.state == "Completed" && (entry.item.x != null || entry.audioOutput != null)
+                        val showShare = entry.state == "Completed"
+                        val compactRecovery = when {
+                            entry.state == "Failed" && entry.failureKind == "TrackChanged" -> "reparse"
+                            entry.state == "Failed" && entry.failureKind in SessionFailureKinds -> "session"
+                            entry.state == "Failed" && AuthRecovery.needsLogin(entry.failureKind, sessionState) -> "bili"
+                            else -> null
+                        }
+                        val compactPrimary = when {
+                            entry.state == "Completed" -> null
+                            entry.state in ActiveTaskStates -> "pause"
+                            entry.state in RetryableTaskStates -> "retry"
+                            else -> null
+                        }
+
+                        SaltAnimatedAction(visible = showOpen, endSpacing = 2.dp) {
                             SaltIconButton(onClick = onOpenFile, modifier = Modifier.size(34.dp)) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_play),
@@ -367,36 +511,57 @@ private fun CompactQueueCardContent(
                                 )
                             }
                         }
-                        SaltIconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
+                        SaltAnimatedAction(visible = showShare, endSpacing = 2.dp) {
+                            SaltIconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_share),
+                                    contentDescription = "分享",
+                                    modifier = Modifier.size(17.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        SaltAnimatedAction(visible = compactRecovery != null, endSpacing = 2.dp) {
+                            when (compactRecovery) {
+                                "reparse" -> SaltIconButton(onClick = onReparseTrackChanged, modifier = Modifier.size(34.dp)) {
+                                    Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重新解析", modifier = Modifier.size(17.dp))
+                                }
+                                "session" -> SaltIconButton(onClick = onManageSession, modifier = Modifier.size(34.dp)) {
+                                    Icon(painterResource(R.drawable.ic_account), contentDescription = "登录", modifier = Modifier.size(17.dp))
+                                }
+                                "bili" -> SaltIconButton(onClick = onLogin, modifier = Modifier.size(34.dp)) {
+                                    Icon(painterResource(R.drawable.ic_account), contentDescription = "登录 B 站", modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        }
+                        SaltAnimatedAction(visible = compactPrimary != null, endSpacing = 2.dp) {
+                            AnimatedContent(
+                                targetState = compactPrimary,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.76f, animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f)) + fadeIn(tween(150)))
+                                        .togetherWith(scaleOut(targetScale = 0.76f, animationSpec = tween(110)) + fadeOut(tween(100)))
+                                },
+                                label = "compactPrimaryAction",
+                            ) { action ->
+                                when (action) {
+                                    "pause" -> SaltIconButton(onClick = onPause, modifier = Modifier.size(34.dp)) {
+                                        Icon(painterResource(R.drawable.ic_pause), contentDescription = "暂停", modifier = Modifier.size(17.dp))
+                                    }
+                                    "retry" -> SaltIconButton(onClick = onRetryTask, modifier = Modifier.size(34.dp)) {
+                                        Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重试", modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.padding(end = 2.dp)) {
+                        SaltIconButton(onClick = onRedownloadOther, modifier = Modifier.size(34.dp)) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_share),
-                                contentDescription = "分享",
+                                painter = painterResource(R.drawable.ic_download),
+                                contentDescription = "下载其他格式",
                                 modifier = Modifier.size(17.dp),
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                    } else {
-                        if (entry.state == "Failed" && entry.failureKind == "TrackChanged") {
-                            SaltIconButton(onClick = onReparseTrackChanged, modifier = Modifier.size(34.dp)) {
-                                Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重新解析", modifier = Modifier.size(17.dp))
-                            }
-                        } else if (entry.state == "Failed" && entry.failureKind in listOf("XSession", "YoutubeSession")) {
-                            SaltIconButton(onClick = onManageSession, modifier = Modifier.size(34.dp)) {
-                                Icon(painterResource(R.drawable.ic_account), contentDescription = "登录", modifier = Modifier.size(17.dp))
-                            }
-                        } else if (entry.state == "Failed" && AuthRecovery.needsLogin(entry.failureKind, sessionState)) {
-                            SaltIconButton(onClick = onLogin, modifier = Modifier.size(34.dp)) {
-                                Icon(painterResource(R.drawable.ic_account), contentDescription = "登录 B 站", modifier = Modifier.size(17.dp))
-                            }
-                        }
-                        if (entry.state in listOf("Queued", "Downloading", "Merging")) {
-                            SaltIconButton(onClick = onPause, modifier = Modifier.size(34.dp)) {
-                                Icon(painterResource(R.drawable.ic_pause), contentDescription = "暂停", modifier = Modifier.size(17.dp))
-                            }
-                        } else if (entry.state in listOf("Paused", "Failed")) {
-                            SaltIconButton(onClick = onRetryTask, modifier = Modifier.size(34.dp)) {
-                                Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重试", modifier = Modifier.size(17.dp))
-                            }
                         }
                     }
                     SaltIconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
@@ -410,23 +575,27 @@ private fun CompactQueueCardContent(
                 }
             }
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = entry.state != "Completed",
-            enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
-        ) {
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                trackColor = saltColors().subCard,
-            )
+        if (!completedOnly) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = entry.state != "Completed",
+                enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
+                exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
+            ) {
+                LinearProgressIndicator(
+                    progress = progressProvider,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(ProgressClip2),
+                    trackColor = saltColors().subCard,
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StandardQueueCardContent(
     entry: DownloadEntry,
@@ -436,8 +605,7 @@ private fun StandardQueueCardContent(
     platformLabel: String,
     stateLabel: String,
     tone: BadgeTone,
-    animatedProgress: Float,
-    pct: Int,
+    progressProvider: () -> Float,
     fileName: String?,
     statusMessage: String,
     sessionState: SessionState,
@@ -445,6 +613,7 @@ private fun StandardQueueCardContent(
     onOpenFile: () -> Unit,
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
+    onRedownloadOther: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -454,24 +623,28 @@ private fun StandardQueueCardContent(
 ) {
     Column(
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedVisibility(
-                visible = completedOnly && selectionMode,
-                enter = expandHorizontally(spring(dampingRatio = 0.82f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkHorizontally(tween(140)) + fadeOut(tween(110)),
-            ) {
-                SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+            if (completedOnly) {
+                AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = expandHorizontally(QueueExpandSpec) + fadeIn(tween(150)),
+                    exit = shrinkHorizontally(QueueShrinkSpec) + fadeOut(tween(120)),
+                ) {
+                    Box(modifier = Modifier.padding(end = 10.dp)) {
+                        SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+                    }
+                }
             }
             Cover(
                 url = entry.item.cover,
                 modifier = Modifier.width(72.dp).height(46.dp),
                 cornerRadius = 9.dp,
+                decodeSize = CoverDecodeSize.Thumb,
             )
+            Spacer(Modifier.width(10.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -487,12 +660,8 @@ private fun StandardQueueCardContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         SaltStatusBadge(stateLabel, tone)
-                        if (entry.state != "Completed") {
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (!completedOnly && entry.state != "Completed") {
+                            QueuePercentText(progressProvider)
                         }
                     }
                 }
@@ -516,129 +685,200 @@ private fun StandardQueueCardContent(
             }
         }
 
-        androidx.compose.animation.AnimatedVisibility(
-            visible = entry.state != "Completed",
-            enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    trackColor = saltColors().subCard,
-                )
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (entry.state == "Failed") saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        if (!completedOnly) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = entry.state != "Completed",
+                enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
+                exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LinearProgressIndicator(
+                        progress = progressProvider,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(ProgressClip3),
+                        trackColor = saltColors().subCard,
+                    )
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (entry.state == "Failed") saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
         androidx.compose.animation.AnimatedVisibility(
             visible = !(completedOnly && selectionMode),
-            enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+            enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
+            exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (entry.state == "Completed") {
-                    if (entry.item.x != null || entry.audioOutput != null) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (completedOnly) {
+                        if (entry.item.x != null || entry.audioOutput != null) {
+                            Box(modifier = Modifier.padding(end = 6.dp)) {
+                                SaltTonalButton(
+                                    onClick = onOpenFile,
+                                    shape = CompactBtnShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (entry.audioOutput != null) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.padding(end = 6.dp)) {
+                            SaltButton(
+                                onClick = onShare,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("分享", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else {
+                        val isCompleted = entry.state == "Completed"
+                        val showOpen = isCompleted && (entry.item.x != null || entry.audioOutput != null)
+                        val showReparse = !isCompleted && entry.state == "Failed" && entry.failureKind == "TrackChanged"
+                        val showManageSession = !isCompleted && entry.state == "Failed" && entry.failureKind in SessionFailureKinds
+                        val showLogin = !isCompleted && entry.state == "Failed" && !showManageSession && AuthRecovery.needsLogin(entry.failureKind, sessionState)
+                        val primaryQueueAction = when {
+                            isCompleted -> null
+                            entry.state in ActiveTaskStates -> "pause"
+                            entry.state in RetryableTaskStates -> "retry"
+                            else -> null
+                        }
+                        val showCancel = !isCompleted && entry.state != "Canceled"
+
+                        SaltAnimatedAction(visible = showOpen, endSpacing = 6.dp) {
+                            SaltTonalButton(
+                                onClick = onOpenFile,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (entry.audioOutput != null) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        SaltAnimatedAction(visible = isCompleted, endSpacing = 6.dp) {
+                            SaltButton(
+                                onClick = onShare,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("分享", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        SaltAnimatedAction(visible = showReparse, endSpacing = 6.dp) {
+                            SaltTonalButton(
+                                onClick = onReparseTrackChanged,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(if (entry.item.x != null) "重新解析" else "重选音轨", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        SaltAnimatedAction(visible = showManageSession, endSpacing = 6.dp) {
+                            SaltTonalButton(
+                                onClick = onManageSession,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(sessionActionLabel(entry.failureKind), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        SaltAnimatedAction(visible = showLogin, endSpacing = 6.dp) {
+                            SaltTonalButton(
+                                onClick = onLogin,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text("登录 B 站", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        SaltAnimatedAction(visible = primaryQueueAction != null, endSpacing = 6.dp) {
+                            AnimatedContent(
+                                targetState = primaryQueueAction,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = 0.68f, stiffness = 500f)) + fadeIn(tween(150)))
+                                        .togetherWith(scaleOut(targetScale = 0.84f, animationSpec = tween(110)) + fadeOut(tween(100)))
+                                },
+                                label = "standardPrimaryAction",
+                            ) { action ->
+                                when (action) {
+                                    "pause" -> SaltTonalButton(
+                                        onClick = onPause,
+                                        shape = CompactBtnShape,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("暂停", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    "retry" -> SaltTonalButton(
+                                        onClick = onRetryTask,
+                                        shape = CompactBtnShape,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("重试", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                        SaltAnimatedAction(visible = showCancel, endSpacing = 6.dp) {
+                            SaltTextButton(
+                                onClick = onCancel,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text("取消", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.padding(end = 6.dp)) {
                         SaltTonalButton(
-                            onClick = onOpenFile,
-                            shape = RoundedCornerShape(9.dp),
+                            onClick = onRedownloadOther,
+                            shape = CompactBtnShape,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp),
                         ) {
-                            Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (entry.audioOutput != null) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
+                            Text("其他格式", style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                    SaltButton(
-                        onClick = onShare,
-                        shape = RoundedCornerShape(9.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("分享", style = MaterialTheme.typography.labelMedium)
-                    }
-                    Spacer(Modifier.weight(1f))
-                } else {
-                    if (entry.state == "Failed" && entry.failureKind == "TrackChanged") {
-                        SaltTonalButton(
-                            onClick = onReparseTrackChanged,
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Text(if (entry.item.x != null) "重新解析" else "重选音轨", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    if (entry.state == "Failed" && entry.failureKind in listOf("XSession", "YoutubeSession")) {
-                        SaltTonalButton(
-                            onClick = onManageSession,
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Text(if (entry.failureKind == "XSession") "登录 X" else "登录 YouTube", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    if (entry.state == "Failed" && AuthRecovery.needsLogin(entry.failureKind, sessionState)) {
-                        SaltTonalButton(
-                            onClick = onLogin,
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Text("登录 B 站", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    if (entry.state in listOf("Paused", "Failed")) {
-                        SaltTonalButton(
-                            onClick = onRetryTask,
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("重试", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    if (entry.state in listOf("Queued", "Downloading", "Merging")) {
-                        SaltTonalButton(
-                            onClick = onPause,
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("暂停", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    if (entry.state != "Canceled") {
-                        SaltTextButton(
-                            onClick = onCancel,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Text("取消", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
                 }
                 SaltIconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -663,8 +903,7 @@ private fun ComfortableQueueCardContent(
     platformLabel: String,
     stateLabel: String,
     tone: BadgeTone,
-    animatedProgress: Float,
-    pct: Int,
+    progressProvider: () -> Float,
     fileName: String?,
     statusMessage: String,
     sessionState: SessionState,
@@ -672,6 +911,7 @@ private fun ComfortableQueueCardContent(
     onOpenFile: () -> Unit,
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
+    onRedownloadOther: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -681,24 +921,28 @@ private fun ComfortableQueueCardContent(
 ) {
     Column(
         modifier = Modifier.padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            AnimatedVisibility(
-                visible = completedOnly && selectionMode,
-                enter = expandHorizontally(spring(dampingRatio = 0.82f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkHorizontally(tween(140)) + fadeOut(tween(110)),
-            ) {
-                SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+            if (completedOnly) {
+                AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = expandHorizontally(QueueExpandSpec) + fadeIn(tween(150)),
+                    exit = shrinkHorizontally(QueueShrinkSpec) + fadeOut(tween(120)),
+                ) {
+                    Box(modifier = Modifier.padding(end = 12.dp)) {
+                        SaltCheckbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+                    }
+                }
             }
             Cover(
                 url = entry.item.cover,
                 modifier = Modifier.width(92.dp).height(58.dp),
                 cornerRadius = 10.dp,
+                decodeSize = CoverDecodeSize.Thumb,
             )
+            Spacer(Modifier.width(12.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -714,12 +958,8 @@ private fun ComfortableQueueCardContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         SaltStatusBadge(stateLabel, tone)
-                        if (entry.state != "Completed") {
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (!completedOnly && entry.state != "Completed") {
+                            QueuePercentText(progressProvider)
                         }
                     }
                 }
@@ -750,46 +990,92 @@ private fun ComfortableQueueCardContent(
             }
         }
 
-        androidx.compose.animation.AnimatedVisibility(
-            visible = entry.state != "Completed",
-            enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    trackColor = saltColors().subCard,
-                )
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (entry.state == "Failed") saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        if (!completedOnly) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = entry.state != "Completed",
+                enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
+                exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    LinearProgressIndicator(
+                        progress = progressProvider,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(ProgressClip3),
+                        trackColor = saltColors().subCard,
+                    )
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (entry.state == "Failed") saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
         androidx.compose.animation.AnimatedVisibility(
             visible = !(completedOnly && selectionMode),
-            enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+            enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
+            exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 SaltInsetDivider(Modifier.padding(horizontal = 0.dp))
 
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (entry.state == "Completed") {
+                    if (completedOnly) {
                         if (entry.item.x != null || entry.audioOutput != null) {
+                            Box(modifier = Modifier.padding(end = 8.dp)) {
+                                SaltTonalButton(
+                                    onClick = onOpenFile,
+                                    shape = ComfortableBtnShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (entry.audioOutput != null) "播放音频" else "打开文件")
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.padding(end = 8.dp)) {
+                            SaltButton(
+                                onClick = onShare,
+                                shape = ComfortableBtnShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频")
+                            }
+                        }
+                    } else {
+                        val isCompleted = entry.state == "Completed"
+                        val showOpen = isCompleted && (entry.item.x != null || entry.audioOutput != null)
+                        val showReparse = !isCompleted && entry.state == "Failed" && entry.failureKind == "TrackChanged"
+                        val showManageSession = !isCompleted && entry.state == "Failed" && entry.failureKind in SessionFailureKinds
+                        val showLogin = !isCompleted && entry.state == "Failed" && !showManageSession && AuthRecovery.needsLogin(entry.failureKind, sessionState)
+                        val primaryQueueAction = when {
+                            isCompleted -> null
+                            entry.state in ActiveTaskStates -> "pause"
+                            entry.state in RetryableTaskStates -> "retry"
+                            else -> null
+                        }
+                        val showCancel = !isCompleted && entry.state != "Canceled"
+
+                        SaltAnimatedAction(visible = showOpen, endSpacing = 8.dp) {
                             SaltTonalButton(
                                 onClick = onOpenFile,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ComfortableBtnShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(15.dp))
@@ -797,67 +1083,89 @@ private fun ComfortableQueueCardContent(
                                 Text(if (entry.audioOutput != null) "播放音频" else "打开文件")
                             }
                         }
-                        SaltButton(
-                            onClick = onShare,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频")
+                        SaltAnimatedAction(visible = isCompleted, endSpacing = 8.dp) {
+                            SaltButton(
+                                onClick = onShare,
+                                shape = ComfortableBtnShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频")
+                            }
                         }
-                    } else {
-                        if (entry.state == "Failed" && entry.failureKind == "TrackChanged") {
+                        SaltAnimatedAction(visible = showReparse, endSpacing = 8.dp) {
                             SaltTonalButton(
                                 onClick = onReparseTrackChanged,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ComfortableBtnShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text(if (entry.item.x != null) "重新解析 X 帖子" else "重新选择音轨")
                             }
                         }
-                        if (entry.state == "Failed" && entry.failureKind in listOf("XSession", "YoutubeSession")) {
+                        SaltAnimatedAction(visible = showManageSession, endSpacing = 8.dp) {
                             SaltTonalButton(
                                 onClick = onManageSession,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ComfortableBtnShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text(if (entry.failureKind == "XSession") "登录 X" else "登录 YouTube")
+                                Text(sessionActionLabel(entry.failureKind))
                             }
                         }
-                        if (entry.state == "Failed" && AuthRecovery.needsLogin(entry.failureKind, sessionState)) {
+                        SaltAnimatedAction(visible = showLogin, endSpacing = 8.dp) {
                             SaltTonalButton(
                                 onClick = onLogin,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ComfortableBtnShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("登录 B 站")
                             }
                         }
-                        if (entry.state in listOf("Paused", "Failed")) {
-                            SaltTonalButton(
-                                onClick = onRetryTask,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("继续 / 重试")
+                        SaltAnimatedAction(visible = primaryQueueAction != null, endSpacing = 8.dp) {
+                            AnimatedContent(
+                                targetState = primaryQueueAction,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = 0.68f, stiffness = 500f)) + fadeIn(tween(150)))
+                                        .togetherWith(scaleOut(targetScale = 0.84f, animationSpec = tween(110)) + fadeOut(tween(100)))
+                                },
+                                label = "comfortablePrimaryAction",
+                            ) { action ->
+                                when (action) {
+                                    "pause" -> SaltTonalButton(
+                                        onClick = onPause,
+                                        shape = ComfortableBtnShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("暂停")
+                                    }
+                                    "retry" -> SaltTonalButton(
+                                        onClick = onRetryTask,
+                                        shape = ComfortableBtnShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("继续 / 重试")
+                                    }
+                                }
                             }
                         }
-                        if (entry.state in listOf("Queued", "Downloading", "Merging")) {
-                            SaltTonalButton(
-                                onClick = onPause,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("暂停")
-                            }
-                        }
-                        if (entry.state != "Canceled") {
+                        SaltAnimatedAction(visible = showCancel, endSpacing = 8.dp) {
                             SaltTextButton(onClick = onCancel) { Text("取消") }
+                        }
+                    }
+
+                    Box(modifier = Modifier.padding(end = 8.dp)) {
+                        SaltTonalButton(
+                            onClick = onRedownloadOther,
+                            shape = ComfortableBtnShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("下载其他格式")
                         }
                     }
 
@@ -870,4 +1178,579 @@ private fun ComfortableQueueCardContent(
             }
         }
     }
+}
+
+private sealed interface FormatLoadState<out T> {
+    data object Idle : FormatLoadState<Nothing>
+    data object Loading : FormatLoadState<Nothing>
+    data class Ready<T>(val data: T) : FormatLoadState<T>
+    data class Error(val message: String) : FormatLoadState<Nothing>
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun RedownloadFormatSheet(
+    entry: DownloadEntry,
+    onDismiss: () -> Unit,
+    onLoadVariants: suspend (MediaItem) -> List<Variant>,
+    onLoadAudio: suspend (MediaItem) -> List<AudioTrack>,
+    onOpenInParse: (Boolean) -> Unit,
+    onEnqueue: (item: MediaItem, cap: Int, formatId: String?, audio: AudioOutput?, extension: String) -> Unit,
+) {
+    val item = entry.item
+    val x = item.x
+    val isGif = x?.kind == "gif"
+    val canVideo = item.netease == null && (x == null || x.kind == "video")
+    val canAudio = item.netease != null || x == null || (x.kind == "video" && x.audio)
+    val modeOptions = remember(entry.id) {
+        when {
+            isGif -> listOf("mp4" to "原始 MP4", "gif" to "动图 GIF")
+            canVideo && canAudio -> listOf("video" to "视频", "audio" to "原音", "mp3" to "MP3")
+            canVideo -> listOf("video" to "视频")
+            canAudio -> listOf("audio" to "原音", "mp3" to "MP3")
+            else -> emptyList()
+        }
+    }
+    var selectedMode by remember(entry.id) {
+        mutableStateOf(
+            when {
+                isGif -> if (entry.outputFileName?.endsWith(".gif", true) == true) "mp4" else "gif"
+                canVideo && canAudio -> if (entry.audioOutput == null) "audio" else "video"
+                modeOptions.isNotEmpty() -> modeOptions.first().first
+                else -> "direct"
+            },
+        )
+    }
+    var videoState by remember(entry.id) { mutableStateOf<FormatLoadState<List<Variant>>>(FormatLoadState.Idle) }
+    var audioState by remember(entry.id) { mutableStateOf<FormatLoadState<List<AudioTrack>>>(FormatLoadState.Idle) }
+    var selectedQuality by remember(entry.id) { mutableStateOf<Int?>(null) }
+    var selectedTrackId by remember(entry.id) { mutableStateOf<String?>(null) }
+    var mp3Bitrate by remember(entry.id) { mutableIntStateOf(320) }
+    var videoAttempt by remember(entry.id) { mutableIntStateOf(0) }
+    var audioAttempt by remember(entry.id) { mutableIntStateOf(0) }
+    var sheetSettled by remember(entry.id) { mutableStateOf(false) }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    fun dismissSmoothly(after: () -> Unit = {}) {
+        scope.launch {
+            runCatching { sheetState.hide() }
+            onDismiss()
+            after()
+        }
+    }
+
+    // Let the sheet slide-up finish cleanly at 120fps before kicking off first-open network/component work
+    LaunchedEffect(entry.id) {
+        delay(190L)
+        sheetSettled = true
+    }
+
+    LaunchedEffect(entry.id, selectedMode == "video", videoAttempt, sheetSettled) {
+        if (!sheetSettled || selectedMode != "video") return@LaunchedEffect
+        if (videoState is FormatLoadState.Ready || videoState is FormatLoadState.Loading) return@LaunchedEffect
+        videoState = FormatLoadState.Loading
+        try {
+            val loaded = onLoadVariants(item)
+            if (loaded.isEmpty()) throw BiliException("没有可用视频画质，可切换到音频。")
+            if (selectedQuality == null) {
+                selectedQuality = preferredQuality(loaded, null)
+            }
+            videoState = FormatLoadState.Ready(loaded)
+        } catch (e: CancellationException) {
+            if (videoState is FormatLoadState.Loading) videoState = FormatLoadState.Idle
+            throw e
+        } catch (e: Exception) {
+            val msg = if (e is BiliException) e.message.orEmpty() else "无法获取可用画质，请重试或在解析页打开。"
+            videoState = FormatLoadState.Error(msg)
+        }
+    }
+
+    val needsAudioMode = selectedMode == "audio" || selectedMode == "mp3"
+    LaunchedEffect(entry.id, needsAudioMode, audioAttempt, sheetSettled) {
+        if (!sheetSettled || !needsAudioMode) return@LaunchedEffect
+        if (audioState is FormatLoadState.Ready || audioState is FormatLoadState.Loading) return@LaunchedEffect
+        audioState = FormatLoadState.Loading
+        try {
+            val loaded = onLoadAudio(item)
+            if (loaded.isEmpty()) throw BiliException("当前没有可用音轨。")
+            if (selectedTrackId == null) {
+                val preferredId = if (item.netease != null) {
+                    "netease-" + (entry.quality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item))
+                } else null
+                selectedTrackId = loaded.firstOrNull { it.id == preferredId }?.id ?: loaded.first().id
+            }
+            audioState = FormatLoadState.Ready(loaded)
+        } catch (e: CancellationException) {
+            if (audioState is FormatLoadState.Loading) audioState = FormatLoadState.Idle
+            throw e
+        } catch (e: Exception) {
+            val msg = if (e is BiliException) e.message.orEmpty() else "无法获取可用音轨，请重试或在解析页打开。"
+            audioState = FormatLoadState.Error(msg)
+        }
+    }
+
+    val variants = (videoState as? FormatLoadState.Ready)?.data.orEmpty()
+    val audioTracks = (audioState as? FormatLoadState.Ready)?.data.orEmpty()
+    val chosenVariant = variants.firstOrNull { it.quality == selectedQuality } ?: variants.firstOrNull()
+    val chosenTrack = audioTracks.firstOrNull { it.id == selectedTrackId } ?: audioTracks.firstOrNull()
+    val chosenAudio = when (selectedMode) {
+        "audio" -> chosenTrack?.let { AudioOutput(it, 0) }
+        "mp3" -> chosenTrack?.let { AudioOutput(it, mp3Bitrate) }
+        else -> null
+    }
+
+    // Derive display group & phase synchronously on Frame 0 so tab switches never flash an empty state
+    val activeGroup = when {
+        selectedMode == "video" -> "video"
+        needsAudioMode -> "audio_group"
+        isGif -> "gif"
+        else -> "direct"
+    }
+    val activePhase = when (activeGroup) {
+        "video" -> when (videoState) {
+            is FormatLoadState.Ready -> "ready"
+            is FormatLoadState.Error -> "error"
+            else -> "loading"
+        }
+        "audio_group" -> when (audioState) {
+            is FormatLoadState.Ready -> "ready"
+            is FormatLoadState.Error -> "error"
+            else -> "loading"
+        }
+        else -> "ready"
+    }
+
+    val canEnqueue = activePhase == "ready" && when (selectedMode) {
+        "video" -> chosenVariant != null
+        "audio", "mp3" -> chosenAudio != null
+        else -> x?.available != false
+    }
+    val currentFormatLabel = when {
+        entry.audioOutput != null -> entry.audioOutput.summary
+        entry.outputFileName?.endsWith(".gif", true) == true -> "动图 GIF"
+        x?.kind == "image" -> "图片"
+        x?.document != null -> "正文 Markdown"
+        else -> "视频"
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = saltColors().card,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
+                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Cover(
+                    url = item.cover,
+                    modifier = Modifier.width(72.dp).height(46.dp),
+                    cornerRadius = 9.dp,
+                    decodeSize = CoverDecodeSize.Thumb,
+                    notifyBackdrop = false,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "当前记录：$currentFormatLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (modeOptions.size > 1) {
+                SaltSegmentedControl(
+                    options = modeOptions,
+                    selectedValue = selectedMode,
+                    onSelect = { selectedMode = it },
+                )
+            }
+
+            AnimatedContent(
+                targetState = activeGroup to activePhase,
+                transitionSpec = {
+                    val (fromGroup, _) = initialState
+                    val (toGroup, toPhase) = targetState
+                    val sizeTransform = SizeTransform(clip = false) { _, _ ->
+                        spring(dampingRatio = 0.86f, stiffness = 420f)
+                    }
+                    if (fromGroup != toGroup) {
+                        fun order(g: String) = when (g) {
+                            "video" -> 0
+                            "audio_group" -> 1
+                            "gif" -> 2
+                            else -> 3
+                        }
+                        val dir = if (order(toGroup) >= order(fromGroup)) 1 else -1
+                        (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 460f)) { dir * it / 6 } +
+                            fadeIn(tween(190)) +
+                            scaleIn(initialScale = 0.97f, animationSpec = tween(190)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(140)) { -dir * it / 8 } +
+                                    fadeOut(tween(120)),
+                            )
+                            .using(sizeTransform)
+                    } else if (toPhase == "ready" || toPhase == "error") {
+                        (slideInVertically(spring(dampingRatio = 0.84f, stiffness = 440f)) { it / 8 } +
+                            fadeIn(tween(220)) +
+                            scaleIn(initialScale = 0.97f, animationSpec = tween(210)))
+                            .togetherWith(
+                                fadeOut(tween(130)) +
+                                    scaleOut(targetScale = 0.98f, animationSpec = tween(130)),
+                            )
+                            .using(sizeTransform)
+                    } else {
+                        (fadeIn(tween(170)))
+                            .togetherWith(fadeOut(tween(120)))
+                            .using(sizeTransform)
+                    }
+                },
+                label = "redownloadSheetContent",
+            ) { (group, phase) ->
+                when {
+                    phase == "loading" -> {
+                        val pulse = rememberInfiniteTransition(label = "sheetLoadingPulse")
+                        val shimmerAlphaState = pulse.animateFloat(
+                            initialValue = 0.45f,
+                            targetValue = 0.92f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(750),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "shimmerAlpha",
+                        )
+                        val shimmerColor = saltColors().subCard
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = if (group == "video") "正在获取可用画质…" else "正在获取可用音轨…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(0.32f, 0.36f, 0.28f).forEach { w ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(w)
+                                            .height(34.dp)
+                                            .clip(ComfortableBtnShape)
+                                            .drawBehind {
+                                                drawRect(shimmerColor.copy(alpha = shimmerAlphaState.value))
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    phase == "error" -> {
+                        val errMsg = if (group == "video") {
+                            (videoState as? FormatLoadState.Error)?.message.orEmpty()
+                        } else {
+                            (audioState as? FormatLoadState.Error)?.message.orEmpty()
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 84.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(errMsg, style = MaterialTheme.typography.bodySmall, color = saltColors().error)
+                            SaltTonalButton(
+                                onClick = {
+                                    if (group == "video") {
+                                        videoState = FormatLoadState.Idle
+                                        videoAttempt++
+                                    } else {
+                                        audioState = FormatLoadState.Idle
+                                        audioAttempt++
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("重新获取")
+                            }
+                        }
+                    }
+                    group == "video" -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("选择画质", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                variants.forEach { variant ->
+                                    val active = variant.quality == chosenVariant?.quality
+                                    val borderWidth by animateDpAsState(
+                                        targetValue = if (active) 1.5.dp else 1.dp,
+                                        animationSpec = tween(160),
+                                        label = "vBorderW_${variant.quality}",
+                                    )
+                                    val borderColor by animateColorAsState(
+                                        targetValue = if (active) MaterialTheme.colorScheme.primary else saltColors().subtleBorder,
+                                        animationSpec = tween(160),
+                                        label = "vBorderC_${variant.quality}",
+                                    )
+                                    val containerColor by animateColorAsState(
+                                        targetValue = if (active) saltColors().accentSoftBg else saltColors().subCard,
+                                        animationSpec = tween(160),
+                                        label = "vBg_${variant.quality}",
+                                    )
+                                    val contentColor by animateColorAsState(
+                                        targetValue = if (active) saltColors().accentSoftFg else MaterialTheme.colorScheme.onSurface,
+                                        animationSpec = tween(160),
+                                        label = "vFg_${variant.quality}",
+                                    )
+                                    SaltOutlinedButton(
+                                        onClick = { selectedQuality = variant.quality },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(borderWidth, borderColor),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = containerColor,
+                                            contentColor = contentColor,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = "${variant.label} · ${MediaSize.format(variant.estimatedBytes)}",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    group == "audio_group" -> {
+                        val expandSpec = spring<IntSize>(dampingRatio = 0.86f, stiffness = 420f)
+                        val shrinkSpec = spring<IntSize>(dampingRatio = 0.90f, stiffness = 460f)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = selectedMode == "mp3",
+                                enter = expandVertically(expandSpec) + fadeIn(tween(180)),
+                                exit = shrinkVertically(shrinkSpec) + fadeOut(tween(130)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text("MP3 码率", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    SaltSegmentedControl(
+                                        options = listOf("320" to "320 kb/s", "192" to "192 kb/s", "128" to "128 kb/s"),
+                                        selectedValue = mp3Bitrate.toString(),
+                                        onSelect = { mp3Bitrate = it.toIntOrNull() ?: 320 },
+                                    )
+                                }
+                            }
+                            if (audioTracks.size > 1) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text("选择音轨", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        audioTracks.forEach { track ->
+                                            val active = track.id == chosenTrack?.id
+                                            val borderWidth by animateDpAsState(
+                                                targetValue = if (active) 1.5.dp else 1.dp,
+                                                animationSpec = tween(160),
+                                                label = "tBorderW_${track.id}",
+                                            )
+                                            val borderColor by animateColorAsState(
+                                                targetValue = if (active) MaterialTheme.colorScheme.primary else saltColors().subtleBorder,
+                                                animationSpec = tween(160),
+                                                label = "tBorderC_${track.id}",
+                                            )
+                                            val containerColor by animateColorAsState(
+                                                targetValue = if (active) saltColors().accentSoftBg else saltColors().subCard,
+                                                animationSpec = tween(160),
+                                                label = "tBg_${track.id}",
+                                            )
+                                            val contentColor by animateColorAsState(
+                                                targetValue = if (active) saltColors().accentSoftFg else MaterialTheme.colorScheme.onSurface,
+                                                animationSpec = tween(160),
+                                                label = "tFg_${track.id}",
+                                            )
+                                            SaltOutlinedButton(
+                                                onClick = { selectedTrackId = track.id },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(borderWidth, borderColor),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = containerColor,
+                                                    contentColor = contentColor,
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = track.label,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            chosenAudio?.let { audio ->
+                                AnimatedContent(
+                                    targetState = audio.summary,
+                                    transitionSpec = {
+                                        (fadeIn(tween(160)) + slideInVertically(tween(160)) { it / 4 })
+                                            .togetherWith(fadeOut(tween(110)))
+                                    },
+                                    label = "audioSummaryBadge",
+                                ) { summary ->
+                                    SaltStatusBadge(summary, BadgeTone.Info)
+                                }
+                            }
+                        }
+                    }
+                    group == "gif" -> {
+                        AnimatedContent(
+                            targetState = selectedMode == "gif",
+                            transitionSpec = { fadeIn(tween(170)).togetherWith(fadeOut(tween(120))) },
+                            label = "gifHint",
+                        ) { exportGif ->
+                            Text(
+                                text = if (exportGif) "将转换为循环 GIF 动图导出。" else "将保留原始 MP4 动图文件下载。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "可直接重新加入下载队列，或在解析页重新解析整个帖子。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SaltOutlinedButton(
+                    onClick = {
+                        val preferAudio = selectedMode == "audio" || selectedMode == "mp3"
+                        dismissSmoothly { onOpenInParse(preferAudio) }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
+                    Text("在解析页打开")
+                }
+                val primaryBg by animateColorAsState(
+                    targetValue = if (canEnqueue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                    animationSpec = tween(180),
+                    label = "enqueueBtnBg",
+                )
+                val primaryFg by animateColorAsState(
+                    targetValue = if (canEnqueue) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                    animationSpec = tween(180),
+                    label = "enqueueBtnFg",
+                )
+                SaltButton(
+                    enabled = canEnqueue,
+                    onClick = {
+                        when (selectedMode) {
+                            "video" -> {
+                                val v = chosenVariant ?: return@SaltButton
+                                dismissSmoothly { onEnqueue(item, v.quality, v.formatId, null, x?.extension ?: ".mp4") }
+                            }
+                            "audio", "mp3" -> {
+                                val a = chosenAudio ?: return@SaltButton
+                                val cap = if (item.netease != null) {
+                                    a.track.id.removePrefix("netease-").toIntOrNull() ?: NeteaseQuality.defaultCode(item)
+                                } else 0
+                                dismissSmoothly { onEnqueue(item, cap, a.track.id, a, a.extension) }
+                            }
+                            "gif" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".gif") }
+                            "mp4" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".mp4") }
+                            else -> dismissSmoothly { onEnqueue(item, entry.quality, entry.formatId, entry.audioOutput, x?.extension ?: ".mp4") }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = primaryBg,
+                        contentColor = primaryFg,
+                        disabledContainerColor = primaryBg,
+                        disabledContentColor = primaryFg,
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
+                    Text("加入下载队列", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Stable
+class RedownloadSheetHostState {
+    var target by mutableStateOf<DownloadEntry?>(null)
+}
+
+@Composable
+fun RedownloadSheetHost(
+    hostState: RedownloadSheetHostState,
+    onLoadVariants: suspend (MediaItem) -> List<Variant>,
+    onLoadAudio: suspend (MediaItem) -> List<AudioTrack>,
+    onOpenInParse: (DownloadEntry, Boolean) -> Unit,
+    onEnqueue: (item: MediaItem, cap: Int, formatId: String?, audio: AudioOutput?, extension: String) -> Unit,
+) {
+    val targetEntry = hostState.target ?: return
+    RedownloadFormatSheet(
+        entry = targetEntry,
+        onDismiss = { hostState.target = null },
+        onLoadVariants = onLoadVariants,
+        onLoadAudio = onLoadAudio,
+        onOpenInParse = { preferAudio -> onOpenInParse(targetEntry, preferAudio) },
+        onEnqueue = onEnqueue,
+    )
 }

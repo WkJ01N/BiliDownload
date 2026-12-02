@@ -51,10 +51,22 @@ import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
 import io.github.bilidownload.ui.screens.HomeScreen
 import io.github.bilidownload.ui.screens.QueueScreen
+import io.github.bilidownload.ui.screens.RedownloadSheetHost
+import io.github.bilidownload.ui.screens.RedownloadSheetHostState
 import io.github.bilidownload.ui.screens.SettingsScreen
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.util.UUID
+
+private data class ParsedCacheEntry(
+    val items: List<MediaItem>,
+    val defaultSelected: Set<String>,
+    val pages: List<PlaylistPage>,
+    val variants: Map<String, List<Variant>>,
+    val audio: Map<String, List<AudioTrack>>,
+    val cachedAtMs: Long,
+    val sessionRevision: Int,
+)
 
 class MainActivity : ComponentActivity() {
     private var input by mutableStateOf("")
@@ -65,9 +77,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighRefreshRate()
         if (savedInstanceState != null) input = savedInstanceState.getString("input").orEmpty()
         else acceptIntent(intent)
         setContent { BiliScreen() }
+    }
+
+    private fun requestHighRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate + 1f) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -168,6 +196,9 @@ class MainActivity : ComponentActivity() {
             val youtube = BiliApplication.youtube
             val ytAccount by youtube.session.account.collectAsStateWithLifecycle()
             val xAccount by youtube.xSession.account.collectAsStateWithLifecycle()
+            val netease = BiliApplication.netease
+            val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
+            var neteaseQuality by rememberSaveable { mutableIntStateOf(0) }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
             var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
             val components = BiliApplication.components
@@ -213,32 +244,54 @@ class MainActivity : ComponentActivity() {
             val audioCache = remember { mutableStateMapOf<String, List<AudioTrack>>() }
             val sizeCache = remember { mutableStateMapOf<String, List<Variant>>() }
 
-            fun audioMode(item: MediaItem) = (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
-            fun videoMode(item: MediaItem) = (item.x == null || item.x.video) && !audioMode(item)
+            fun audioMode(item: MediaItem) = when {
+                // NetEase songs are always audio-only.
+                item.netease != null -> true
+                else -> (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
+            }
+            fun videoMode(item: MediaItem) = item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
             fun output(item: MediaItem): AudioOutput? {
                 if (!audioMode(item)) return null
                 val tracks = audioCache[item.id] ?: return null
+                if (item.netease != null) {
+                    val preferred = "netease-" + (neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item))
+                    val actual = tracks.firstOrNull { it.id == trackIds.getString(item.id) }
+                        ?: tracks.firstOrNull { it.id == preferred }
+                        ?: tracks.lastOrNull()
+                        ?: return null
+                    return AudioOutput(actual, 0)
+                }
                 val actual = tracks.firstOrNull { it.id == trackIds.getString(item.id) } ?: tracks.firstOrNull() ?: return null
                 return AudioOutput(actual, if (mp3) bitrate else 0)
             }
-            fun ext(item: MediaItem) = if (audioMode(item)) output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
-            else if (item.x?.kind == "gif" && item.id in gifIds) ".gif" else item.x?.extension ?: ".mp4"
+            fun ext(item: MediaItem) = when {
+                audioMode(item) -> if (item.netease != null) {
+                    val code = neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                    trackIds.getString(item.id)?.let { id -> audioCache[item.id]?.firstOrNull { it.id == id }?.extension } ?: NeteaseQuality.extension(code)
+                } else output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
+                item.x?.kind == "gif" && item.id in gifIds -> ".gif"
+                else -> item.x?.extension ?: ".mp4"
+            }
 
             var preferredCap by rememberSaveable { mutableStateOf<Int?>(null) }
             val reference = media.firstOrNull { it.id in selected && videoMode(it) }
             val variants = reference?.let { sizeCache[it.id] }.orEmpty()
             val quality = preferredQuality(variants, preferredCap)
             val sizeLimit = variants.firstOrNull { it.quality == quality }
-            val sizes = if (sizeLimit == null) emptyMap() else media.asSequence()
-                .filter { it.id in selected && videoMode(it) }
-                .associate { item -> item.id to sizeCache[item.id]?.let { atMost(it, sizeLimit, item) } }
+            val sizes = remember(media, selected, sizeLimit, mode, sizeCache.size) {
+                if (sizeLimit == null) emptyMap() else media.asSequence()
+                    .filter { it.id in selected && videoMode(it) }
+                    .associate { item -> item.id to sizeCache[item.id]?.let { atMost(it, sizeLimit, item) } }
+            }
 
             var detect by remember { mutableStateOf(prefs.getBoolean("detect", false)) }
             var directory by remember { mutableStateOf(prefs.getString("directory", null)) }
             var namingTemplate by rememberSaveable { mutableStateOf(prefs.getString("filenameTemplate", FileNaming.DEFAULT) ?: FileNaming.DEFAULT) }
             var namingDraft by rememberSaveable { mutableStateOf(namingTemplate) }
             var customNamesJson by rememberSaveable { mutableStateOf("{}") }
-            fun customNames(): Map<String, String> = BiliApplication.gson.fromJson(customNamesJson, object : TypeToken<Map<String, String>>() {}.type)
+            val customNamesMap = remember(customNamesJson) {
+                BiliApplication.gson.fromJson<Map<String, String>>(customNamesJson, object : TypeToken<Map<String, String>>() {}.type) ?: emptyMap()
+            }
 
             var sizeLoading by remember { mutableStateOf(false) }
             var detailRetry by remember { mutableStateOf(false) }
@@ -249,33 +302,61 @@ class MainActivity : ComponentActivity() {
                 deleteLocalFiles = false
                 removeIds = ids
             }
+            val redownloadHostState = remember { RedownloadSheetHostState() }
             var renameId by rememberSaveable { mutableStateOf<String?>(null) }
             var renameText by rememberSaveable { mutableStateOf("") }
             var failureKind by rememberSaveable { mutableStateOf<String?>(null) }
             var retryParse by rememberSaveable { mutableStateOf(false) }
+            var savedLastInput by rememberSaveable { mutableStateOf(prefs.getString("lastParsedInput", null)) }
             var parsedInput by rememberSaveable { mutableStateOf<String?>(null) }
+            var activeParsedKey by rememberSaveable { mutableStateOf<String?>(null) }
+            var sessionRevision by remember { mutableIntStateOf(0) }
+            val parseCache = remember {
+                object : LinkedHashMap<String, ParsedCacheEntry>(16, 0.75f, true) {
+                    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedCacheEntry>?): Boolean = size > 12
+                }
+            }
+            var parseJob by remember { mutableStateOf<Job?>(null) }
+            var inFlightParseKey by remember { mutableStateOf<String?>(null) }
+            fun canonicalParseKey(raw: String, expandPlaylist: Boolean): String {
+                val extracted = Links.supported(raw)
+                val body = if (extracted.isNotEmpty()) extracted.joinToString("\n") else raw.trim()
+                return "$expandPlaylist|$body"
+            }
+            fun invalidateParseCache() {
+                sessionRevision++
+                parseCache.clear()
+            }
+            fun syncActiveCacheSnapshot() {
+                val key = activeParsedKey ?: return
+                val existing = parseCache[key] ?: return
+                parseCache[key] = existing.copy(
+                    items = media,
+                    pages = pages,
+                    variants = sizeCache.toMap(),
+                    audio = audioCache.toMap(),
+                )
+            }
             var pendingTask by rememberSaveable { mutableStateOf<String?>(null) }
             var pendingPlatform by rememberSaveable { mutableStateOf(LoginPlatform.Bilibili) }
 
-            val listStates = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
-            val entries by BiliApplication.store.entries.collectAsStateWithLifecycle()
+            val s0 = rememberLazyListState()
+            val s1 = rememberLazyListState()
+            val s2 = rememberLazyListState()
+            val s3 = rememberLazyListState()
+            val listStates = remember(s0, s1, s2, s3) { listOf(s0, s1, s2, s3) }
+            val entriesSize by BiliApplication.store.entriesSize.collectAsStateWithLifecycle()
+            val completedIds by BiliApplication.store.completedIds.collectAsStateWithLifecycle()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
-            val activeDownloadCount = remember(entries) {
-                entries.count { it.state == "Queued" || it.state == "Downloading" || it.state == "Merging" }
-            }
-            val completedEntries = remember(entries) {
-                entries.filter { it.state == "Completed" }
-            }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
             var selectedCompleted by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
 
-            LaunchedEffect(currentTab, completedEntries) {
-                val validIds = completedEntries.mapTo(mutableSetOf()) { it.id }
-                selectedCompleted = selectedCompleted.intersect(validIds)
-                if (currentTab != 2 || completedEntries.isEmpty()) {
+            LaunchedEffect(currentTab, completedIds) {
+                selectedCompleted = selectedCompleted.intersect(completedIds)
+                if (currentTab != 2 || completedIds.isEmpty()) {
                     completedSelectionMode = false
-                    if (completedEntries.isEmpty()) selectedCompleted = emptySet()
+                    if (completedIds.isEmpty()) selectedCompleted = emptySet()
                 }
             }
 
@@ -293,6 +374,7 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) scope.launch {
                     try {
                         youtube.import(uri, importingX)
+                        invalidateParseCache()
                         sizeCache.clear(); audioCache.clear(); detailAttempt++
                         message = "会话已导入，可返回重试。"
                         messageIsError = false
@@ -308,6 +390,60 @@ class MainActivity : ComponentActivity() {
                 cookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
             }
 
+            val neteaseCookiePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) scope.launch {
+                    try {
+                        val text = withContext(Dispatchers.IO) {
+                            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        }
+                        if (text.isBlank()) throw BiliException("会话文件内容为空。")
+                        val header = if (text.contains('\t')) NeteaseCookies.fromNetscape(text) else NeteaseCookies.header(text)
+                        if (!NeteaseCookies.hasAuth(header)) {
+                            throw BiliException("没有找到 MUSIC_U，请确认导入的是网易云音乐 cookies.txt。", BiliErrorKind.NeteaseSession)
+                        }
+                        val info = BiliApplication.netease.validateAndSave(header)
+                        invalidateParseCache()
+                        sizeCache.clear(); audioCache.clear(); detailAttempt++
+                        message = "网易云音乐登录成功" + (info.username?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: "") + "，可返回重试。"
+                        messageIsError = false
+                    } catch (e: Exception) {
+                        message = if (e is BiliException) e.message.orEmpty() else "无法导入会话文件。"
+                        messageIsError = true
+                    }
+                }
+            }
+            fun importNeteaseCookies() {
+                neteaseCookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
+            }
+
+            val localUnlock = remember { LocalAudioUnlock(this@MainActivity) }
+            var unlocking by remember { mutableStateOf(false) }
+            val unlockPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                if (uris.isEmpty()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    unlocking = true
+                    message = "正在解锁本地音频…"; messageIsError = false
+                    try {
+                        val outcome = localUnlock.unlock(uris) { index, total, name ->
+                            message = "正在解锁 ${index + 1}/$total：$name"
+                            messageIsError = false
+                        }
+                        message = when {
+                            outcome.unlocked > 0 -> "已解锁 ${outcome.unlocked} 个音频文件。" +
+                                (outcome.failures.firstOrNull()?.let { "（部分失败：$it）" } ?: "")
+                            outcome.failures.isNotEmpty() -> outcome.failures.first()
+                            else -> "没有找到可解锁的音频文件。"
+                        }
+                        messageIsError = outcome.unlocked == 0 && outcome.failures.isNotEmpty()
+                    } catch (e: Exception) {
+                        message = if (e is BiliException) e.message.orEmpty() else "解锁失败，请检查文件后重试。"
+                        messageIsError = true
+                    } finally {
+                        unlocking = false
+                    }
+                }
+            }
+
             fun retryTask(entry: DownloadEntry) {
                 val needsParser = entry.item.youtubeId != null || entry.item.x?.let { it.document == null } == true
                 if (needsParser && !components.state.value.ready) requestComponent("task", entry.id)
@@ -320,6 +456,7 @@ class MainActivity : ComponentActivity() {
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
             val login = rememberLauncherForActivityResult(LoginActivity.Contract()) { result ->
                 if (result.outcome == LoginOutcome.Success) {
+                    invalidateParseCache()
                     failureKind = null; sizeCache.clear(); audioCache.clear(); detailAttempt++
                 }
                 when (pendingPlatform) {
@@ -331,6 +468,11 @@ class MainActivity : ComponentActivity() {
                     LoginPlatform.X -> when (result.outcome) {
                         LoginOutcome.Success -> { message = "X 登录成功，可返回重试。"; messageIsError = false }
                         LoginOutcome.Failed -> { message = result.message ?: "X 登录失败，请重试。"; messageIsError = true }
+                        LoginOutcome.Canceled -> Unit
+                    }
+                    LoginPlatform.Netease -> when (result.outcome) {
+                        LoginOutcome.Success -> { message = "网易云音乐登录成功，可返回重试。"; messageIsError = false }
+                        LoginOutcome.Failed -> { message = result.message ?: "网易云音乐登录失败，请重试。"; messageIsError = true }
                         LoginOutcome.Canceled -> Unit
                     }
                     LoginPlatform.Bilibili -> {
@@ -354,20 +496,67 @@ class MainActivity : ComponentActivity() {
                 login.launch(platform)
             }
 
-            fun parseLinks(preferAudio: Boolean = false) {
-                if (loading) return
-                val requestInput = input
+            fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
+                val requestInput = if (forceRefresh && input.isBlank()) (parsedInput ?: savedLastInput).orEmpty() else input
                 val links = Links.supported(requestInput)
-                val sameInput = parsedInput == requestInput
+                val requestKey = canonicalParseKey(requestInput, expand)
+                if (loading && !forceRefresh && inFlightParseKey == requestKey) return
+
+                val nowMs = System.currentTimeMillis()
+                val ttlMs = 10 * 60_000L
+                val sameActive = activeParsedKey == requestKey && media.isNotEmpty()
+                if (!forceRefresh && !retryParse && !detailRetry && links.isNotEmpty()) {
+                    if (sameActive) {
+                        parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
+                        if (preferAudio) mode = 2
+                        if (selected.isEmpty()) {
+                            val availableIds = media.filter { it.x?.available != false }.map { it.id }.toSet()
+                            selected = parseCache[requestKey]?.defaultSelected?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
+                                ?: availableIds
+                        }
+                        parsedInput = requestInput
+                        savedLastInput = requestInput
+                        message = "当前链接已解析，如需重新拉取可点「刷新」"
+                        messageIsError = false
+                        return
+                    }
+                    val cached = parseCache[requestKey]
+                    if (cached != null && nowMs - cached.cachedAtMs <= ttlMs && cached.sessionRevision == sessionRevision) {
+                        parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
+                        message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
+                        gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null
+                        sizeCache.clear(); sizeCache.putAll(cached.variants)
+                        audioCache.clear(); audioCache.putAll(cached.audio)
+                        mode = if (preferAudio) 2 else if (cached.items.all { it.music }) 2 else if (cached.items.none { it.music }) 1 else 0
+                        mp3 = false; bitrate = 320; trackIds = Bundle()
+                        if (neteaseQuality == 0) {
+                            neteaseQuality = cached.items.firstOrNull { it.netease != null }
+                                ?.let { NeteaseQuality.defaultCode(it) } ?: 0
+                        }
+                        pages = cached.pages
+                        media = cached.items
+                        parsedInput = requestInput
+                        activeParsedKey = requestKey
+                        savedLastInput = requestInput
+                        prefs.edit().putString("lastParsedInput", requestInput).apply()
+                        selected = cached.defaultSelected
+                        return
+                    }
+                }
+
+                parseJob?.cancel()
+                val sameInput = activeParsedKey == requestKey
                 val oldSelection = selected.takeIf { sameInput }
                 val previousItems = media.filter { sameInput && it.playlistId != null }
                 val previousPages = pages.takeIf { sameInput }.orEmpty()
+                inFlightParseKey = requestKey
                 loading = true
-                scope.launch {
+                var currentJob: Job? = null
+                currentJob = scope.launch {
                     try {
                         val needsComponent = links.any { YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) }
                         if (needsComponent && !components.state.first { !it.checking }.ready) {
-                            if (input == requestInput) requestComponent("parse", preferAudio = preferAudio)
+                            if (canonicalParseKey(input, expand) == requestKey) requestComponent("parse", preferAudio = preferAudio)
                             return@launch
                         }
                         message = ""; messageIsError = false; failureKind = null; retryParse = false
@@ -377,7 +566,10 @@ class MainActivity : ComponentActivity() {
                             sizeCache.clear(); audioCache.clear()
                         }
                         val catalogs = links.mapMetadata { url ->
-                            if (XLink.short(url) || XLink.parse(url) != null) youtube.xPost(XLink.parse(url) ?: XLink.expand(url))
+                            if (NeteaseLink.isAllowed(url)) {
+                                val catalog = BiliApplication.netease.resolve(url)
+                                YoutubeCatalog(catalog.items, catalog.target, variants = catalog.variants, audio = catalog.audio)
+                            } else if (XLink.short(url) || XLink.parse(url) != null) youtube.xPost(XLink.parse(url) ?: XLink.expand(url))
                             else YoutubeLink.parse(url)?.let { link ->
                                 val catalog = youtube.resolve(link, expand)
                                 val listId = link.playlist
@@ -396,10 +588,12 @@ class MainActivity : ComponentActivity() {
                                 YoutubeCatalog(items, target)
                             }
                         }
-                        if (input != requestInput) return@launch
+                        if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
                         val resolved = catalogs.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.music }
                         if (resolved.isEmpty()) throw BiliException("没有找到可下载的内容。")
-                        sizeCache.clear(); audioCache.clear()
+                        if (forceRefresh || !sameInput) {
+                            sizeCache.clear(); audioCache.clear()
+                        }
                         catalogs.forEach { catalog ->
                             catalog.target?.let { id ->
                                 catalog.variants?.let { sizeCache[id] = it }
@@ -411,13 +605,34 @@ class MainActivity : ComponentActivity() {
                             mp3 = false; bitrate = 320; trackIds = Bundle()
                         }
                         if (preferAudio) mode = 2
-                        pages = catalogs.mapNotNull { it.more }; media = resolved; parsedInput = requestInput
-                        selected = oldSelection?.intersect(resolved.filter { it.x?.available != false }.map { it.id }.toSet())
-                            ?: catalogs.flatMap { it.defaults }.toSet()
+                        if (neteaseQuality == 0) {
+                            neteaseQuality = resolved.firstOrNull { it.netease != null }
+                                ?.let { NeteaseQuality.defaultCode(it) } ?: 0
+                        }
+                        val resolvedPages = catalogs.mapNotNull { it.more }
+                        val defaultSelected = catalogs.flatMap { it.defaults }.toSet()
+                        pages = resolvedPages
+                        media = resolved
+                        parsedInput = requestInput
+                        activeParsedKey = requestKey
+                        savedLastInput = requestInput
+                        prefs.edit().putString("lastParsedInput", requestInput).apply()
+                        val availableIds = resolved.filter { it.x?.available != false }.map { it.id }.toSet()
+                        selected = oldSelection?.takeIf { it.isNotEmpty() }?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
+                            ?: defaultSelected
+                        parseCache[requestKey] = ParsedCacheEntry(
+                            items = resolved,
+                            defaultSelected = defaultSelected,
+                            pages = resolvedPages,
+                            variants = sizeCache.toMap(),
+                            audio = audioCache.toMap(),
+                            cachedAtMs = System.currentTimeMillis(),
+                            sessionRevision = sessionRevision,
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (input != requestInput) return@launch
+                        if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
                         failureKind = (e as? BiliException)?.kind?.name
                         if (!components.state.value.ready && failureKind in listOf("YoutubeComponent", "XComponent")) {
                             requestComponent("parse", preferAudio = preferAudio)
@@ -427,9 +642,14 @@ class MainActivity : ComponentActivity() {
                             message = if (e is BiliException) e.message.orEmpty() else "解析失败，请检查网络后重试。"
                         }
                     } finally {
-                        loading = false
+                        if (parseJob === currentJob) {
+                            parseJob = null
+                            inFlightParseKey = null
+                            loading = false
+                        }
                     }
                 }
+                parseJob = currentJob
             }
 
             LaunchedEffect(componentState.ready, pendingComponent) {
@@ -440,7 +660,7 @@ class MainActivity : ComponentActivity() {
                     "task" -> pending.getString("task")?.let(BiliApplication.store::get)
                         ?.takeIf { it.state == "Failed" || it.state == "Paused" }?.let(::retryTask)
                     "parse" -> if (input == pending.getString("input")) parseLinks(pending.getBoolean("audio"))
-                    "details" -> if (input == pending.getString("input") && parsedInput == input) {
+                    "details" -> if (parsedInput == pending.getString("input") && media.isNotEmpty()) {
                         failureKind = null; message = ""; messageIsError = false; detailAttempt++
                     }
                 }
@@ -468,10 +688,11 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                // Stagger background composition of remaining tabs after frame 0 so startup stays at full framerate
+                // Stagger background composition of remaining tabs only when the active list is idle
                 for (idx in 0..3) {
                     if (mountedTabs[idx] != true) {
                         delay(350L)
+                        snapshotFlow { !listStates[currentTab].isScrollInProgress }.first { it }
                         mountedTabs[idx] = true
                     }
                 }
@@ -482,8 +703,8 @@ class MainActivity : ComponentActivity() {
                     youtube.warmUp()
                 }
             }
-            LaunchedEffect(media, selected, loading, detailAttempt, mode, parsedInput, input) {
-                if (loading || retryParse || parsedInput != input) return@LaunchedEffect
+            LaunchedEffect(media, selected, loading, detailAttempt, mode, parsedInput) {
+                if (loading || retryParse || media.isEmpty()) return@LaunchedEffect
                 val requested = media.filter { it.id in selected }.mapNotNull { item ->
                     when {
                         audioMode(item) && item.id !in audioCache -> item to true
@@ -498,7 +719,7 @@ class MainActivity : ComponentActivity() {
                     val failures = requested.mapMetadata { (item, audio) ->
                         try {
                             if (audio) {
-                                val tracks = youtube.audio(item)
+                                val tracks = if (item.netease != null) BiliApplication.netease.audio(item) else youtube.audio(item)
                                 if (tracks.isEmpty()) throw BiliException("当前没有可用音轨。")
                                 audioCache[item.id] = tracks
                             } else {
@@ -517,6 +738,7 @@ class MainActivity : ComponentActivity() {
                         messageIsError = true
                         message = item.title + "：" + (if (e is BiliException) e.message.orEmpty() else "无法获取格式，请重试。")
                     }
+                    syncActiveCacheSnapshot()
                 } finally {
                     sizeLoading = false
                 }
@@ -524,7 +746,10 @@ class MainActivity : ComponentActivity() {
 
             if (removeIds.isNotEmpty()) {
                 val targetIds = removeIds
-                val completedTargets = entries.filter { it.id in targetIds && it.state == "Completed" && !it.uri.isNullOrBlank() }
+                val allCompleted by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
+                val completedTargets = remember(targetIds, allCompleted) {
+                    allCompleted.filter { it.id in targetIds && !it.uri.isNullOrBlank() }
+                }
                 AlertDialog(
                     onDismissRequest = { removeIds = emptySet() },
                     shape = RoundedCornerShape(20.dp),
@@ -594,7 +819,7 @@ class MainActivity : ComponentActivity() {
 
             renameId?.let { id ->
                 fun finish(custom: String?) {
-                    val updated = customNames().toMutableMap()
+                    val updated = customNamesMap.toMutableMap()
                     if (custom == null) updated.remove(id)
                     else updated[id] = FileNaming.normalize(custom, ext(media.first { it.id == id })).substringBeforeLast('.')
                     customNamesJson = BiliApplication.gson.toJson(updated)
@@ -630,6 +855,73 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            RedownloadSheetHost(
+                hostState = redownloadHostState,
+                onLoadVariants = { item ->
+                    if (item.netease != null) {
+                        NeteaseQuality.variants(item)
+                    } else {
+                        if (item.youtubeId != null || item.x != null) {
+                            if (!components.state.value.ready) throw BiliException("请先在设置中下载 YouTube / X 解析组件。", BiliErrorKind.YoutubeComponent)
+                        }
+                        youtube.variants(item)
+                    }
+                },
+                onLoadAudio = { item ->
+                    if (item.netease != null) {
+                        BiliApplication.netease.audio(item)
+                    } else {
+                        if (item.youtubeId != null || item.x != null) {
+                            if (!components.state.value.ready) throw BiliException("请先在设置中下载 YouTube / X 解析组件。", BiliErrorKind.YoutubeComponent)
+                        }
+                        youtube.audio(item)
+                    }
+                },
+                onOpenInParse = { targetEntry, preferAudio ->
+                    input = targetEntry.item.canonicalUrl()
+                    navigateToTab(0)
+                    parseLinks(preferAudio = preferAudio)
+                },
+                onEnqueue = { item, cap, formatId, audio, extension ->
+                    try {
+                        val x = item.x
+                        val destination = x?.let { XDestination(xGrouped, directory, emptyList()) }
+                        val existing = BiliApplication.store.entries.value.firstOrNull {
+                            (it.item.youtubeId ?: it.item.id) == (item.youtubeId ?: item.id) &&
+                                it.quality == cap &&
+                                it.audioOutput?.track?.id == audio?.track?.id &&
+                                it.audioOutput?.mp3Kbps == audio?.mp3Kbps &&
+                                it.state in listOf("Queued", "Downloading", "Merging", "Paused") &&
+                                (x == null || it.xDestination == destination && it.outputFileName?.endsWith(extension) == true)
+                        }
+                        if (existing == null) {
+                            DownloadActions.schedule(
+                                this@MainActivity,
+                                DownloadEntry(
+                                    id = UUID.randomUUID().toString(),
+                                    item = item,
+                                    quality = cap,
+                                    formatId = formatId,
+                                    outputFileName = if (item.netease != null) {
+                                        FileNaming.renderNetease(item, namingTemplate, null, extension)
+                                    } else {
+                                        FileNaming.render(item, namingTemplate, null, extension)
+                                    },
+                                    audioOutput = audio,
+                                    xDestination = destination,
+                                ),
+                            )
+                        }
+                        message = "已加入下载队列"; messageIsError = false
+                        navigateToTab(1)
+                    } catch (e: Exception) {
+                        failureKind = (e as? BiliException)?.kind?.name
+                        messageIsError = true
+                        message = if (e is BiliException) e.message.orEmpty() else "系统暂时无法开始下载，请保持应用可见后重试。"
+                    }
+                },
+            )
+
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
@@ -637,15 +929,29 @@ class MainActivity : ComponentActivity() {
                 val canvasBackground = MaterialTheme.colorScheme.background
                 val contentBackdropLayer = rememberGraphicsLayer()
                 var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                val observeBackdrop: () -> Unit = {
-                    val activeListState = listStates[currentTab]
-                    activeListState.firstVisibleItemIndex
-                    activeListState.firstVisibleItemScrollOffset
-                    pageTransition.value
-                    CoverBackdropSignal.version
-                    media.size
-                    entries.size
-                    settingsSubPage
+                val bottomBarMode = when {
+                    completedSelectionMode && currentTab == 2 -> "Batch"
+                    currentTab == 3 && settingsSubPage != "Overview" -> "Hidden"
+                    else -> "Nav"
+                }
+                val recordBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && bottomBarMode != "Hidden"
+                val latestTab by rememberUpdatedState(currentTab)
+                val latestMediaSize by rememberUpdatedState(media.size)
+                val latestEntriesSize by rememberUpdatedState(entriesSize)
+                val latestSettingsSubPage by rememberUpdatedState(settingsSubPage)
+                val latestRecordBackdrop by rememberUpdatedState(recordBackdrop)
+                val observeBackdrop = remember(listStates, pageTransition) {
+                    {
+                        val activeListState = listStates[latestTab]
+                        activeListState.firstVisibleItemIndex
+                        activeListState.firstVisibleItemScrollOffset
+                        pageTransition.value
+                        CoverBackdropSignal.version
+                        latestMediaSize
+                        latestEntriesSize
+                        latestSettingsSubPage
+                        Unit
+                    }
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
@@ -653,58 +959,23 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .onGloballyPositioned { contentCoords = it }
                             .drawWithContent {
-                                observeBackdrop()
-                                contentBackdropLayer.record {
-                                    drawRect(canvasBackground)
-                                    this@drawWithContent.drawContent()
+                                if (latestRecordBackdrop) {
+                                    latestTab
+                                    latestMediaSize
+                                    latestEntriesSize
+                                    latestSettingsSubPage
+                                    CoverBackdropSignal.version
+                                    contentBackdropLayer.record {
+                                        drawRect(canvasBackground)
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(contentBackdropLayer)
+                                } else {
+                                    drawContent()
                                 }
-                                drawLayer(contentBackdropLayer)
                             }
                             .statusBarsPadding(),
                     ) {
-                        val showBiliLoginAction = AuthRecovery.needsLogin(failureKind, BiliApplication.session.state)
-                        val showDetailRetryAction = currentTab == 0 && detailRetry && !retryParse
-                        val showReparseAction = currentTab == 0 && retryParse
-                        val hasBannerActions = failureKind == "XSession" ||
-                            failureKind == "YoutubeSession" ||
-                            showBiliLoginAction ||
-                            showDetailRetryAction ||
-                            showReparseAction
-                        SaltAnimatedAlertBanner(
-                            visible = message.isNotBlank(),
-                            message = message,
-                            isError = messageIsError,
-                            onDismiss = { message = ""; messageIsError = false },
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            autoDismissMs = if (!messageIsError && !hasBannerActions) 3500L else null,
-                            actions = if (hasBannerActions) {
-                                {
-                                    if (failureKind == "XSession") {
-                                        SaltTextButton(onClick = { launchLogin(LoginPlatform.X) }) { Text("登录 X") }
-                                    } else if (failureKind == "YoutubeSession") {
-                                        SaltTextButton(onClick = { launchLogin(LoginPlatform.YouTube) }) { Text("登录 YouTube") }
-                                    }
-                                    if (showBiliLoginAction) {
-                                        SaltTextButton(onClick = { launchLogin(LoginPlatform.Bilibili) }) { Text("登录 B 站") }
-                                    }
-                                    if (showDetailRetryAction) {
-                                        SaltTextButton(enabled = !sizeLoading, onClick = {
-                                            if (!componentState.ready && failureKind in listOf("XComponent", "YoutubeComponent", "YoutubeConnect")) {
-                                                requestComponent("details")
-                                            } else {
-                                                detailAttempt++; message = ""; messageIsError = false
-                                            }
-                                        }) { Text("重新获取画质") }
-                                    }
-                                    if (showReparseAction) {
-                                        SaltTextButton(enabled = !loading, onClick = { parseLinks() }) { Text("重新解析") }
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                        )
-
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             fun smoothStep(x: Float): Float {
                                 val t = x.coerceIn(0f, 1f)
@@ -809,10 +1080,14 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         when (activeTab) {
                                 0 -> {
-                                    val chosen = media.filter { it.id in selected }
+                                    val chosen = remember(media, selected) { media.filter { it.id in selected } }
+                                    val neteaseOptions = remember(media, neteaseAccount.loggedIn) {
+                                        media.firstOrNull { it.netease != null }?.let { NeteaseQuality.variants(it) }.orEmpty()
+                                    }
                                     val canDownload = chosen.isNotEmpty() &&
                                         chosen.all { if (audioMode(it)) output(it) != null else !videoMode(it) || sizes[it.id] != null } &&
-                                        !sizeLoading && !loading && !retryParse && input == parsedInput
+                                        !sizeLoading && !loading && !retryParse
+                                    val effectiveCachedInput = parsedInput ?: savedLastInput
                                     HomeScreen(
                                         listState = listStates[0],
                                         input = input,
@@ -829,6 +1104,15 @@ class MainActivity : ComponentActivity() {
                                         variants = variants,
                                         sizeLimit = sizeLimit,
                                         onQualityCapSelect = { preferredCap = it },
+                                        neteaseQualityOptions = neteaseOptions,
+                                        neteaseQuality = neteaseQuality,
+                                        neteaseLoggedIn = neteaseAccount.loggedIn,
+                                        onNeteaseQualitySelect = { code ->
+                                            neteaseQuality = code
+                                            trackIds = Bundle()
+                                        },
+                                        unlocking = unlocking,
+                                        onUnlockLocal = { unlockPicker.launch(arrayOf("*/*")) },
                                         sizes = sizes,
                                         sizeLoading = sizeLoading,
                                         gifIds = gifIds,
@@ -845,9 +1129,12 @@ class MainActivity : ComponentActivity() {
                                         outputFor = ::output,
                                         extFor = ::ext,
                                         namingTemplate = namingTemplate,
-                                        customNames = customNames(),
+                                        customNames = customNamesMap,
                                         canDownload = canDownload,
                                         hasMorePages = pages.isNotEmpty(),
+                                        cachedInput = effectiveCachedInput,
+                                        onRestoreCachedInput = { effectiveCachedInput?.let { input = it } },
+                                        onRefreshParse = { parseLinks(forceRefresh = true) },
                                         onLoadMore = {
                                             val next = pages.first()
                                             val original = parsedInput
@@ -855,10 +1142,11 @@ class MainActivity : ComponentActivity() {
                                             scope.launch {
                                                 try {
                                                     val page = youtube.page(next)
-                                                    if (parsedInput == original && input == original) {
+                                                    if (parsedInput == original) {
                                                         val pageIds = page.items.mapTo(mutableSetOf()) { it.id }
                                                         media = (media.filterNot { it.playlistId == null && it.id in pageIds } + page.items).distinctBy { it.id }
                                                         pages = pages.drop(1) + listOfNotNull(page.more)
+                                                        syncActiveCacheSnapshot()
                                                     }
                                                 } catch (e: CancellationException) {
                                                     throw e
@@ -887,7 +1175,9 @@ class MainActivity : ComponentActivity() {
                                                 chosen.sortedBy { it.x?.document != null }.forEach { item ->
                                                     val audio = output(item)
                                                     val actual = sizes[item.id]
-                                                    val cap = if (audio != null || !videoMode(item)) 0
+                                                    val cap = if (item.netease != null) {
+                                                        neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                                                    } else if (audio != null || !videoMode(item)) 0
                                                     else if (item.x == null && item.youtubeId == null && variants.firstOrNull()?.formatId == null) quality
                                                     else requireNotNull(actual).quality
                                                     val x = item.x
@@ -898,7 +1188,7 @@ class MainActivity : ComponentActivity() {
                                                     val existing = BiliApplication.store.entries.value.firstOrNull {
                                                         (it.item.youtubeId ?: it.item.id) == (item.youtubeId ?: item.id) && it.quality == cap &&
                                                             it.audioOutput?.track?.id == audio?.track?.id && it.audioOutput?.mp3Kbps == audio?.mp3Kbps &&
-                                                            it.state !in listOf("Failed", "Canceled") &&
+                                                            it.state in listOf("Queued", "Downloading", "Merging", "Paused") &&
                                                             (x == null || it.xDestination == destination && it.outputFileName?.endsWith(extension) == true)
                                                     }
                                                     val jobId = existing?.id ?: UUID.randomUUID().toString()
@@ -910,7 +1200,11 @@ class MainActivity : ComponentActivity() {
                                                                 item,
                                                                 cap,
                                                                 formatId = audio?.track?.id ?: actual?.formatId,
-                                                                outputFileName = FileNaming.render(item, namingTemplate, customNames()[item.id], extension),
+                                                                outputFileName = if (item.netease != null) {
+                                                                    FileNaming.renderNetease(item, namingTemplate, customNamesMap[item.id], extension)
+                                                                } else {
+                                                                    FileNaming.render(item, namingTemplate, customNamesMap[item.id], extension)
+                                                                },
                                                                 audioOutput = audio,
                                                                 xDestination = destination,
                                                             ),
@@ -929,70 +1223,82 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                1, 2 -> QueueScreen(
-                                    completedOnly = activeTab == 2,
-                                    listState = listStates[activeTab],
-                                    entries = entries,
-                                    listDensity = listDensity,
-                                    selectionMode = activeTab == 2 && completedSelectionMode,
-                                    selectedIds = selectedCompleted,
-                                    sessionState = account.state,
-                                    componentReady = componentState.ready,
-                                    onEnterSelection = { initialId ->
-                                        completedSelectionMode = true
-                                        if (initialId != null) selectedCompleted = selectedCompleted + initialId
-                                    },
-                                    onToggleSelect = { id ->
-                                        selectedCompleted = if (id in selectedCompleted) selectedCompleted - id else selectedCompleted + id
-                                    },
-                                    onExitSelection = {
-                                        completedSelectionMode = false
-                                        selectedCompleted = emptySet()
-                                    },
-                                    onOpenFile = { entry ->
-                                        runCatching {
-                                            startActivity(
-                                                Intent(Intent.ACTION_VIEW)
-                                                    .setDataAndType(Uri.parse(entry.uri), entry.mime)
-                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                1, 2 -> {
+                                    val isCompletedTab = activeTab == 2
+                                    val scopedEntries by (if (isCompletedTab) {
+                                        BiliApplication.store.completedEntries
+                                    } else {
+                                        BiliApplication.store.queueEntries
+                                    }).collectAsStateWithLifecycle()
+                                    QueueScreen(
+                                        completedOnly = isCompletedTab,
+                                        listState = listStates[activeTab],
+                                        entries = scopedEntries,
+                                        listDensity = listDensity,
+                                        selectionMode = isCompletedTab && completedSelectionMode,
+                                        selectedIds = selectedCompleted,
+                                        sessionState = account.state,
+                                        componentReady = componentState.ready,
+                                        onEnterSelection = { initialId ->
+                                            completedSelectionMode = true
+                                            if (initialId != null) selectedCompleted = selectedCompleted + initialId
+                                        },
+                                        onToggleSelect = { id ->
+                                            selectedCompleted = if (id in selectedCompleted) selectedCompleted - id else selectedCompleted + id
+                                        },
+                                        onExitSelection = {
+                                            completedSelectionMode = false
+                                            selectedCompleted = emptySet()
+                                        },
+                                        onOpenFile = { entry ->
+                                            runCatching {
+                                                startActivity(
+                                                    Intent(Intent.ACTION_VIEW)
+                                                        .setDataAndType(Uri.parse(entry.uri), entry.mime)
+                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                                )
+                                            }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
+                                        },
+                                        onShare = { entry ->
+                                            try {
+                                                startActivity(
+                                                    Intent.createChooser(
+                                                        Intent(Intent.ACTION_SEND)
+                                                            .setType(entry.mime)
+                                                            .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri))
+                                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            .apply { clipData = ClipData.newRawUri("file", Uri.parse(entry.uri)) },
+                                                        if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频",
+                                                    ),
+                                                )
+                                            } catch (_: Exception) {
+                                                message = "文件无法分享，请确认文件仍然存在。"
+                                                messageIsError = true
+                                            }
+                                        },
+                                        onReparseTrackChanged = { entry ->
+                                            input = entry.item.canonicalUrl()
+                                            navigateToTab(0)
+                                            parseLinks(true)
+                                        },
+                                        onRedownloadOther = { entry -> redownloadHostState.target = entry },
+                                        onManageSession = { kind ->
+                                            launchLogin(
+                                                when (kind) {
+                                                    BiliErrorKind.XSession.name -> LoginPlatform.X
+                                                    BiliErrorKind.NeteaseSession.name -> LoginPlatform.Netease
+                                                    else -> LoginPlatform.YouTube
+                                                },
                                             )
-                                        }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
-                                    },
-                                    onShare = { entry ->
-                                        try {
-                                            startActivity(
-                                                Intent.createChooser(
-                                                    Intent(Intent.ACTION_SEND)
-                                                        .setType(entry.mime)
-                                                        .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri))
-                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                        .apply { clipData = ClipData.newRawUri("file", Uri.parse(entry.uri)) },
-                                                    if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频",
-                                                ),
-                                            )
-                                        } catch (_: Exception) {
-                                            message = "文件无法分享，请确认文件仍然存在。"
-                                            messageIsError = true
-                                        }
-                                    },
-                                    onReparseTrackChanged = { entry ->
-                                        input = entry.item.x?.let { XLink(it.postId).url }
-                                            ?: entry.item.youtubeId?.let { (if (entry.item.music) "https://music.youtube.com" else "https://www.youtube.com") + "/watch?v=" + it }
-                                            ?: if (entry.item.episodeId > 0) "https://www.bilibili.com/" + (if (entry.item.kind == "course") "cheese/play/ep" else "bangumi/play/ep") + entry.item.episodeId
-                                            else "https://www.bilibili.com/video/" + entry.item.bvid + "?p=" + entry.item.index
-                                        navigateToTab(0)
-                                        parseLinks(true)
-                                    },
-                                    onManageSession = { kind ->
-                                        launchLogin(if (kind == "XSession") LoginPlatform.X else LoginPlatform.YouTube)
-                                    },
-                                    onLogin = { launchLogin(LoginPlatform.Bilibili, it) },
-                                    onRetryTask = { retryTask(it) },
-                                    onPause = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id) } },
-                                    onCancel = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id, true) } },
-                                    onRemove = { id -> askRemove(setOf(id)) },
-                                    onGoHome = { navigateToTab(0) },
-                                )
+                                        },
+                                        onLogin = { launchLogin(LoginPlatform.Bilibili, it) },
+                                        onRetryTask = { retryTask(it) },
+                                        onPause = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id) } },
+                                        onCancel = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id, true) } },
+                                        onRemove = { id -> askRemove(setOf(id)) },
+                                        onGoHome = { navigateToTab(0) },
+                                    )
+                                }
 
                                 else -> SettingsScreen(
                                     listState = listStates[3],
@@ -1023,6 +1329,7 @@ class MainActivity : ComponentActivity() {
                                     onLogout = {
                                         BiliApplication.session.clear()
                                         android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                                        invalidateParseCache()
                                         sizeCache.clear(); audioCache.clear(); detailAttempt++
                                         message = "已退出登录"; messageIsError = false
                                     },
@@ -1030,6 +1337,7 @@ class MainActivity : ComponentActivity() {
                                     onImportYoutubeCookies = { importCookieFile(isX = false) },
                                     onClearYoutubeSession = {
                                         youtube.session.clear()
+                                        invalidateParseCache()
                                         sizeCache.clear(); audioCache.clear(); detailAttempt++
                                         message = "YouTube 账号已退出"; messageIsError = false
                                     },
@@ -1037,7 +1345,17 @@ class MainActivity : ComponentActivity() {
                                     onImportXCookies = { importCookieFile(isX = true) },
                                     onClearXSession = {
                                         youtube.xSession.clear()
+                                        invalidateParseCache()
                                         message = "X 账号已退出"; messageIsError = false
+                                    },
+                                    neteaseAccount = neteaseAccount,
+                                    onLoginNetease = { launchLogin(LoginPlatform.Netease) },
+                                    onImportNeteaseCookies = { importNeteaseCookies() },
+                                    onClearNeteaseSession = {
+                                        BiliApplication.netease.logout()
+                                        invalidateParseCache()
+                                        sizeCache.clear(); audioCache.clear(); detailAttempt++
+                                        message = "网易云账号已退出"; messageIsError = false
                                     },
                                     onOpenComponentDialog = { requestComponent("settings") },
                                     onUninstallLegacy = { legacy ->
@@ -1123,11 +1441,59 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val bottomBarMode = when {
-                        completedSelectionMode && currentTab == 2 -> "Batch"
-                        currentTab == 3 && settingsSubPage != "Overview" -> "Hidden"
-                        else -> "Nav"
-                    }
+                    val showNeteaseLoginAction = failureKind == BiliErrorKind.NeteaseSession.name
+                    val showBiliLoginAction = !showNeteaseLoginAction && AuthRecovery.needsLogin(failureKind, BiliApplication.session.state)
+                    val showDetailRetryAction = currentTab == 0 && detailRetry && !retryParse
+                    val showReparseAction = currentTab == 0 && retryParse
+                    val hasBannerActions = failureKind == "XSession" ||
+                        failureKind == "YoutubeSession" ||
+                        showNeteaseLoginAction ||
+                        showBiliLoginAction ||
+                        showDetailRetryAction ||
+                        showReparseAction
+                    SaltAnimatedAlertBanner(
+                        visible = message.isNotBlank(),
+                        message = message,
+                        isError = messageIsError,
+                        onDismiss = { message = ""; messageIsError = false },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .zIndex(4f),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        autoDismissMs = if (!messageIsError && !hasBannerActions) 3500L else null,
+                        floating = true,
+                        actions = if (hasBannerActions) {
+                            {
+                                if (failureKind == "XSession") {
+                                    SaltTextButton(onClick = { launchLogin(LoginPlatform.X) }) { Text("登录 X") }
+                                } else if (failureKind == "YoutubeSession") {
+                                    SaltTextButton(onClick = { launchLogin(LoginPlatform.YouTube) }) { Text("登录 YouTube") }
+                                }
+                                if (showNeteaseLoginAction) {
+                                    SaltTextButton(onClick = { launchLogin(LoginPlatform.Netease) }) { Text("登录网易云音乐") }
+                                }
+                                if (showBiliLoginAction) {
+                                    SaltTextButton(onClick = { launchLogin(LoginPlatform.Bilibili) }) { Text("登录 B 站") }
+                                }
+                                if (showDetailRetryAction) {
+                                    SaltTextButton(enabled = !sizeLoading, onClick = {
+                                        if (!componentState.ready && failureKind in listOf("XComponent", "YoutubeComponent", "YoutubeConnect")) {
+                                            requestComponent("details")
+                                        } else {
+                                            detailAttempt++; message = ""; messageIsError = false
+                                        }
+                                    }) { Text("重新获取画质") }
+                                }
+                                if (showReparseAction) {
+                                    SaltTextButton(enabled = !loading, onClick = { parseLinks() }) { Text("重新解析") }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    )
+
                     AnimatedContent(
                         targetState = bottomBarMode,
                         modifier = Modifier.align(Alignment.BottomCenter),
@@ -1139,7 +1505,10 @@ class MainActivity : ComponentActivity() {
                     ) { modeState ->
                         when (modeState) {
                             "Batch" -> {
-                                val allIds = completedEntries.mapTo(mutableSetOf()) { it.id }
+                                val batchCompletedEntries by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
+                                val allIds = remember(batchCompletedEntries) {
+                                    batchCompletedEntries.mapTo(mutableSetOf()) { it.id }
+                                }
                                 SaltBatchActionBar(
                                     selectedCount = selectedCompleted.size,
                                     allSelected = allIds.isNotEmpty() && selectedCompleted.size == allIds.size,
@@ -1148,7 +1517,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onBatchShare = {
                                         try {
-                                            val chosen = completedEntries.filter { it.id in selectedCompleted && !it.uri.isNullOrBlank() }
+                                            val chosen = batchCompletedEntries.filter { it.id in selectedCompleted && !it.uri.isNullOrBlank() }
                                             val uris = ArrayList(chosen.map { Uri.parse(it.uri) })
                                             if (uris.size == 1) {
                                                 val single = chosen.first()
@@ -1197,9 +1566,10 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             "Nav" -> {
+                                val navActiveDownloadCount by BiliApplication.store.activeDownloadCount.collectAsStateWithLifecycle()
                                 SaltFloatingNavBar(
                                     currentPage = currentTab,
-                                    activeDownloadCount = activeDownloadCount,
+                                    activeDownloadCount = navActiveDownloadCount,
                                     onSelect = ::navigateToTab,
                                     onReselect = { idx ->
                                         if (idx == 3 && settingsSubPage != "Overview") {

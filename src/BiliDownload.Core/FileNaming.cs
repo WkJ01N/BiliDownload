@@ -18,6 +18,16 @@ public static class FileNaming
     {
         if (custom != null) return Normalize(custom, extension);
         Validate(template);
+        if (item.Netease != null)
+        {
+            var neteaseName = string.IsNullOrWhiteSpace(item.Netease.Artist)
+                ? item.Title
+                : $"{item.Netease.Artist} - {item.Title}";
+            if (item.PlaylistId != null) neteaseName = $"{item.Index:D2} {neteaseName}";
+            var neteaseValues = new Dictionary<string, string> { ["name"] = neteaseName, ["title"] = item.Title,
+                ["part"] = item.PartTitle, ["index"] = item.Index.ToString(), ["bvid"] = item.Bvid, ["id"] = item.Id };
+            return Normalize(Regex.Replace(template, @"\{([^{}]+)\}", m => neteaseValues[m.Groups[1].Value]), extension);
+        }
         var part = item.PartTitle.Trim();
         var name = item.X != null ? $"{item.Title} {part}" : item.PlaylistId != null ? $"{item.Index:D2} {item.Title}" : item.PartCount > 1 || item.Kind != MediaKind.Video
             ? $"{item.Title} P{item.Index}" + (part.Length == 0 || part == item.Title.Trim() ? "" : " " + part)

@@ -43,7 +43,11 @@ public partial class App : Application
                     ReleaseInstance(); await Task.Delay(100);
                 }
             }
-            if (instance?.IsPrimary == true) await NotificationService.UninstallAsync();
+            if (instance?.IsPrimary == true)
+            {
+                StartupManager.Remove();
+                await NotificationService.UninstallAsync();
+            }
             ReleaseInstance(); Exit(); return;
         }
         var comActivation = arguments.Any(a => a.StartsWith("----AppNotificationActivated:", StringComparison.Ordinal));
@@ -69,6 +73,7 @@ public partial class App : Application
             }
             return;
         }
+        var autoStart = BiliDownload.Core.StartupLaunch.HasAutoStartArgument(arguments);
         try {
             Services = new(dataDirectory); Main = new();
             instance.Listen(request => Main.DispatcherQueue.TryEnqueue(() => Main.EnqueueActivation(request)));
@@ -76,7 +81,13 @@ public partial class App : Application
             if (!smoke) Services.Notifications.Register(id => Main.DispatcherQueue.TryEnqueue(() => {
                 receivedNotification = true; Main.EnqueueActivation(new("notification", id));
             }));
-            if (!comActivation || smoke || !Services.Notifications.IsRegistered) Main.Activate();
+            var startSilentToTray = autoStart && !smoke && !comActivation && !protocolActivation
+                && Services.Settings.StartMinimizedOnBoot && Main.IsTrayAvailable;
+            if (startSilentToTray)
+            {
+                // Stay silently in system tray until user clicks tray icon or notification
+            }
+            else if (!comActivation || smoke || !Services.Notifications.IsRegistered) Main.Activate();
             else {
                 var expiry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
                 expiry.Tick += (_, _) => {

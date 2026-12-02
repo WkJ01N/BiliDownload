@@ -20,10 +20,72 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
             : Visibility.Collapsed;
     public double Progress => Data.Progress;
     public string ProgressText => $"{Math.Clamp((int)Math.Round(Data.Progress), 0, 100)}%";
-    public string Message => Data.Message;
+    public string Message
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Data.Message)
+                && !string.Equals(Data.Message, Data.State.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                return Data.Message;
+            }
+            return Data.State switch
+            {
+                DownloadState.Queued => "等待队列调度…",
+                DownloadState.Downloading => "正在下载媒体流…",
+                DownloadState.Merging => "正在合并音视频…",
+                DownloadState.Paused => "任务已暂停，可随时继续",
+                DownloadState.Canceled => "任务已取消",
+                DownloadState.Failed => "下载失败，请查看提示或重试",
+                _ => Data.Message ?? ""
+            };
+        }
+    }
     public string FileName => Data.FinalFileName ?? Data.OutputFileName ?? (Data.FilePath != null ? Path.GetFileName(Data.FilePath) : "");
     public Visibility FileNameVisibility => string.IsNullOrWhiteSpace(FileName) ? Visibility.Collapsed : Visibility.Visible;
-    public string PlatformLabel => Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
+    public string PlatformLabel => Item.Netease != null ? "网易云" : Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
+
+    public string FormatBadgeText
+    {
+        get
+        {
+            if (Data.AudioOutput is { } audio)
+            {
+                if (audio.Mp3Kbps > 0) return $"MP3 {audio.Mp3Kbps}k";
+                var codec = audio.Track.Codec?.Trim().ToUpperInvariant();
+                return string.IsNullOrWhiteSpace(codec) ? "原音" : $"原音 {codec}";
+            }
+            if (Item.X is { } x)
+            {
+                return x.Kind switch
+                {
+                    "gif" => x.ExportGif || (FileName.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) ? "GIF" : "MP4 动图",
+                    "image" => "图片",
+                    "markdown" => "正文",
+                    _ => Data.Quality > 0 ? $"{Data.Quality}p" : "视频"
+                };
+            }
+            if (Data.Quality <= 0) return "";
+            if (Item.YoutubeId != null) return $"{Data.Quality}p";
+            return Data.Quality switch
+            {
+                127 => "8K",
+                126 => "杜比视界",
+                125 => "HDR",
+                120 => "4K",
+                116 => "1080P60",
+                112 => "1080P+",
+                80 => "1080P",
+                64 => "720P",
+                32 => "480P",
+                16 => "360P",
+                _ => Data.Quality >= 240 ? $"{Data.Quality}p" : ""
+            };
+        }
+    }
+
+    public Visibility FormatBadgeVisibility => string.IsNullOrWhiteSpace(FormatBadgeText) ? Visibility.Collapsed : Visibility.Visible;
+
     public string StateLabel => Data.State switch
     {
         DownloadState.Queued => "等待中",
@@ -65,30 +127,30 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 
     public Thickness CardPadding => App.Services.Settings.EffectiveListDensity switch
     {
-        "Compact" => new Thickness(12, 8, 12, 8),
-        "Comfortable" => new Thickness(18, 14, 18, 14),
-        _ => new Thickness(14, 10, 14, 10)
+        "Compact" => new Thickness(12, 10, 12, 10),
+        "Comfortable" => new Thickness(18, 15, 18, 15),
+        _ => new Thickness(15, 12, 15, 12)
     };
 
     public double CoverWidth => App.Services.Settings.EffectiveListDensity switch
     {
         "Compact" => 68,
         "Comfortable" => 100,
-        _ => 80
+        _ => 84
     };
 
     public double CoverHeight => App.Services.Settings.EffectiveListDensity switch
     {
         "Compact" => 42,
         "Comfortable" => 62,
-        _ => 50
+        _ => 52
     };
 
     public double CardSpacing => App.Services.Settings.EffectiveListDensity switch
     {
-        "Compact" => 5,
-        "Comfortable" => 10,
-        _ => 7
+        "Compact" => 7,
+        "Comfortable" => 12,
+        _ => 9
     };
 
     public int TitleMaxLines => App.Services.Settings.EffectiveListDensity switch
@@ -149,7 +211,8 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     public Visibility YoutubeVisibility => Data.State == DownloadState.Failed && Data.FailureKind is BiliErrorKind.YoutubeComponent or BiliErrorKind.YoutubeSession or BiliErrorKind.XComponent or BiliErrorKind.XSession ? Visibility.Visible : Visibility.Collapsed;
     public Visibility AudioComponentVisibility => Data.State == DownloadState.Failed && Data.FailureKind == BiliErrorKind.AudioComponent ? Visibility.Visible : Visibility.Collapsed;
     public Visibility TrackChangedVisibility => Data.State == DownloadState.Failed && Data.FailureKind == BiliErrorKind.TrackChanged ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility LoginVisibility => Data.State == DownloadState.Failed && AuthRecovery.NeedsLogin(Data.FailureKind, App.Services.Bili.SessionState) ? Visibility.Visible : Visibility.Collapsed;
+    public string LoginLabel => Data.FailureKind == BiliErrorKind.NeteaseSession ? "登录网易云音乐" : "登录 B 站";
+    public Visibility LoginVisibility => Data.State == DownloadState.Failed && AuthRecovery.NeedsLogin(Data.FailureKind, Data.FailureKind == BiliErrorKind.NeteaseSession ? App.Services.Netease.SessionState : App.Services.Bili.SessionState) ? Visibility.Visible : Visibility.Collapsed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

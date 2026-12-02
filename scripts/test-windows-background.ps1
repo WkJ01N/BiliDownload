@@ -23,7 +23,7 @@ public interface NotificationCallback {
 }
 '@
 $projectRoot = Split-Path -Parent $PSScriptRoot
-if (-not $PackageDirectory) { $PackageDirectory = Join-Path $projectRoot 'artifacts/windows-0.4.3' }
+if (-not $PackageDirectory) { $PackageDirectory = Join-Path $projectRoot 'artifacts/windows-0.4.4' }
 $testRoot = Join-Path $projectRoot ('.build/background-validation/' + [Guid]::NewGuid().ToString('N'))
 $appDirectory = Join-Path $testRoot 'app'
 New-Item -ItemType Directory -Force $testRoot | Out-Null
@@ -125,6 +125,7 @@ function Set-Options([bool]$Auto, [bool]$Expand) {
     $behavior.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $ask = Wait-Until { Find '每次询问' } 'ask option'
     $ask.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Control '存储与命名'; Start-Sleep -Milliseconds 250
     $templateBox = Wait-Until { Find 'NamingTemplate' } 'naming template setting'
     $templateBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('{title}-模板-{index}')
     Invoke-Control '保存设置'; Start-Sleep -Milliseconds 200

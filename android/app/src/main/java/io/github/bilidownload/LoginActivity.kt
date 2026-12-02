@@ -34,7 +34,7 @@ import io.github.bilidownload.ui.components.SaltIconButton
 import kotlinx.coroutines.*
 import java.net.URI
 
-enum class LoginPlatform { Bilibili, YouTube, X }
+enum class LoginPlatform { Bilibili, YouTube, X, Netease }
 
 class LoginActivity : ComponentActivity() {
     class Contract : ActivityResultContract<LoginPlatform, LoginResult>() {
@@ -60,6 +60,10 @@ class LoginActivity : ComponentActivity() {
             url,
             setOf("x.com", "twitter.com", "twimg.com", "arkoselabs.com", "funcaptcha.com", "google.com", "gstatic.com", "appleid.apple.com"),
         )
+        LoginPlatform.Netease -> isAllowedHttpsHost(
+            url,
+            setOf("music.163.com", "163.com", "163cn.tv", "126.net", "127.net", "netease.com", "ntes.com"),
+        )
     }
 
     private fun isAllowedHttpsHost(url: String, domains: Set<String>): Boolean = runCatching {
@@ -79,6 +83,15 @@ class LoginActivity : ComponentActivity() {
             if (cookie.contains("SESSDATA=")) return cookie
         }
         return ""
+    }
+
+    /** NetEase auth cookies can live on either the desktop or the mobile web origin. */
+    private fun readNeteaseCookie(cm: CookieManager): String {
+        var header = ""
+        for (origin in listOf("https://music.163.com/", "https://y.music.163.com/", "https://interface.music.163.com/")) {
+            header = NeteaseCookies.merge(header, cm.getCookie(origin).orEmpty())
+        }
+        return header
     }
 
     private fun hasDetectedSession(platform: LoginPlatform): Boolean {
@@ -101,6 +114,7 @@ class LoginActivity : ComponentActivity() {
                 ),
                 x = true,
             )
+            LoginPlatform.Netease -> NeteaseCookies.hasAuth(readNeteaseCookie(cm))
         }
     }
 
@@ -115,11 +129,13 @@ class LoginActivity : ComponentActivity() {
             LoginPlatform.Bilibili -> "登录 B 站"
             LoginPlatform.YouTube -> "登录 YouTube"
             LoginPlatform.X -> "登录 X"
+            LoginPlatform.Netease -> "登录网易云音乐"
         }
         val startUrl = when (platform) {
             LoginPlatform.Bilibili -> "https://passport.bilibili.com/login"
             LoginPlatform.YouTube -> "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F"
             LoginPlatform.X -> "https://x.com/i/flow/login"
+            LoginPlatform.Netease -> NeteaseClient.LOGIN_URL
         }
 
         setContent {
@@ -181,6 +197,17 @@ class LoginActivity : ComponentActivity() {
                                 val netscape = YoutubeCookies.fromWebViewCookies(pairs, x = true)
                                 BiliApplication.youtube.xSession.save(netscape)
                             }
+                            LoginPlatform.Netease -> {
+                                var cookie = readNeteaseCookie(cm)
+                                var tries = 0
+                                while (cookie.isEmpty() && tries++ < 12) {
+                                    delay(300L)
+                                    cm.flush()
+                                    cookie = readNeteaseCookie(cm)
+                                }
+                                if (cookie.isEmpty()) throw BiliException("还没有获取到登录信息，请先完成网页登录。")
+                                BiliApplication.netease.validateAndSave(cookie)
+                            }
                         }
                         completed = true
                         message = ""
@@ -204,7 +231,7 @@ class LoginActivity : ComponentActivity() {
                         delay(600L)
                         if (!verifying && hasDetectedSession(platform)) {
                             authReady = true
-                            if (platform == LoginPlatform.Bilibili) {
+                            if (platform == LoginPlatform.Bilibili || platform == LoginPlatform.Netease) {
                                 completeLogin(autoTriggered = true)
                             }
                         }
@@ -263,6 +290,7 @@ class LoginActivity : ComponentActivity() {
                         val bannerText = when {
                             message.isNotEmpty() -> message
                             platform == LoginPlatform.Bilibili && (verifying || completed) -> "检测到登录成功，正在验证并保存…"
+                            platform == LoginPlatform.Netease && (verifying || completed) -> "检测到登录成功，正在验证并保存…"
                             authReady -> "已检测到登录状态，点击右上角「完成登录」即可保存。"
                             else -> ""
                         }
@@ -303,7 +331,10 @@ class LoginActivity : ComponentActivity() {
                                         settings.allowFileAccess = false
                                         settings.allowContentAccess = false
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        if (platform != LoginPlatform.Bilibili) {
+                                        if (platform == LoginPlatform.Netease) {
+                                            // The mobile login page only renders correctly for a phone UA.
+                                            settings.userAgentString = NeteaseClient.MOBILE_UA
+                                        } else if (platform != LoginPlatform.Bilibili) {
                                             settings.userAgentString = settings.userAgentString
                                                 .replace("; wv", "")
                                                 .replace(Regex("Version/\\d+\\.\\d+\\s+"), "")
@@ -311,7 +342,7 @@ class LoginActivity : ComponentActivity() {
                                         fun checkSessionNow() {
                                             if (!completed && !verifying && hasDetectedSession(platform)) {
                                                 authReady = true
-                                                if (platform == LoginPlatform.Bilibili) {
+                                                if (platform == LoginPlatform.Bilibili || platform == LoginPlatform.Netease) {
                                                     scope.launch { completeLogin(autoTriggered = true) }
                                                 }
                                             }

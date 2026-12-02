@@ -1,15 +1,21 @@
 package io.github.bilidownload.ui.screens
 
 import android.os.Bundle
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -19,14 +25,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.bilidownload.*
 import io.github.bilidownload.R
 import io.github.bilidownload.ui.components.*
+
+private val HomeExpandSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 420f)
+private val HomeShrinkSpec = spring<IntSize>(dampingRatio = 0.92f, stiffness = 460f)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -46,6 +57,12 @@ fun HomeScreen(
     variants: List<Variant>,
     sizeLimit: Variant?,
     onQualityCapSelect: (Int) -> Unit,
+    neteaseQualityOptions: List<Variant> = emptyList(),
+    neteaseQuality: Int = 0,
+    neteaseLoggedIn: Boolean = false,
+    onNeteaseQualitySelect: (Int) -> Unit = {},
+    unlocking: Boolean = false,
+    onUnlockLocal: () -> Unit = {},
     sizes: Map<String, Variant?>,
     sizeLoading: Boolean,
     gifIds: Set<String>,
@@ -61,6 +78,9 @@ fun HomeScreen(
     customNames: Map<String, String>,
     canDownload: Boolean,
     hasMorePages: Boolean,
+    cachedInput: String? = null,
+    onRestoreCachedInput: () -> Unit = {},
+    onRefreshParse: () -> Unit = {},
     onLoadMore: () -> Unit,
     onParse: () -> Unit,
     onPaste: () -> Unit,
@@ -71,6 +91,8 @@ fun HomeScreen(
     onDownloadSelected: () -> Unit,
 ) {
     var qualityOpen by remember { mutableStateOf(false) }
+    var neteaseQualityOpen by remember { mutableStateOf(false) }
+    val sortedMedia = remember(media, mode) { media.sortedBy { audioMode(it) } }
 
     LazyColumn(
         state = listState,
@@ -78,7 +100,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
+        item(key = "home_title", contentType = "title") {
             Text(
                 text = "链接解析",
                 style = MaterialTheme.typography.headlineSmall,
@@ -87,7 +109,7 @@ fun HomeScreen(
         }
 
         // Hero Card
-        item {
+        item(key = "home_hero", contentType = "hero") {
             SaltCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -100,12 +122,13 @@ fun HomeScreen(
                         SaltPlatformChip(name = "Bilibili", active = true) {}
                         SaltPlatformChip(name = "YouTube / Music", active = true) {}
                         SaltPlatformChip(name = "X", active = true) {}
+                        SaltPlatformChip(name = "网易云", active = true) {}
                     }
 
                     SaltTextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = "粘贴 B 站、YouTube 或 X 链接，多条可换行",
+                        placeholder = "粘贴 B 站、YouTube、X 或网易云链接，多条可换行",
                         minLines = 3,
                         maxLines = 6,
                         showClear = true,
@@ -113,27 +136,40 @@ fun HomeScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SaltButton(
                             enabled = !loading,
                             onClick = onParse,
+                            modifier = Modifier.animateContentSize(spring(dampingRatio = 0.84f, stiffness = 460f)),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                         ) {
-                            if (loading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("解析中…")
-                            } else {
-                                Text("解析链接")
+                            AnimatedContent(
+                                targetState = loading,
+                                transitionSpec = {
+                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f)))
+                                        .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.90f, animationSpec = tween(100)))
+                                },
+                                label = "parseBtnContent",
+                            ) { isBusy ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("解析中…")
+                                    } else {
+                                        Text("解析链接")
+                                    }
+                                }
                             }
                         }
+
+                        Spacer(Modifier.width(10.dp))
 
                         SaltTonalButton(
                             onClick = onPaste,
@@ -148,13 +184,47 @@ fun HomeScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("粘贴")
                         }
+
+                        SaltAnimatedAction(
+                            visible = !cachedInput.isNullOrBlank() && cachedInput != input,
+                            startSpacing = 10.dp,
+                        ) {
+                            SaltTextButton(
+                                onClick = onRestoreCachedInput,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text("填回上次链接", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SaltTextButton(
+                            enabled = !unlocking,
+                            onClick = onUnlockLocal,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (unlocking) "解锁中…" else "解锁本地音频",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        Text(
+                            text = "支持 .ncm / .qmc / .kwm / .xm 加密文件",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
         }
 
         if (media.isEmpty()) {
-            item {
+            item(key = "home_guide", contentType = "guide") {
                 SaltCard(modifier = Modifier.animateItem()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -172,10 +242,13 @@ fun HomeScreen(
         }
 
         if (media.isNotEmpty()) {
-            item {
+            item(key = "home_summary", contentType = "summary") {
                 SaltCard(modifier = Modifier.animateItem()) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
+                            .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
@@ -190,7 +263,22 @@ fun HomeScreen(
                                 Text("解析结果", style = MaterialTheme.typography.titleMedium)
                                 SaltStatusBadge(text = "找到 ${media.size} 项", tone = BadgeTone.Accent)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                SaltIconButton(
+                                    enabled = !loading,
+                                    onClick = onRefreshParse,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_refresh),
+                                        contentDescription = "重新解析",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 SaltTextButton(onClick = onSelectAll) { Text("全选") }
                                 SaltTextButton(onClick = onSelectNone) { Text("取消") }
                             }
@@ -199,22 +287,28 @@ fun HomeScreen(
                         SaltInsetDivider(Modifier.padding(horizontal = 0.dp))
 
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (media.any { it.x == null || it.x.audio }) {
+                            val showModeMenu = media.any { it.netease == null && (it.x == null || it.x.audio) }
+                            val showAudioFormat = media.any { it.netease == null && audioMode(it) }
+                            val showNeteaseQuality = neteaseQualityOptions.isNotEmpty() && media.any { it.netease != null }
+                            val showBitrate = mp3 && showAudioFormat
+                            val showQualityCap = variants.isNotEmpty() && media.any(videoMode)
+
+                            SaltAnimatedAction(visible = showModeMenu, endSpacing = 8.dp, animateWidth = false) {
                                 ChoiceMenu("下载内容", listOf("按链接类型", "视频", "音频"), mode, onModeChange)
                             }
-                            if (media.any(audioMode)) {
+                            SaltAnimatedAction(visible = showAudioFormat, endSpacing = 8.dp, animateWidth = false) {
                                 ChoiceMenu("音频格式", listOf("保留原音", "MP3"), if (mp3) 1 else 0) { onMp3Change(it == 1) }
                             }
-                            if (mp3 && media.any(audioMode)) {
+                            SaltAnimatedAction(visible = showBitrate, endSpacing = 8.dp, animateWidth = false) {
                                 val rates = listOf(320, 192, 128)
                                 ChoiceMenu("MP3 码率", rates.map { "$it kb/s" }, rates.indexOf(bitrate).coerceAtLeast(0)) {
                                     onBitrateChange(rates[it])
                                 }
                             }
-                            if (variants.isNotEmpty() && media.any(videoMode)) {
+                            SaltAnimatedAction(visible = showQualityCap, endSpacing = 8.dp, animateWidth = false) {
                                 val qualityArrowRotation by animateFloatAsState(
                                     targetValue = if (qualityOpen) 270f else 90f,
                                     animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
@@ -222,15 +316,24 @@ fun HomeScreen(
                                 )
                                 Box {
                                     SaltOutlinedButton(
-                                        border = BorderStroke(1.dp, saltColors().subtleBorder),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (qualityOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else saltColors().subtleBorder,
+                                        ),
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(containerColor = saltColors().subCard),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         onClick = { qualityOpen = true },
                                     ) {
                                         Text(
-                                            text = "画质上限：${sizeLimit?.label.orEmpty()}",
+                                            text = "画质上限：",
                                             style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = sizeLimit?.label.orEmpty(),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Icon(
@@ -239,13 +342,15 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .size(14.dp)
                                                 .rotate(qualityArrowRotation),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (qualityOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    DropdownMenu(expanded = qualityOpen, onDismissRequest = { qualityOpen = false }) {
+                                    SaltDropdownMenu(expanded = qualityOpen, onDismissRequest = { qualityOpen = false }) {
                                         variants.forEach { v ->
-                                            DropdownMenuItem(
-                                                text = { Text(v.label + "  ·  " + MediaSize.format(v.estimatedBytes)) },
+                                            SaltDropdownMenuItem(
+                                                text = v.label,
+                                                trailingText = MediaSize.format(v.estimatedBytes),
+                                                selected = v.quality == sizeLimit?.quality,
                                                 onClick = {
                                                     onQualityCapSelect(v.quality)
                                                     qualityOpen = false
@@ -255,18 +360,80 @@ fun HomeScreen(
                                     }
                                 }
                             }
+                            SaltAnimatedAction(visible = showNeteaseQuality, endSpacing = 8.dp, animateWidth = false) {
+                                val neteaseArrowRotation by animateFloatAsState(
+                                    targetValue = if (neteaseQualityOpen) 270f else 90f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                                    label = "neteaseQualityArrow",
+                                )
+                                Box {
+                                    SaltOutlinedButton(
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (neteaseQualityOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else saltColors().subtleBorder,
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = saltColors().subCard),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        onClick = { neteaseQualityOpen = true },
+                                    ) {
+                                        Text(
+                                            text = "音质上限：",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = NeteaseQuality.label(neteaseQuality.takeIf { it > 0 } ?: neteaseQualityOptions.first().quality),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        if (!neteaseLoggedIn) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "未登录",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_chevron_right),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .rotate(neteaseArrowRotation),
+                                            tint = if (neteaseQualityOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    SaltDropdownMenu(expanded = neteaseQualityOpen, onDismissRequest = { neteaseQualityOpen = false }) {
+                                        neteaseQualityOptions.forEach { v ->
+                                            SaltDropdownMenuItem(
+                                                text = v.label,
+                                                trailingText = MediaSize.format(v.estimatedBytes),
+                                                selected = v.quality == neteaseQuality,
+                                                onClick = {
+                                                    onNeteaseQualitySelect(v.quality)
+                                                    neteaseQualityOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        val chosen = media.filter { it.id in selected }
-                        val totals = chosen.map {
-                            if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
-                        }
-                        val estimateText = if (sizeLoading) {
-                            "正在估算选中内容的大小…"
-                        } else {
-                            "选中 ${selected.size} 项 · " +
-                                MediaSize.format(totals.filterNotNull().takeIf { it.isNotEmpty() }?.sum()) +
-                                if (totals.any { it == null }) "（部分大小未知）" else ""
+                        val estimateText = remember(media, selected, mode, mp3, bitrate, sizes, sizeLoading, audioCache.size, trackIds, neteaseQuality) {
+                            if (sizeLoading) {
+                                "正在估算选中内容的大小…"
+                            } else {
+                                val chosen = media.filter { it.id in selected }
+                                val totals = chosen.map {
+                                    if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
+                                }
+                                "选中 ${selected.size} 项 · " +
+                                    MediaSize.format(totals.filterNotNull().takeIf { it.isNotEmpty() }?.sum()) +
+                                    if (totals.any { it == null }) "（部分大小未知）" else ""
+                            }
                         }
                         Text(
                             text = estimateText,
@@ -293,12 +460,20 @@ fun HomeScreen(
                 }
             }
 
-            items(media.sortedBy { audioMode(it) }, key = { it.id }) { item ->
+            items(sortedMedia, key = { it.id }, contentType = { "media_card" }) { item ->
                 val isSelected = item.id in selected
                 val enabled = item.x?.available != false
                 val ext = extFor(item)
-                val renderedName = FileNaming.render(item, namingTemplate, customNames[item.id], ext)
+                val customName = customNames[item.id]
+                val renderedName = remember(item.id, namingTemplate, customName, ext) {
+                    if (item.netease != null) {
+                        FileNaming.renderNetease(item, namingTemplate, customName, ext)
+                    } else {
+                        FileNaming.render(item, namingTemplate, customName, ext)
+                    }
+                }
                 val platformLabel = when {
+                    item.netease != null -> "网易云音乐"
                     item.x != null -> "X"
                     item.music -> "YT Music"
                     item.youtubeId != null -> "YouTube"
@@ -330,6 +505,7 @@ fun HomeScreen(
                                     url = item.cover,
                                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                                     cornerRadius = 12.dp,
+                                    decodeSize = CoverDecodeSize.Banner,
                                 )
                                 Row(
                                     modifier = Modifier
@@ -363,7 +539,6 @@ fun HomeScreen(
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(item.title, style = MaterialTheme.typography.titleMedium)
                                 if (item.partTitle.isNotBlank() && item.partTitle != item.title) {
@@ -371,28 +546,34 @@ fun HomeScreen(
                                         text = item.partTitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 6.dp),
                                     )
                                 }
                                 if (item.x?.available == false) {
-                                    SaltStatusBadge("没有可下载的 MP4 格式", BadgeTone.Warning)
+                                    Box(modifier = Modifier.padding(top = 6.dp)) {
+                                        SaltStatusBadge("没有可下载的 MP4 格式", BadgeTone.Warning)
+                                    }
                                 }
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = item.x?.kind == "gif" && isSelected,
-                                    enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 440f)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+                                    enter = expandVertically(HomeExpandSpec) + fadeIn(tween(170)),
+                                    exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(130)),
                                 ) {
-                                    ChoiceMenu("动图格式", listOf("MP4", "GIF"), if (item.id in gifIds) 1 else 0) { option ->
-                                        onToggleGif(item.id, option == 1)
+                                    Box(modifier = Modifier.padding(top = 6.dp)) {
+                                        ChoiceMenu("动图格式", listOf("MP4", "GIF"), if (item.id in gifIds) 1 else 0) { option ->
+                                            onToggleGif(item.id, option == 1)
+                                        }
                                     }
                                 }
                                 val doc = item.x?.document
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = doc != null && isSelected,
-                                    enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 440f)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+                                    enter = expandVertically(HomeExpandSpec) + fadeIn(tween(170)),
+                                    exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(130)),
                                 ) {
                                     if (doc != null) {
                                         Surface(
+                                            modifier = Modifier.padding(top = 6.dp),
                                             shape = RoundedCornerShape(10.dp),
                                             color = saltColors().subCard,
                                         ) {
@@ -421,39 +602,72 @@ fun HomeScreen(
                                 val isVideoSelected = isSelected && !audioMode(item) && videoMode(item)
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = isAudioSelected,
-                                    enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 440f)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+                                    enter = expandVertically(HomeExpandSpec) + fadeIn(tween(170)),
+                                    exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(130)),
                                 ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    ) {
                                         val tracks = audioCache[item.id].orEmpty()
-                                        if (tracks.isNotEmpty()) {
-                                            ChoiceMenu(
-                                                "音质",
-                                                listOf("自动最高") + tracks.map { it.label },
-                                                tracks.indexOfFirst { it.id == trackIds.getString(item.id) } + 1,
-                                            ) { index ->
-                                                onSelectTrack(item.id, if (index == 0) null else tracks[index - 1].id)
+                                        if (item.netease != null && neteaseQualityOptions.isNotEmpty()) {
+                                            val selectedCode = neteaseQuality.takeIf { it > 0 }
+                                                ?: neteaseQualityOptions.first().quality
+                                            Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                                                ChoiceMenu(
+                                                    "音质",
+                                                    neteaseQualityOptions.map { it.label },
+                                                    neteaseQualityOptions.indexOfFirst { it.quality == selectedCode }.coerceAtLeast(0),
+                                                ) { index ->
+                                                    onNeteaseQualitySelect(neteaseQualityOptions[index].quality)
+                                                }
+                                            }
+                                        } else {
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = tracks.isNotEmpty(),
+                                                enter = expandVertically(HomeExpandSpec) + fadeIn(tween(160)),
+                                                exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(120)),
+                                            ) {
+                                                Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                                                    ChoiceMenu(
+                                                        "音质",
+                                                        listOf("自动最高") + tracks.map { it.label },
+                                                        tracks.indexOfFirst { it.id == trackIds.getString(item.id) } + 1,
+                                                    ) { index ->
+                                                        onSelectTrack(item.id, if (index == 0) null else tracks[index - 1].id)
+                                                    }
+                                                }
                                             }
                                         }
-                                        outputFor(item)?.let { SaltStatusBadge(it.summary, BadgeTone.Info) }
+                                        val audioSummary = outputFor(item)?.summary
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = audioSummary != null,
+                                            enter = expandVertically(HomeExpandSpec) + fadeIn(tween(160)),
+                                            exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(120)),
+                                        ) {
+                                            if (audioSummary != null) {
+                                                SaltStatusBadge(audioSummary, BadgeTone.Info)
+                                            }
+                                        }
                                     }
                                 }
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = isVideoSelected,
-                                    enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 440f)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130)),
+                                    enter = expandVertically(HomeExpandSpec) + fadeIn(tween(170)),
+                                    exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(130)),
                                 ) {
-                                    val sizeLabel = if (sizeLoading) {
-                                        "正在估算…"
-                                    } else {
-                                        sizes[item.id]?.let { "${it.label} · ${MediaSize.format(it.estimatedBytes)}" }
-                                            ?: "没有兼容画质，可选择音频"
+                                    Box(modifier = Modifier.padding(top = 6.dp)) {
+                                        val sizeLabel = if (sizeLoading) {
+                                            "正在估算…"
+                                        } else {
+                                            sizes[item.id]?.let { "${it.label} · ${MediaSize.format(it.estimatedBytes)}" }
+                                                ?: "没有兼容画质，可选择音频"
+                                        }
+                                        SaltStatusBadge(sizeLabel, BadgeTone.Info)
                                     }
-                                    SaltStatusBadge(sizeLabel, BadgeTone.Info)
                                 }
 
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -485,7 +699,7 @@ fun HomeScreen(
             }
 
             if (hasMorePages) {
-                item {
+                item(key = "home_load_more", contentType = "load_more") {
                     SaltTonalButton(
                         enabled = !loading,
                         onClick = onLoadMore,

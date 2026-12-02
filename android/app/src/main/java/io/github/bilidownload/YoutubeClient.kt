@@ -2,11 +2,14 @@ package io.github.bilidownload
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
 
+@Immutable
 data class PlaylistPage(val id: String, val start: Int, val music: Boolean = false)
+@Immutable
 data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty())
 
 class YoutubeClient(private val context: Context, val session: Session) {
@@ -75,7 +78,8 @@ class YoutubeClient(private val context: Context, val session: Session) {
     }
     private fun item(json: JSONObject, playlist: String? = null, music: Boolean = false): MediaItem {
         val id = json.getString("id"); val title = json.getString("title")
-        return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), json.getString("cover"), 1, id, playlist, music)
+        val url = (if (music) "https://music.youtube.com" else "https://www.youtube.com") + "/watch?v=$id"
+        return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), json.getString("cover"), 1, id, playlist, music, sourceUrl = url)
     }
     private suspend fun inspect(id: String, music: Boolean = false, audio: Boolean = music) = metadata(JSONObject().put("op", "inspect").put("id", id).put("music", music).put("mode", if(audio) "audio" else "video"))
     suspend fun audio(item: MediaItem): List<AudioTrack> = if(item.x != null) {

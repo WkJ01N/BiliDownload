@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,7 +10,55 @@ namespace BiliDownload_Windows.Services;
 
 public static class UiMotion
 {
+    private sealed class TokenBox { public int Generation; }
+    private static readonly ConditionalWeakTable<UIElement, TokenBox> Tokens = new();
+
     public static bool IsSmokeTest { get; set; }
+
+    public static void SetVisibilityAnimated(UIElement element, bool visible, double offsetY = -4, int revealMs = 190, int hideMs = 140)
+    {
+        var box = Tokens.GetOrCreateValue(element);
+        var gen = ++box.Generation;
+        var currentlyVisible = element.Visibility == Visibility.Visible;
+
+        if (IsSmokeTest)
+        {
+            element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            element.Opacity = 1;
+            if (element.RenderTransform is CompositeTransform ct) ct.TranslateY = 0;
+            return;
+        }
+
+        if (visible)
+        {
+            if (currentlyVisible && element.Opacity >= 0.99) return;
+            AnimateReveal(element, fromOffsetY: offsetY, durationMs: revealMs);
+        }
+        else
+        {
+            if (!currentlyVisible) return;
+            var transform = element.RenderTransform as CompositeTransform ?? new CompositeTransform();
+            element.RenderTransform = transform;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var sb = new Storyboard();
+            var fade = new DoubleAnimation { From = element.Opacity, To = 0, Duration = TimeSpan.FromMilliseconds(hideMs), EasingFunction = ease };
+            Storyboard.SetTarget(fade, element);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            sb.Children.Add(fade);
+            var move = new DoubleAnimation { From = transform.TranslateY, To = offsetY, Duration = TimeSpan.FromMilliseconds(hideMs), EasingFunction = ease };
+            Storyboard.SetTarget(move, transform);
+            Storyboard.SetTargetProperty(move, "TranslateY");
+            sb.Children.Add(move);
+            sb.Completed += (_, _) =>
+            {
+                if (box.Generation != gen) return;
+                element.Visibility = Visibility.Collapsed;
+                element.Opacity = 1;
+                transform.TranslateY = 0;
+            };
+            sb.Begin();
+        }
+    }
 
     public static void AnimateReveal(UIElement element, double fromOffsetY = -8, int durationMs = 220)
     {

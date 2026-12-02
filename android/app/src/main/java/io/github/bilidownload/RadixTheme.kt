@@ -41,6 +41,7 @@ enum class AccentPreset(val key: String, val label: String, val swatchColor: Col
 
 @Immutable
 data class SaltExtendedColors(
+    val isDark: Boolean,
     val canvas: Color,
     val card: Color,
     val subCard: Color,
@@ -385,6 +386,7 @@ private fun buildSaltColors(dark: Boolean, scheme: ColorScheme, scale: String): 
         else -> if (dark) Color(0xFFFF8DCC) else Color(0xFFC2298A)
     }
     return SaltExtendedColors(
+        isDark = dark,
         canvas = canvas,
         card = card,
         subCard = subCard,
@@ -472,26 +474,36 @@ private class SaltHighlightIndication(private val color: Color) : IndicationNode
     }
 }
 
+private val saltShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun BiliTheme(dark: Boolean, accent: String = "Pink", content: @Composable () -> Unit) {
     val preset = AccentPreset.fromKey(accent)
     val scale = preset.key.lowercase()
     val context = LocalContext.current
     val useDynamic = preset == AccentPreset.Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val scheme = if (useDynamic) {
-        val base = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        base.copy(
-            background = if (dark) Color(0xFF121113) else Color(0xFFF2EFF3),
-            surface = if (dark) Color(0xFF1A191B) else Color(0xFFFDFCFD),
-        )
-    } else radixScheme(dark, scale)
+    val scheme = remember(dark, scale, useDynamic, context) {
+        if (useDynamic) {
+            val base = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            base.copy(
+                background = if (dark) Color(0xFF121113) else Color(0xFFF2EFF3),
+                surface = if (dark) Color(0xFF1A191B) else Color(0xFFFDFCFD),
+            )
+        } else radixScheme(dark, scale)
+    }
     val focusColor = if (useDynamic) scheme.primary else when (scale) {
         "blue" -> if (dark) Color(0xFF2870BD) else Color(0xFF5EB1EF)
         "jade" -> if (dark) Color(0xFF2A7E68) else Color(0xFF56BA9F)
         "amber" -> if (dark) Color(0xFF8F6424) else Color(0xFFE2A336)
         else -> if (dark) Color(0xFFA84885) else Color(0xFFDD93C2)
     }
-    val salt = buildSaltColors(dark, scheme, scale)
+    val salt = remember(dark, scheme, scale) { buildSaltColors(dark, scheme, scale) }
     val highlightIndication = remember(dark) {
         SaltHighlightIndication(
             if (dark) Color.White.copy(alpha = 0.065f) else Color.Black.copy(alpha = 0.045f),
@@ -501,13 +513,7 @@ private class SaltHighlightIndication(private val color: Color) : IndicationNode
         MaterialTheme(
             colorScheme = scheme,
             typography = typography,
-            shapes = Shapes(
-                extraSmall = RoundedCornerShape(8.dp),
-                small = RoundedCornerShape(10.dp),
-                medium = RoundedCornerShape(14.dp),
-                large = RoundedCornerShape(18.dp),
-                extraLarge = RoundedCornerShape(24.dp),
-            ),
+            shapes = saltShapes,
         ) {
             CompositionLocalProvider(
                 LocalRippleConfiguration provides null,

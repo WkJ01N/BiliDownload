@@ -1,23 +1,27 @@
 package io.github.bilidownload
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+@Immutable
 data class MusicTags(val title: String, val artist: String = "", val album: String = "", val cover: String = "")
+@Immutable
 data class AudioTrack(val id: String, val codec: String, val bitrate: Int, val language: String,
     val channels: Int, val duration: Double, val mixed: Boolean, val bytes: Long?, val audioBytes: Long?, val tags: MusicTags? = null, val container: String = "", val drc: Boolean = false) {
-    val extension get() = when(codec) { "Opus" -> ".opus"; "FLAC" -> ".flac"; "MP3" -> ".mp3"; else -> ".m4a" }
+    val extension get() = when(codec) { "Opus" -> ".opus"; "FLAC" -> ".flac"; "MP3" -> ".mp3"; "WAV", "PCM" -> ".wav"; "OGG" -> ".ogg"; else -> ".m4a" }
     val label get() = listOf(when(codec) { "FLAC" -> "无损 FLAC"; "E-AC-3" -> "杜比 E-AC-3"; else -> codec }, if(drc) "动态压缩" else "", if(bitrate > 0) "$bitrate kb/s" else "", language,
         if(channels > 2) "$channels 声道" else "", MediaSize.format(bytes)).filter(String::isNotBlank).joinToString("  ")
 }
+@Immutable
 data class AudioOutput(val track: AudioTrack, val mp3Kbps: Int = 0) {
     val extension get() = if(mp3Kbps == 0) track.extension else ".mp3"
     val estimatedBytes get() = if(mp3Kbps == 0) track.audioBytes else if(track.duration > 0) ceil(track.duration * mp3Kbps * 125).toLong() else null
     val summary get() = (if(track.mixed) "需下载整段视频  " else "") + track.label +
         if(track.mixed || mp3Kbps > 0) "  成品 " + MediaSize.format(estimatedBytes) else ""
     val needsProcessor get() = mp3Kbps > 0 || extension == ".flac" && track.container in setOf("audio/mp4","m4a")
-    val mime get() = when(extension) { ".opus" -> "audio/ogg"; ".flac" -> "audio/flac"; ".mp3" -> "audio/mpeg"; else -> "audio/mp4" }
+    val mime get() = when(extension) { ".opus", ".ogg" -> "audio/ogg"; ".flac" -> "audio/flac"; ".mp3" -> "audio/mpeg"; ".wav" -> "audio/wav"; else -> "audio/mp4" }
 }
 object AudioMedia {
     fun bili(data: JSONObject, cid: Long): List<Pair<AudioTrack, List<StreamPart>>> {

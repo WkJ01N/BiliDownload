@@ -17,6 +17,19 @@ object FileNaming {
         val values = mapOf("name" to name, "title" to item.title, "part" to item.partTitle, "index" to item.index.toString(), "bvid" to item.bvid, "id" to (item.youtubeId ?: item.id))
         return normalize(token.replace(template) { values.getValue(it.groupValues[1]) }, extension)
     }
+    /**
+     * NetEase display name: "歌手 - 曲名" (design §3.4). Album/playlist/artist items get the
+     * 1-based track-index prefix, matching the existing `{index} {title}` convention.
+     */
+    fun renderNetease(item: MediaItem, template: String = DEFAULT, custom: String? = null, extension: String = ".mp3"): String {
+        if(custom != null) return normalize(custom, extension)
+        validate(template)
+        val artist = item.netease?.artist?.takeIf { it.isNotBlank() } ?: item.partTitle.trim()
+        val base = if (artist.isBlank() || artist == item.title.trim()) item.title else "$artist - ${item.title}"
+        val name = if (item.playlistId != null) item.index.toString().padStart(2, '0') + " " + base else base
+        val values = mapOf("name" to name, "title" to item.title, "part" to artist, "index" to item.index.toString(), "bvid" to item.bvid, "id" to item.id)
+        return normalize(token.replace(template) { values.getValue(it.groupValues[1]) }, extension)
+    }
     fun normalize(input: String, extension: String = ".mp4"): String {
         var value = input.trim().let { if(it.endsWith(extension, ignoreCase = true)) it.dropLast(extension.length) else it }
         value = value.replace(Regex("[\\p{Cc}<>:\"/\\\\|?*]"), "_").trim().trimEnd('.', ' ')

@@ -31,7 +31,7 @@ public static class AudioExporter
         if (output.Mp3Kbps != 0 && (!new[] { 320, 192, 128 }.Contains(output.Mp3Kbps) || !await Supports(executable, "-encoders", "libmp3lame", ct))) throw NeedTool();
         if ((output.Track.Mixed || output.Extension == ".opus" && output.Track.Container == "webm" || output.Extension == ".flac" && output.Track.Container is "audio/mp4" or "m4a") && !await Supports(executable, "-muxers", output.Mp3Kbps > 0 ? "mp3" : Muxer(output.Extension), ct)) throw NeedTool();
     }
-    private static string Muxer(string ext) => ext switch { ".m4a" => "mp4", ".opus" => "opus", ".flac" => "flac", ".mp3" => "mp3", _ => throw NeedTool() };
+    private static string Muxer(string ext) => ext switch { ".m4a" => "mp4", ".opus" => "opus", ".flac" => "flac", ".mp3" => "mp3", ".wav" => "wav", _ => throw NeedTool() };
 
     public static async Task ExportAsync(string executable, IReadOnlyList<string> inputs, AudioOutput output, MediaItem item, string path, CancellationToken ct)
     {
@@ -39,7 +39,8 @@ public static class AudioExporter
         using (var file = File.OpenRead(inputs[0])) file.ReadExactly(head);
         var magic = Encoding.ASCII.GetString(head);
         var direct = inputs.Count == 1 && !output.Track.Mixed && output.Mp3Kbps == 0 && output.Extension switch {
-            ".m4a" => magic.Substring(4, 4) == "ftyp", ".flac" => magic.StartsWith("fLaC"), ".opus" => magic.StartsWith("OggS"), _ => false };
+            ".m4a" => magic.Substring(4, 4) == "ftyp", ".flac" => magic.StartsWith("fLaC"), ".opus" => magic.StartsWith("OggS"), ".wav" => magic.StartsWith("RIFF"),
+            ".mp3" => magic.StartsWith("ID3") || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0), _ => false };
         if (direct)
         {
             await using var input = File.OpenRead(inputs[0]); await using var dest = File.Create(path);

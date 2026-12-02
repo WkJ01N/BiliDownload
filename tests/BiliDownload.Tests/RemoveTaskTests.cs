@@ -51,4 +51,21 @@ public class RemoveTaskTests {
             await queue.AddAsync([item],80,dir); Assert.Single(queue.Snapshot());
         } finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
     }
+    [Fact]
+    public async Task AllowCompletedDuplicateEnqueuesRedownloadWithoutBreakingActiveDedup() {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()); Directory.CreateDirectory(dir);
+        try {
+            var store = new TaskStore(Path.Combine(dir, "data"));
+            var item = new MediaItem("video:99", "title", "part", "", MediaKind.Video, 1, "BV1xx411c7mD", 99, 0, 2, "");
+            await store.SaveAsync(new(Guid.NewGuid(), item, 80, dir, DownloadState.Completed));
+            await using var queue = new DownloadQueue(new BlockedMedia(), store, Path.Combine(dir, "cache"), () => "missing-ffmpeg");
+            await queue.AddAsync([item], 80, dir, allowCompletedDuplicate: false);
+            Assert.Single(queue.Snapshot());
+            await queue.AddAsync([item], 80, dir, allowCompletedDuplicate: true);
+            Assert.Equal(2, queue.Snapshot().Count);
+            await queue.AddAsync([item], 80, dir, allowCompletedDuplicate: true);
+            Assert.Equal(2, queue.Snapshot().Count);
+            Assert.Equal("https://www.bilibili.com/video/BV1xx411c7mD?p=2", item.CanonicalPageUrl());
+        } finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
 }

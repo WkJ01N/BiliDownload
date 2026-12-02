@@ -8,7 +8,7 @@
   #error FullFfmpegDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.4.3"
+  #define AppVersion "0.4.4"
 #endif
 #ifndef DirectoryHelper
   #error DirectoryHelper is required

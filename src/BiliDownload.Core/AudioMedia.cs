@@ -6,7 +6,7 @@ public record MusicTags(string Title, string Artist = "", string Album = "", str
 public record AudioTrack(string Id, string Codec, int Bitrate, string Language, int Channels,
     double Duration, bool Mixed, long? DownloadBytes, long? AudioBytes, MusicTags? Tags = null, string Container = "", bool Drc = false)
 {
-    public string Extension => Codec switch { "Opus" => ".opus", "FLAC" => ".flac", "MP3" => ".mp3", _ => ".m4a" };
+    public string Extension => Codec switch { "Opus" => ".opus", "FLAC" => ".flac", "MP3" => ".mp3", "WAV" or "PCM" => ".wav", "APE" => ".ape", _ => ".m4a" };
     public string Label => string.Join("  ", new[] { Codec switch { "FLAC" => "无损 FLAC", "E-AC-3" => "杜比 E-AC-3", _ => Codec }, Drc ? "动态压缩" : "", Bitrate > 0 ? $"{Bitrate} kb/s" : "", Language,
         Channels > 2 ? $"{Channels} 声道" : "", MediaSize.Format(DownloadBytes) }.Where(s => s.Length > 0));
 }

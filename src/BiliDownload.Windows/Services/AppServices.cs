@@ -10,6 +10,7 @@ public sealed class AppServices : IAsyncDisposable
 {
     public string DataDirectory { get; }
     public BiliClient Bili { get; }
+    public NeteaseClient Netease { get; }
     public MediaRouter Media { get; }
     public AppSettings Settings { get; private set; }
     public bool ClipboardMigrationNotice { get; }
@@ -28,6 +29,7 @@ public sealed class AppServices : IAsyncDisposable
         DataDirectory = dataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BiliDownload");
         Directory.CreateDirectory(DataDirectory);
         Bili = App.IsAutomationTest ? new(new AutomationHttpHandler()) : new();
+        Netease = App.IsAutomationTest ? new(new AutomationHttpHandler()) : new();
         Settings = new(App.IsAutomationTest ? Path.Combine(DataDirectory, "output") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "BiliDownload"), FindFfmpeg());
         try
         {
@@ -39,6 +41,7 @@ public sealed class AppServices : IAsyncDisposable
                 Bili.Cookies.SetCookies(new Uri("https://www.bilibili.com"), value);
                 Bili.RestoreSession();
             }
+            RestoreNeteaseSession();
         }
         catch (Exception ex) when (ex is JsonException or CryptographicException or CookieException or IOException) { /* Recover using defaults or a fresh login. */ }
         ClipboardMigrationNotice = File.Exists(SettingsFile) && Settings.ClipboardBehaviorVersion < 1;
@@ -56,8 +59,8 @@ public sealed class AppServices : IAsyncDisposable
         activeYoutube ??= ComponentPackages.FirstOrDefault(p => p.Id == "youtube" && Components.InstalledPath(p) != null);
         var youtube = new YoutubeEngine(() => activeYoutube == null ? null : Components.InstalledPath(activeYoutube),
             Path.Combine(AppContext.BaseDirectory, "Assets", "youtube_bridge.py"), () => ReadCookies(false), () => ReadCookies(true));
-        Media = new(Bili, youtube, () => Settings.ExpandRelatedItems);
-        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg);
+        Media = new(Bili, youtube, () => Settings.ExpandRelatedItems, Netease);
+        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease);
     }
     private static Version? EngineVersion(ComponentPackage p) => Version.TryParse(p.Version?.Replace('-', '.'), out var value) ? value : null;
     private static bool IsNewer(ComponentPackage a, ComponentPackage b) => EngineVersion(a) > EngineVersion(b);
@@ -133,10 +136,62 @@ public sealed class AppServices : IAsyncDisposable
         File.Delete(Path.Combine(DataDirectory, "session.dat"));
         Bili.ClearSession();
     }
+    private sealed record NeteaseSavedSession(string Cookie, string? Nickname, long UserId);
+    private string NeteaseSessionFile => Path.Combine(DataDirectory, "netease-session.json");
+    private void RestoreNeteaseSession()
+    {
+        try
+        {
+            if (!File.Exists(NeteaseSessionFile)) return;
+            var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(NeteaseSessionFile), null, DataProtectionScope.CurrentUser));
+            if (JsonSerializer.Deserialize<NeteaseSavedSession>(value) is { } saved) Netease.RestoreSession(saved.Cookie, saved.Nickname);
+        }
+        catch (Exception ex) when (ex is JsonException or CryptographicException or IOException or BiliException) { /* Ignore a damaged session; the user can log in again. */ }
+    }
+    public bool HasNeteaseSession() => File.Exists(NeteaseSessionFile);
+    public string? ReadNeteaseCookieHeader()
+    {
+        try
+        {
+            if (!File.Exists(NeteaseSessionFile)) return null;
+            var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(NeteaseSessionFile), null, DataProtectionScope.CurrentUser));
+            return JsonSerializer.Deserialize<NeteaseSavedSession>(value)?.Cookie;
+        }
+        catch (Exception ex) when (ex is JsonException or CryptographicException or IOException)
+        {
+            throw new BiliException("网易云会话无法解密，请重新登录或导入会话。", BiliErrorKind.NeteaseSession);
+        }
+    }
+    public void SaveNeteaseSession(string cookieHeader, string? nickname, long userId)
+    {
+        var value = NeteaseSession.Validate(cookieHeader);
+        var target = NeteaseSessionFile;
+        var json = JsonSerializer.Serialize(new NeteaseSavedSession(value, nickname, userId));
+        File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
+        File.Move(target + ".tmp", target, true);
+        Netease.RestoreSession(value, nickname);
+    }
+    public void ImportNeteaseSession(string path)
+    {
+        if (new FileInfo(path).Length > NeteaseSession.MaximumBytes) throw new BiliException("会话文件超过 128 KiB，请仅导出网易云的记录。");
+        var input = File.ReadAllText(path);
+        var cookie = NeteaseSession.Validate(input.Contains('\t') ? NeteaseSession.FromNetscape(input) : NeteaseSession.FromCookieHeader(input));
+        var target = NeteaseSessionFile;
+        var json = JsonSerializer.Serialize(new NeteaseSavedSession(cookie, null, 0));
+        File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
+        File.Move(target + ".tmp", target, true);
+        Netease.RestoreSession(cookie, null);
+    }
+    public void ClearNeteaseSession()
+    {
+        File.Delete(NeteaseSessionFile);
+        Netease.ClearSession();
+    }
+    public async Task<NeteaseAccount?> ValidateNeteaseAsync(CancellationToken ct = default) => await Netease.FetchAccountAsync(ct);
     private static string FindFfmpeg()
     {
         var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe");
         return File.Exists(bundled) ? bundled : "ffmpeg";
     }
-    public async ValueTask DisposeAsync() { Notifications.Dispose(); await Queue.DisposeAsync(); Bili.Dispose(); componentHttp.Dispose(); }
+    public async ValueTask DisposeAsync() { Notifications.Dispose(); await Queue.DisposeAsync(); Bili.Dispose(); Netease.Dispose(); componentHttp.Dispose(); }
 }

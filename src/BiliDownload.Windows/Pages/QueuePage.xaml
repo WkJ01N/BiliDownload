@@ -1,8 +1,9 @@
 <Page x:Class="BiliDownload_Windows.Pages.QueuePage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:vm="using:BiliDownload_Windows.ViewModels">
-  <Grid Padding="24,18,24,20" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
+      xmlns:vm="using:BiliDownload_Windows.ViewModels"
+      xmlns:controls="using:BiliDownload_Windows.Controls">
+  <Grid Padding="24,14,24,20" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -10,12 +11,12 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <Grid ColumnSpacing="12" Margin="0,0,0,8">
+    <Grid ColumnSpacing="12" Margin="0,0,0,4">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <TextBlock x:Name="PageTitle" Text="下载队列" Style="{StaticResource SaltPageTitleStyle}"/>
+      <TextBlock x:Name="PageTitle" Text="下载队列" Style="{StaticResource SaltPageTitleStyle}" VerticalAlignment="Center"/>
       <StackPanel x:Name="StatsStrip" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <Border x:Name="ActiveBadge" Style="{StaticResource SaltPillBadgeStyle}">
           <TextBlock x:Name="ActiveCountText" Text="进行中 0" FontSize="12" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
@@ -34,33 +35,25 @@
     </Grid>
 
     <Border x:Name="BatchBar" Grid.Row="2" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10">
-      <Grid ColumnSpacing="12">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <TextBlock x:Name="SelectedCountText" Text="已选 0 项" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <Button Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
-          <Button Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button x:Name="BatchCopyButton" Content="复制文件" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchCopy_Click"/>
-          <Button x:Name="BatchRemoveButton" Content="批量删除" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchRemove_Click"/>
-          <Button Content="完成" Style="{StaticResource SaltPillAccentButtonStyle}" Padding="14,5" FontSize="12" Click="BatchExit_Click"/>
-        </StackPanel>
-      </Grid>
+      <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+        <TextBlock x:Name="SelectedCountText" Text="已选 0 项" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
+        <Button Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
+        <Button Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
+        <Button x:Name="BatchCopyButton" Content="复制文件" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchCopy_Click"/>
+        <Button x:Name="BatchRemoveButton" Content="批量删除" Style="{StaticResource SaltDangerCompactButtonStyle}" Click="BatchRemove_Click"/>
+        <Button Content="完成" Style="{StaticResource SaltPillAccentCompactButtonStyle}" Click="BatchExit_Click"/>
+      </controls:SaltWrapPanel>
     </Border>
 
     <!-- Empty State Card -->
-    <Border x:Name="Empty" Grid.Row="3" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top" Margin="0,12,0,0">
-      <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="12,24">
+    <Border x:Name="Empty" Grid.Row="3" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top" Margin="0,8,0,0">
+      <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="16,28">
         <Border Width="56" Height="56" CornerRadius="28" Background="{ThemeResource SaltAccentSoftBackgroundBrush}" HorizontalAlignment="Center">
           <FontIcon Glyph="&#xE896;" FontSize="24" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
         </Border>
         <TextBlock x:Name="EmptyTitle" Text="暂无下载任务" Style="{StaticResource SaltCardTitleStyle}" HorizontalAlignment="Center"/>
         <TextBlock x:Name="EmptySubtitle" Text="未完成的下载任务会显示在这里，完成后自动归入「已完成」" Style="{StaticResource SaltCaptionStyle}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
-        <Button Content="去解析链接" Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" Click="GoHome_Click"/>
+        <Button Content="去解析链接" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Center" Margin="0,6,0,0" Click="GoHome_Click"/>
       </StackPanel>
     </Border>
 
@@ -76,6 +69,7 @@
           <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
           <Setter Property="Padding" Value="0"/>
           <Setter Property="Margin" Value="0,0,0,10"/>
+          <Setter Property="CornerRadius" Value="14"/>
         </Style>
       </ListView.ItemContainerStyle>
       <ListView.ItemTemplate>
@@ -108,15 +102,22 @@
                 <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center">
                   <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="Auto"/>
                       <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="6,1" VerticalAlignment="Center">
-                      <TextBlock Text="{x:Bind PlatformLabel, Mode=OneWay}" FontSize="10" FontWeight="SemiBold"
-                                 Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-                    </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
+                        <TextBlock Text="{x:Bind PlatformLabel, Mode=OneWay}" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                      </Border>
+                      <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center"
+                              Visibility="{x:Bind FormatBadgeVisibility, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind FormatBadgeText, Mode=OneWay}" FontSize="10.5" FontWeight="Medium"
+                                   Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                      </Border>
+                    </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
-                      <Border CornerRadius="8" Padding="7,1" Background="{x:Bind StateBadgeBackground, Mode=OneWay}">
+                      <Border CornerRadius="8" Padding="8,1.5" Background="{x:Bind StateBadgeBackground, Mode=OneWay}">
                         <TextBlock Text="{x:Bind StateLabel, Mode=OneWay}" FontSize="11" FontWeight="SemiBold"
                                    Foreground="{x:Bind StateBadgeForeground, Mode=OneWay}"/>
                       </Border>
@@ -144,20 +145,108 @@
 
               <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0" Visibility="{x:Bind DividerVisibility, Mode=OneWay}"/>
 
-              <CommandBar DefaultLabelPosition="Right" IsDynamicOverflowEnabled="True"
-                          HorizontalAlignment="Stretch" Background="Transparent">
-                <AppBarButton Label="登录 B 站" Tag="{x:Bind}" Visibility="{x:Bind LoginVisibility, Mode=OneWay}" Click="Login_Click" Icon="Contact"/>
-                <AppBarButton Label="音频组件" Tag="{x:Bind}" Visibility="{x:Bind AudioComponentVisibility, Mode=OneWay}" Click="AudioSettings_Click" Icon="Setting"/>
-                <AppBarButton Label="{x:Bind ReparseLabel, Mode=OneWay}" Tag="{x:Bind}" Visibility="{x:Bind TrackChangedVisibility, Mode=OneWay}" Click="Reparse_Click" Icon="Refresh"/>
-                <AppBarButton Label="{x:Bind EngineSettingsLabel, Mode=OneWay}" Tag="{x:Bind}" Visibility="{x:Bind YoutubeVisibility, Mode=OneWay}" Click="YoutubeSettings_Click" Icon="Setting"/>
-                <AppBarButton Label="暂停" Tag="{x:Bind}" Visibility="{x:Bind PauseVisibility, Mode=OneWay}" Click="Pause_Click" Icon="Pause"/>
-                <AppBarButton Label="继续 / 重试" Tag="{x:Bind}" Visibility="{x:Bind ResumeVisibility, Mode=OneWay}" Click="Resume_Click" Icon="Refresh"/>
-                <AppBarButton Label="取消" Tag="{x:Bind}" Visibility="{x:Bind CancelVisibility, Mode=OneWay}" Click="Cancel_Click" Icon="Cancel"/>
-                <AppBarButton Label="复制文件" Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Copy_Click" Icon="Copy"/>
-                <AppBarButton Label="文件夹" Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Folder_Click" Icon="Folder"/>
-                <AppBarButton Label="{x:Bind OpenLabel, Mode=OneWay}" Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Open_Click" Icon="Play"/>
-                <AppBarButton Label="移除记录" Tag="{x:Bind}" Click="Remove_Click" Icon="Delete"/>
-              </CommandBar>
+              <!-- Responsive Salt Pill Action Bar (Zero Overflow Void) -->
+              <controls:SaltWrapPanel AutomationProperties.AutomationId="TaskActionBar"
+                                      HorizontalSpacing="8" VerticalSpacing="6">
+                <Button Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Open_Click"
+                        Style="{StaticResource SaltPillAccentCompactButtonStyle}"
+                        AutomationProperties.Name="{x:Bind OpenLabel, Mode=OneWay}">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE768;" FontSize="11"/>
+                    <TextBlock Text="{x:Bind OpenLabel, Mode=OneWay}"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Copy_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="复制文件">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE8C8;" FontSize="12"/>
+                    <TextBlock Text="复制文件"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Folder_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="文件夹">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE8B7;" FontSize="12"/>
+                    <TextBlock Text="文件夹"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind LoginVisibility, Mode=OneWay}" Click="Login_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="{x:Bind LoginLabel, Mode=OneWay}">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE77B;" FontSize="12"/>
+                    <TextBlock Text="{x:Bind LoginLabel, Mode=OneWay}"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind AudioComponentVisibility, Mode=OneWay}" Click="AudioSettings_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="音频组件">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE713;" FontSize="12"/>
+                    <TextBlock Text="音频组件"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind TrackChangedVisibility, Mode=OneWay}" Click="Reparse_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}"
+                        AutomationProperties.Name="{x:Bind ReparseLabel, Mode=OneWay}">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE72C;" FontSize="12"/>
+                    <TextBlock Text="{x:Bind ReparseLabel, Mode=OneWay}"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind YoutubeVisibility, Mode=OneWay}" Click="YoutubeSettings_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}"
+                        AutomationProperties.Name="{x:Bind EngineSettingsLabel, Mode=OneWay}">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE713;" FontSize="12"/>
+                    <TextBlock Text="{x:Bind EngineSettingsLabel, Mode=OneWay}"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind PauseVisibility, Mode=OneWay}" Click="Pause_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="暂停">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE769;" FontSize="11"/>
+                    <TextBlock Text="暂停"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind ResumeVisibility, Mode=OneWay}" Click="Resume_Click"
+                        Style="{StaticResource SaltPillAccentCompactButtonStyle}" AutomationProperties.Name="继续 / 重试">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE72C;" FontSize="11"/>
+                    <TextBlock Text="继续 / 重试"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Visibility="{x:Bind CancelVisibility, Mode=OneWay}" Click="Cancel_Click"
+                        Style="{StaticResource SaltSubtleCompactButtonStyle}" AutomationProperties.Name="取消">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE711;" FontSize="11"/>
+                    <TextBlock Text="取消"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Click="RedownloadOther_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="其他格式">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE896;" FontSize="12"/>
+                    <TextBlock Text="其他格式"/>
+                  </StackPanel>
+                </Button>
+
+                <Button Tag="{x:Bind}" Click="Remove_Click"
+                        Style="{StaticResource SaltDangerCompactButtonStyle}" AutomationProperties.Name="移除记录">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE74D;" FontSize="12"/>
+                    <TextBlock Text="移除记录"/>
+                  </StackPanel>
+                </Button>
+              </controls:SaltWrapPanel>
             </StackPanel>
           </Border>
         </DataTemplate>

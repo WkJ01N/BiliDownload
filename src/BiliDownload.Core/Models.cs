@@ -1,9 +1,27 @@
 namespace BiliDownload.Core;
 
 public enum MediaKind { Video, Bangumi, Course }
+
+/// <summary>网易云音乐歌曲信息（在线下载所需）。</summary>
+public sealed record NeteaseSong(string SongId, string Artist, string Album, string CoverUrl, int DurationMs, int MaxBitrate, int Fee);
+
 public record MediaItem(string Id, string Title, string PartTitle, string Cover, MediaKind Kind,
     long Aid, string Bvid, long Cid, long EpisodeId, int Index, string PageUrl, int PartCount = 1,
-    string? YoutubeId = null, string? PlaylistId = null, bool Music = false, XAttachment? X = null);
+    string? YoutubeId = null, string? PlaylistId = null, bool Music = false, XAttachment? X = null,
+    NeteaseSong? Netease = null)
+{
+    public string CanonicalPageUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(PageUrl)) return PageUrl;
+        if (Netease != null && !string.IsNullOrWhiteSpace(Netease.SongId)) return $"https://music.163.com/song?id={Netease.SongId}";
+        if (X != null && !string.IsNullOrWhiteSpace(X.PostId)) return $"https://x.com/i/status/{X.PostId}";
+        if (!string.IsNullOrWhiteSpace(YoutubeId))
+            return (Music ? "https://music.youtube.com/watch?v=" : "https://www.youtube.com/watch?v=") + YoutubeId;
+        if (EpisodeId > 0)
+            return "https://www.bilibili.com/" + (Kind == MediaKind.Course ? "cheese/play/ep" : "bangumi/play/ep") + EpisodeId;
+        return !string.IsNullOrWhiteSpace(Bvid) ? $"https://www.bilibili.com/video/{Bvid}?p={Index}" : "";
+    }
+}
 public record MediaCatalog(string Title, IReadOnlyList<MediaItem> Items, string? TargetItemId = null, PlaylistCursor? More = null,
     IReadOnlyList<MediaVariant>? InitialVariants = null, IReadOnlyList<AudioTrack>? InitialAudio = null);
 public record MediaVariant(int Quality, string Label, int Height, string Codec, long? EstimatedBytes = null, string? FormatId = null) {
@@ -17,7 +35,7 @@ public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Dire
     string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null);
 public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg",
     bool DetectOnActivate = false, bool MonitorClipboard = true, string Theme = "Default",
-    bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard")
+    bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true)
 {
     public string EffectiveListDensity => NormalizeListDensity(ListDensity);
     public static string NormalizeListDensity(string? value) => value switch
@@ -26,7 +44,40 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
         _ => "Standard"
     };
 }
-public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio }
+
+public static class StartupLaunch
+{
+    public const string AutoStartArgument = "--autostart";
+    public const string RegistryValueName = "BiliDownload";
+
+    public static bool HasAutoStartArgument(IEnumerable<string> args) =>
+        args.Any(a => string.Equals(a, AutoStartArgument, StringComparison.OrdinalIgnoreCase));
+
+    public static string ResolveExecutablePath(string? processPath, Func<string, bool> fileExists)
+    {
+        if (string.IsNullOrWhiteSpace(processPath)) return "";
+        var full = Path.GetFullPath(processPath);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir)
+            && string.Equals(Path.GetFileName(dir), "app", StringComparison.OrdinalIgnoreCase))
+        {
+            var parent = Path.GetDirectoryName(dir);
+            if (!string.IsNullOrEmpty(parent))
+            {
+                var launcher = Path.Combine(parent, "BiliDownload.exe");
+                if (fileExists(launcher)) return launcher;
+            }
+        }
+        return full;
+    }
+
+    public static string BuildRunCommand(string executablePath)
+    {
+        var trimmed = executablePath.Trim().Trim('"');
+        return $"\"{trimmed}\" {AutoStartArgument}";
+    }
+}
+public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio, NeteaseSession, NeteaseVip }
 public enum SessionState { Guest, Saved, Authenticated, Expired }
 public enum LoginOutcome { Success, Canceled, Failed }
 public record LoginResult(LoginOutcome Outcome, string? Message = null);
@@ -48,10 +99,13 @@ public static class AuthRecovery
         _ => null
     };
     public static bool NeedsLogin(BiliErrorKind? kind, SessionState state) =>
-        kind == BiliErrorKind.LoginRequired || kind == BiliErrorKind.RequestRestricted && state != SessionState.Authenticated;
+        kind is BiliErrorKind.LoginRequired or BiliErrorKind.NeteaseSession
+        || kind == BiliErrorKind.RequestRestricted && state != SessionState.Authenticated;
     public static string Message(BiliErrorKind kind, SessionState state) => kind switch
     {
         BiliErrorKind.LoginRequired => "登录信息已失效或此操作需要登录，请登录 B 站后重试。",
+        BiliErrorKind.NeteaseSession => "网易云音乐登录已过期，请重新登录后重试。",
+        BiliErrorKind.NeteaseVip => "该歌曲或音质需要网易云音乐 VIP，请登录有会员的账号或选择更低音质。",
         BiliErrorKind.RequestRestricted when state == SessionState.Authenticated => "B 站暂时限制了当前请求，请稍后重试。重新登录不一定能解除限制。",
         BiliErrorKind.RequestRestricted => "B 站暂时限制了当前请求。你可以先登录 B 站再重试，登录不保证解除所有请求限制。",
         _ => "请求失败，请稍后重试。"

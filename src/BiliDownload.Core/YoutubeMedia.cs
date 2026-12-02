@@ -106,15 +106,22 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
     };
 }
 
-public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand) : IMediaService, IAudioPlanSource
+public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand, NeteaseClient? netease = null)
+    : IMediaService, IAudioPlanSource, INeteaseService
 {
     public async Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default)
     {
         var links = LinkParser.ExtractSupported(input);
-        if (links.Count == 0) throw new BiliException("请粘贴 B 站、YouTube 或 X 帖子链接。");
+        if (links.Count == 0) throw new BiliException("请粘贴 B 站、YouTube、X 或网易云音乐链接。");
         var results = new List<MediaCatalog>();
         foreach (var uri in links)
         {
+            if (NeteaseLink.IsShort(uri) || NeteaseLink.Parse(uri) != null)
+            {
+                if (netease == null) throw new InvalidOperationException("网易云音乐组件尚未初始化。");
+                results.AddRange(await netease.ResolveAsync(uri.AbsoluteUri, ct));
+                continue;
+            }
             var post = XLink.IsShort(uri) ? await XLink.ExpandAsync(uri, ct) : XLink.Parse(uri);
             if (post != null) {
                 var info = await youtube.RunAsync(new { platform = "x", op = "inspect", id = post.PostId }, ct);
@@ -158,12 +165,14 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     }
     private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music = false) => youtube.RunAsync(new { op = "inspect", id, music, mode = music ? "audio" : "video" }, ct);
     public async Task<IReadOnlyList<AudioTrack>> AudioAsync(MediaItem item, CancellationToken ct = default) =>
+        item.Netease != null ? [] :
         item.X is {} x ? x.HasAudio && x.Kind == "video" && x.Variants?.OrderBy(v => v.Height).FirstOrDefault() is {} source
             ? [new AudioTrack(source.FormatId!, "AAC", 0, "", 0, x.Duration, true, source.EstimatedBytes, null, Container:"mp4")] : [] :
         item.YoutubeId == null ? (await bili.AudioAsync(item, ct)).Select(pair => pair.Track).ToArray() :
         AudioMedia.YoutubeTracks(await youtube.RunAsync(new { op = "inspect", id = item.YoutubeId, music = item.Music, mode = "audio" }, ct));
     public async Task<DownloadPlan> AudioPlanAsync(MediaItem item, AudioOutput output, CancellationToken ct)
     {
+        if (item.Netease != null) throw new InvalidOperationException("网易云音乐使用音频直链下载。");
         var choice = (await bili.AudioAsync(item, ct)).FirstOrDefault(p => p.Track.Id == output.Track.Id && p.Track.Mixed == output.Track.Mixed);
         if (choice.Track == null) throw YoutubeEngine.Failure("TrackChanged");
         return new(new(0, choice.Track.Codec, 0, choice.Track.Codec), choice.Parts, null);
@@ -172,9 +181,15 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
         new MediaVariant((int)v.Num("height"), v.Num("height") + "p", (int)v.Num("height"), "H.264",
             v.Num("bytes") is > 0 and var bytes ? bytes : null, v.Str("format"))).ToArray();
     public async Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default) =>
+        item.Netease != null ? NeteaseQuality.Variants(item) :
         item.X is {} x ? x.Variants ?? [] : item.YoutubeId != null ? Variants(await Inspect(item.YoutubeId, ct)) : await bili.GetVariantsAsync(item, ct);
     public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
+        item.Netease != null ? throw new InvalidOperationException("网易云音乐使用音频直链下载。") :
         item.YoutubeId == null ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("YouTube uses the component transfer engine.");
+    async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
+        Action<double>? progress, CancellationToken ct) =>
+        await (netease ?? throw new InvalidOperationException("网易云音乐组件尚未初始化。"))
+            .FetchAsync(item, quality, workDirectory, progress, ct);
     public async Task<string> FetchXAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct)
     {
         var x = task.Item.X!;

@@ -23,6 +23,10 @@
 -keep class io.github.bilidownload.LoginResult { *; }
 -keep class io.github.bilidownload.PlaylistPage { *; }
 -keep class io.github.bilidownload.YoutubeCatalog { *; }
+-keep class io.github.bilidownload.NeteaseSong { *; }
+-keep class io.github.bilidownload.NeteaseLink { *; }
+-keep class io.github.bilidownload.NeteaseKind { *; }
+-keep class io.github.bilidownload.NeteaseCatalog { *; }
 
 # Keep TagLib JNI bindings
 -keep class com.kyant.taglib.** { *; }

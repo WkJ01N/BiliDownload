@@ -2,6 +2,7 @@ using BiliDownload.Core;
 using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 
 namespace BiliDownload_Windows.Pages;
@@ -13,14 +14,16 @@ public sealed partial class SettingsPage : Page
     private string selectedAccent = "Pink";
     private string selectedTheme = "Default";
     private string selectedDensity = "Standard";
+    private int selectedTab;
     private bool initialized;
+    private bool syncingControls;
     public sealed record NamingVariable(string Label, string Token);
 
     public SettingsPage()
     {
         InitializeComponent();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows 预览版 {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3)}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.4.4"}";
         var labels = new[] { "默认名称", "标题", "分项标题", "序号", "BV号", "编号" };
         NamingVariables.ItemsSource = FileNaming.Variables.Select((v, i) => new NamingVariable(labels[i], "{" + v + "}"));
         NamingTemplate.Text = settings.FileNameTemplate;
@@ -34,8 +37,20 @@ public sealed partial class SettingsPage : Page
         AutoDownloadSwitch.IsOn = settings.AutoDownloadOnNotificationClick;
         ExpandRelatedSwitch.IsOn = settings.ExpandRelatedItems;
 
+        var registryAutoStart = StartupManager.IsEnabled();
+        var effectiveAutoStart = registryAutoStart || settings.AutoStartOnBoot;
+        if (registryAutoStart != settings.AutoStartOnBoot && !UiMotion.IsSmokeTest)
+        {
+            effectiveAutoStart = registryAutoStart;
+        }
+        AutoStartSwitch.IsOn = effectiveAutoStart;
+        StartMinimizedSwitch.IsOn = settings.StartMinimizedOnBoot;
+        StartMinimizedRow.Visibility = effectiveAutoStart ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAutoStartCaption(effectiveAutoStart);
+
         selectedAccent = ThemeAccentHelper.Resolve(settings.AccentColor).Key;
         SyncAccentSwatches();
+        UpdateCategoryTabs(animate: false);
         UpdateThemeSegment(animate: false);
         UpdateDensitySegment(animate: false);
         UpdateNamingPreview();
@@ -48,28 +63,160 @@ public sealed partial class SettingsPage : Page
         RefreshComponents();
         XLayout.SelectedIndex = settings.XSortByType ? 1 : 0;
         RefreshYoutubeAccount();
+        RefreshNeteaseAccount();
 
         initialized = true;
         Unloaded += (_, _) => { componentDownload?.Cancel(); noticeCts?.Cancel(); };
-        Loaded += async (_, _) => await RefreshAccountAsync();
+        Loaded += async (_, _) => { await RefreshAccountAsync(); await ValidateNeteaseAsync(); };
     }
 
-    public void SelectXAccount() => XLoginButton.StartBringIntoView();
+    private void UpdateAutoStartCaption(bool enabled)
+    {
+        if (enabled && StartupManager.IsDisabledByTaskManager())
+        {
+            AutoStartCaption.Text = "已在 Windows 任务管理器中被禁用；重新开关此项可恢复自启。";
+        }
+        else
+        {
+            AutoStartCaption.Text = "登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）";
+        }
+    }
+
+    private void SelectTab(int index, bool animate = true)
+    {
+        if (selectedTab == index && animate) return;
+        selectedTab = Math.Clamp(index, 0, 4);
+        UpdateCategoryTabs(animate);
+        var panels = new UIElement[] { PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents };
+        for (var i = 0; i < panels.Length; i++)
+        {
+            if (i == selectedTab)
+            {
+                if (animate) UiMotion.AnimateReveal(panels[i], fromOffsetY: 6, durationMs: 180);
+                else panels[i].Visibility = Visibility.Visible;
+            }
+            else
+            {
+                panels[i].Visibility = Visibility.Collapsed;
+            }
+        }
+        if (selectedTab == 1)
+        {
+            UpdateThemeSegment(animate: false);
+            UpdateDensitySegment(animate: false);
+        }
+    }
+
+    private void CategoryTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement el && el.Tag is string s && int.TryParse(s, out var idx))
+            SelectTab(idx, animate: true);
+    }
+
+    private void CategorySegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCategoryTabs(animate: false);
+
+    private void UpdateCategoryTabs(bool animate)
+    {
+        var buttons = new[] { TabBtnGeneral, TabBtnAppearance, TabBtnAccounts, TabBtnStorage, TabBtnComponents };
+        ApplySegmentVisuals(CategorySegment, CategoryPill, buttons, selectedTab, animate);
+    }
+
+    public void SelectXAccount()
+    {
+        SelectTab(2, animate: false);
+        XLoginButton.StartBringIntoView();
+    }
+
+    public void SelectNeteaseAccount()
+    {
+        SelectTab(2, animate: false);
+        NeteaseLoginButton.StartBringIntoView();
+    }
+
     public void SelectFullFfmpeg() => SelectComponent("ffmpeg-full");
     public void SelectYoutubeComponent() => SelectComponent("youtube");
 
     private void SelectComponent(string id)
     {
+        SelectTab(4, animate: false);
         ComponentChoice.SelectedItem = App.Services.ComponentPackages.FirstOrDefault(p => p.Id == id);
         InstallComponent.StartBringIntoView();
     }
 
+    private void PersistInstant(Func<AppSettings, AppSettings> update, string? feedback = null)
+    {
+        if (!initialized || syncingControls) return;
+        try
+        {
+            App.Services.SaveSettings(update(App.Services.Settings));
+            if (!string.IsNullOrWhiteSpace(feedback)) Show(feedback, InfoBarSeverity.Success);
+        }
+        catch (Exception ex)
+        {
+            Show(ex is BiliException ? ex.Message : "设置保存失败，请检查本地目录权限。", InfoBarSeverity.Error);
+        }
+    }
+
+    private void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var enable = AutoStartSwitch.IsOn;
+        try
+        {
+            StartupManager.SetEnabled(enable);
+            UiMotion.SetVisibilityAnimated(StartMinimizedRow, enable, offsetY: -4, revealMs: 190, hideMs: 130);
+            UpdateAutoStartCaption(enable);
+            PersistInstant(s => s with { AutoStartOnBoot = enable, StartMinimizedOnBoot = StartMinimizedSwitch.IsOn },
+                enable ? "已开启开机自动启动" : "已关闭开机自动启动");
+        }
+        catch (Exception ex)
+        {
+            syncingControls = true;
+            AutoStartSwitch.IsOn = !enable;
+            syncingControls = false;
+            Show(ex is BiliException ? ex.Message : "无法修改开机启动项，请检查系统权限或安全软件拦截。", InfoBarSeverity.Error);
+        }
+    }
+
+    private void InstantSetting_Changed(object sender, RoutedEventArgs e)
+    {
+        PersistInstant(s => s with
+        {
+            DetectOnActivate = DetectSwitch.IsOn,
+            MonitorClipboard = MonitorSwitch.IsOn,
+            AutoDownloadOnNotificationClick = AutoDownloadSwitch.IsOn,
+            ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
+            StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
+        });
+    }
+
+    private void CloseBehaviorBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var value = CloseBehaviorBox.SelectedValue as string ?? "Ask";
+        PersistInstant(s => s with { CloseBehavior = value });
+    }
+
+    private void XLayout_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        PersistInstant(s => s with { XSortByType = XLayout.SelectedIndex == 1 });
+    }
+
     private void SyncAccentSwatches()
     {
+        var activeRing = ResolveThemeBrush("TextFillColorPrimaryBrush");
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
         CheckPink.Visibility = selectedAccent == "Pink" ? Visibility.Visible : Visibility.Collapsed;
         CheckBlue.Visibility = selectedAccent == "Blue" ? Visibility.Visible : Visibility.Collapsed;
         CheckJade.Visibility = selectedAccent == "Jade" ? Visibility.Visible : Visibility.Collapsed;
         CheckAmber.Visibility = selectedAccent == "Amber" ? Visibility.Visible : Visibility.Collapsed;
+
+        AccentPink.BorderBrush = selectedAccent == "Pink" ? activeRing : transparent;
+        AccentBlue.BorderBrush = selectedAccent == "Blue" ? activeRing : transparent;
+        AccentJade.BorderBrush = selectedAccent == "Jade" ? activeRing : transparent;
+        AccentAmber.BorderBrush = selectedAccent == "Amber" ? activeRing : transparent;
         AccentLabel.Text = ThemeAccentHelper.Resolve(selectedAccent).Label;
     }
 
@@ -80,6 +227,10 @@ public sealed partial class SettingsPage : Page
         SyncAccentSwatches();
         UiMotion.AnimateScalePulse(btn);
         App.Main.PreviewAccent(selectedAccent);
+        UpdateCategoryTabs(animate: false);
+        UpdateThemeSegment(animate: false);
+        UpdateDensitySegment(animate: false);
+        PersistInstant(s => s with { AccentColor = selectedAccent });
     }
 
     private void ThemeSegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateThemeSegment(animate: false);
@@ -90,7 +241,13 @@ public sealed partial class SettingsPage : Page
         if (sender is not FrameworkElement el || el.Tag is not string themeKey) return;
         selectedTheme = themeKey;
         UpdateThemeSegment(animate: true);
-        if (initialized) App.Main.PreviewTheme(themeKey);
+        if (!initialized) return;
+        App.Main.PreviewTheme(themeKey);
+        SyncAccentSwatches();
+        UpdateCategoryTabs(animate: false);
+        UpdateThemeSegment(animate: false);
+        UpdateDensitySegment(animate: false);
+        PersistInstant(s => s with { Theme = selectedTheme });
     }
 
     private void DensitySegment_Click(object sender, RoutedEventArgs e)
@@ -98,12 +255,7 @@ public sealed partial class SettingsPage : Page
         if (sender is not FrameworkElement el || el.Tag is not string density) return;
         selectedDensity = AppSettings.NormalizeListDensity(density);
         UpdateDensitySegment(animate: true);
-        if (!initialized) return;
-        try
-        {
-            App.Services.SaveSettings(App.Services.Settings with { ListDensity = selectedDensity });
-        }
-        catch { }
+        PersistInstant(s => s with { ListDensity = selectedDensity });
     }
 
     private void UpdateThemeSegment(bool animate)
@@ -120,17 +272,36 @@ public sealed partial class SettingsPage : Page
         ApplySegmentVisuals(DensitySegment, DensityPill, buttons, idx, animate);
     }
 
+    private static Brush ResolveThemeBrush(string key)
+    {
+        var radix = Application.Current.Resources.MergedDictionaries
+            .FirstOrDefault(d => d.Source?.OriginalString.EndsWith("RadixTheme.xaml", StringComparison.OrdinalIgnoreCase) == true);
+        if (radix != null)
+        {
+            var isLight = App.Main?.Content is FrameworkElement fe &&
+                (fe.RequestedTheme == ElementTheme.Light || (fe.RequestedTheme == ElementTheme.Default && fe.ActualTheme == ElementTheme.Light));
+            var themeKey = isLight ? "Light" : "Default";
+            if (radix.ThemeDictionaries.TryGetValue(themeKey, out var dictObj) && dictObj is ResourceDictionary dict && dict.TryGetValue(key, out var themed) && themed is Brush b)
+                return b;
+        }
+        return new SolidColorBrush(Microsoft.UI.Colors.Gray);
+    }
+
     private static void ApplySegmentVisuals(Border container, Border pill, Button[] buttons, int selectedIdx, bool animate)
     {
         var innerWidth = container.ActualWidth - container.Padding.Left - container.Padding.Right;
         if (innerWidth > 12)
         {
-            var pillWidth = (innerWidth - 4.0) / buttons.Length;
+            var gaps = (buttons.Length - 1) * 2.0;
+            var pillWidth = (innerWidth - gaps) / buttons.Length;
             UiMotion.AnimateSlidePill(pill, selectedIdx * (pillWidth + 2.0), pillWidth, animate);
         }
+        var activeBrush = ResolveThemeBrush("SaltAccentSoftForegroundBrush");
+        var inactiveBrush = ResolveThemeBrush("RadixSecondaryTextBrush");
         for (var i = 0; i < buttons.Length; i++)
         {
             buttons[i].FontWeight = i == selectedIdx ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+            buttons[i].Foreground = i == selectedIdx ? activeBrush : inactiveBrush;
         }
     }
 
@@ -183,7 +354,80 @@ public sealed partial class SettingsPage : Page
         catch (IOException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
     }
 
-    public void SyncClosePreference() => CloseBehaviorBox.SelectedValue = App.Services.Settings.CloseBehavior;
+    private void RefreshNeteaseAccount()
+    {
+        var saved = App.Services.HasNeteaseSession();
+        var nickname = App.Services.Netease.Nickname;
+        NeteaseStatus.Text = saved
+            ? string.IsNullOrWhiteSpace(nickname) ? "已登录" : $"已登录 · {nickname}"
+            : "未登录 · 登录后可下载会员或无损音质";
+        NeteaseLoginButton.Content = saved ? "重新登录" : "登录网易云音乐";
+        NeteaseRemoveMenuItem.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task ValidateNeteaseAsync()
+    {
+        if (!App.Services.HasNeteaseSession()) return;
+        try
+        {
+            var account = await App.Services.ValidateNeteaseAsync();
+            if (account is { } value)
+            {
+                NeteaseStatus.Text = $"已登录 · {value.Nickname}" + (value.IsVip ? " · VIP" : "");
+                if (App.Services.ReadNeteaseCookieHeader() is { Length: > 0 } cookie)
+                    App.Services.SaveNeteaseSession(cookie, value.Nickname, value.UserId);
+            }
+            else
+            {
+                App.Services.ClearNeteaseSession();
+                NeteaseStatus.Text = "登录已失效 · 请重新登录网易云音乐";
+                NeteaseLoginButton.Content = "登录网易云音乐";
+                NeteaseRemoveMenuItem.Visibility = Visibility.Collapsed;
+            }
+        }
+        catch (Exception) { NeteaseStatus.Text = "暂时无法验证网易云音乐登录状态"; }
+    }
+
+    private async void NeteaseLogin_Click(object sender, RoutedEventArgs e)
+    {
+        NeteaseLoginButton.IsEnabled = false;
+        try
+        {
+            var result = await NeteaseLoginFlow.ShowAsync(XamlRoot);
+            RefreshNeteaseAccount();
+            if (result.Outcome == LoginOutcome.Success) Show(result.Message ?? "网易云音乐登录成功，可返回重试。", InfoBarSeverity.Success);
+            else if (result.Outcome == LoginOutcome.Failed) Show(result.Message ?? "登录失败，请重试。", InfoBarSeverity.Warning);
+        }
+        finally { NeteaseLoginButton.IsEnabled = true; }
+    }
+
+    private async void NeteaseImport_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker(); picker.FileTypeFilter.Add(".txt"); picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
+            var file = await picker.PickSingleFileAsync(); if (file == null) return;
+            App.Services.ImportNeteaseSession(file.Path);
+            RefreshNeteaseAccount();
+            Show("网易云会话已导入，正在验证登录状态…", InfoBarSeverity.Success);
+            await ValidateNeteaseAsync();
+        }
+        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "无法导入网易云会话文件。", InfoBarSeverity.Error); }
+    }
+
+    private void NeteaseRemove_Click(object sender, RoutedEventArgs e)
+    {
+        try { App.Services.ClearNeteaseSession(); RefreshNeteaseAccount(); Show("网易云音乐会话已移除。", InfoBarSeverity.Success); }
+        catch (IOException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
+    }
+
+    public void SyncClosePreference()
+    {
+        syncingControls = true;
+        CloseBehaviorBox.SelectedValue = App.Services.Settings.CloseBehavior;
+        syncingControls = false;
+    }
 
     private void RefreshComponents()
     {
@@ -326,7 +570,12 @@ public sealed partial class SettingsPage : Page
         {
             var picker = new FolderPicker(); picker.FileTypeFilter.Add("*");
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-            var folder = await picker.PickSingleFolderAsync(); if (folder != null) DirectoryBox.Text = folder.Path;
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null)
+            {
+                DirectoryBox.Text = folder.Path;
+                PersistInstant(s => s with { DownloadDirectory = folder.Path }, "保存目录已更新");
+            }
         }
         catch (Exception) { Show("无法打开目录选择器，也可以手动填写路径。", InfoBarSeverity.Warning); }
     }
@@ -335,6 +584,17 @@ public sealed partial class SettingsPage : Page
     {
         try { App.Services.Logout(); await RefreshAccountAsync(); Show("已删除本机登录信息。", InfoBarSeverity.Success); }
         catch (Exception) { Show("删除登录信息失败，请检查本地目录权限。", InfoBarSeverity.Error); }
+    }
+
+    private void SaveFfmpeg_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(FfmpegBox.Text)) throw new BiliException("请填写 FFmpeg 程序路径。");
+            UseFfmpeg(FfmpegBox.Text.Trim());
+            Show("FFmpeg 路径已保存", InfoBarSeverity.Success);
+        }
+        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "FFmpeg 路径保存失败。", InfoBarSeverity.Error); }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
@@ -358,8 +618,10 @@ public sealed partial class SettingsPage : Page
                 CloseBehavior = CloseBehaviorBox.SelectedValue as string ?? "Ask",
                 AccentColor = selectedAccent,
                 ListDensity = AppSettings.NormalizeListDensity(selectedDensity),
+                AutoStartOnBoot = AutoStartSwitch.IsOn,
+                StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
             });
-            RefreshComponents(); App.Main.ApplyTheme(); Show("设置已保存", InfoBarSeverity.Success);
+            RefreshComponents(); Show("目录与命名设置已保存", InfoBarSeverity.Success);
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "设置保存失败，请检查目录是否可写。", InfoBarSeverity.Error); }
     }

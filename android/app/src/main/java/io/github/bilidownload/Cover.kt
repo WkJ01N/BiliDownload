@@ -1,8 +1,9 @@
 package io.github.bilidownload
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,19 +23,191 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+enum class CoverDecodeSize(val maxWidthPx: Int, val maxHeightPx: Int) {
+    Thumb(280, 180),
+    Banner(760, 440),
+}
+
+internal fun computeCoverSampleSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    reqWidth: Int,
+    reqHeight: Int,
+): Int {
+    if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+    var sample = 1
+    while ((srcWidth / (sample * 2)) >= reqWidth && (srcHeight / (sample * 2)) >= reqHeight) {
+        sample *= 2
+    }
+    return sample.coerceAtLeast(1)
+}
+
+internal fun coverCacheKey(url: String, decodeSize: CoverDecodeSize): String = "${decodeSize.name}|$url"
 
 private object CoverCache {
-    val memory = LruCache<String, ImageBitmap>(32)
+    private const val MAX_MEMORY_BYTES = 16 * 1024 * 1024 // 16 MiB
+    private const val MAX_DISK_BYTES = 24L * 1024L * 1024L // 24 MiB
+    private const val MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024 // 8 MiB safety guard
+
+    val memory = object : LruCache<String, ImageBitmap>(MAX_MEMORY_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            return runCatching { value.asAndroidBitmap().allocationByteCount }
+                .getOrElse { value.width * value.height * 2 }
+                .coerceAtLeast(1024)
+        }
+    }
+
+    private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val fetchLimiter = Semaphore(4)
+    private val diskWrites = AtomicInteger(0)
+
+    private fun cacheDir(): File? = runCatching {
+        File(BiliApplication.app.cacheDir, "covers").apply { if (!exists()) mkdirs() }
+    }.getOrNull()
+
+    private fun diskFileFor(url: String): File? {
+        val dir = cacheDir() ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(dir, "$digest.img")
+    }
+
+    private fun schedulePruneIfNeeded() {
+        if (diskWrites.incrementAndGet() % 24 != 0) return
+        loaderScope.launch {
+            runCatching {
+                val dir = cacheDir() ?: return@launch
+                val files = dir.listFiles()?.filter { it.isFile } ?: return@launch
+                var total = files.sumOf { it.length() }
+                if (total <= MAX_DISK_BYTES) return@launch
+                val target = (MAX_DISK_BYTES * 3) / 4
+                for (file in files.sortedBy { it.lastModified() }) {
+                    if (total <= target) break
+                    val len = file.length()
+                    if (file.delete()) total -= len
+                }
+            }
+        }
+    }
+
+    private fun decodeBytes(bytes: ByteArray, decodeSize: CoverDecodeSize): ImageBitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val sample = computeCoverSampleSize(
+            srcWidth = bounds.outWidth,
+            srcHeight = bounds.outHeight,
+            reqWidth = decodeSize.maxWidthPx,
+            reqHeight = decodeSize.maxHeightPx,
+        )
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    }
+
+    private fun downloadRawBytes(url: String): ByteArray? = runCatching {
+        val secure = if (url.startsWith("//")) "https:$url" else url.replaceFirst("http://", "https://")
+        val uri = URI(secure)
+        val conn = if (uri.host == "i.ytimg.com" || uri.host == "pbs.twimg.com") {
+            (uri.toURL().openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 8000
+                instanceFollowRedirects = false
+            }
+        } else {
+            BiliApplication.api.connection(secure)
+        }
+        try {
+            conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream(32 * 1024)
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_DOWNLOAD_BYTES) return@runCatching null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    suspend fun load(url: String, decodeSize: CoverDecodeSize): ImageBitmap? {
+        val key = coverCacheKey(url, decodeSize)
+        memory.get(key)?.let { return it }
+
+        val deferred = inFlight.computeIfAbsent(key) {
+            loaderScope.async {
+                try {
+                    fetchLimiter.withPermit {
+                        memory.get(key)?.let { return@withPermit it }
+                        val file = diskFileFor(url)
+                        val bytes = if (file != null && file.isFile && file.length() > 0L) {
+                            runCatching {
+                                file.setLastModified(System.currentTimeMillis())
+                                file.readBytes()
+                            }.getOrNull()
+                        } else {
+                            null
+                        } ?: downloadRawBytes(url)?.also { downloaded ->
+                            if (file != null && downloaded.isNotEmpty()) {
+                                runCatching {
+                                    val tmp = File(file.parentFile, "${file.name}.tmp")
+                                    tmp.writeBytes(downloaded)
+                                    if (!tmp.renameTo(file)) {
+                                        file.writeBytes(downloaded)
+                                        tmp.delete()
+                                    }
+                                    schedulePruneIfNeeded()
+                                }
+                            }
+                        } ?: return@withPermit null
+
+                        decodeBytes(bytes, decodeSize)?.also { decoded ->
+                            memory.put(key, decoded)
+                        }
+                    }
+                } finally {
+                    inFlight.remove(key)
+                }
+            }
+        }
+        return withContext(Dispatchers.IO) { deferred.await() }
+    }
 }
 
 internal object CoverBackdropSignal {
@@ -48,111 +221,93 @@ fun Cover(
     url: String,
     modifier: Modifier = Modifier.fillMaxWidth().height(168.dp),
     cornerRadius: Dp = 12.dp,
+    decodeSize: CoverDecodeSize = CoverDecodeSize.Banner,
+    notifyBackdrop: Boolean = true,
 ) {
-    var bitmap by remember(url) { mutableStateOf(if (url.isBlank()) null else CoverCache.memory.get(url)) }
-    var status by remember(url) {
+    val cacheKey = remember(url, decodeSize) { if (url.isBlank()) "" else coverCacheKey(url, decodeSize) }
+    val initialBitmap = remember(cacheKey) { if (cacheKey.isEmpty()) null else CoverCache.memory.get(cacheKey) }
+    var bitmap by remember(cacheKey) { mutableStateOf(initialBitmap) }
+    var status by remember(cacheKey) {
         mutableStateOf(
             when {
                 url.isBlank() -> CoverStatus.Empty
-                bitmap != null -> CoverStatus.Loaded
+                initialBitmap != null -> CoverStatus.Loaded
                 else -> CoverStatus.Loading
             },
         )
     }
+    val imageAlpha = remember(cacheKey) { Animatable(if (initialBitmap != null) 1f else 0f) }
 
-    LaunchedEffect(url) {
+    LaunchedEffect(cacheKey) {
         if (url.isBlank()) {
             status = CoverStatus.Empty
             return@LaunchedEffect
         }
-        val cached = CoverCache.memory.get(url)
+        val cached = CoverCache.memory.get(cacheKey)
         if (cached != null) {
             bitmap = cached
             status = CoverStatus.Loaded
+            imageAlpha.snapTo(1f)
             return@LaunchedEffect
         }
         status = CoverStatus.Loading
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val secure = if (url.startsWith("//")) "https:$url" else url.replaceFirst("http://", "https://")
-                val uri = URI(secure)
-                val conn = if (uri.host == "i.ytimg.com" || uri.host == "pbs.twimg.com") {
-                    (uri.toURL().openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                        instanceFollowRedirects = false
-                    }
-                } else {
-                    BiliApplication.api.connection(secure)
-                }
-                try {
-                    conn.inputStream.use {
-                        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-        }
+        val loaded = CoverCache.load(url, decodeSize)
         if (loaded != null) {
-            CoverCache.memory.put(url, loaded)
             bitmap = loaded
             status = CoverStatus.Loaded
-            CoverBackdropSignal.version++
+            imageAlpha.snapTo(0f)
+            imageAlpha.animateTo(1f, tween(180))
+            if (notifyBackdrop) {
+                CoverBackdropSignal.version++
+            }
         } else {
             status = CoverStatus.Empty
         }
     }
 
     val salt = saltColors()
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     Box(
         modifier = modifier
             .clip(shape)
             .background(salt.subCard),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(
-            targetState = status,
-            animationSpec = tween(220),
-            label = "coverCrossfade",
-        ) { currentStatus ->
-            when (currentStatus) {
-                CoverStatus.Loaded -> bitmap?.let {
-                    Image(
-                        bitmap = it,
-                        contentDescription = "视频封面",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                CoverStatus.Loading -> {
-                    val transition = rememberInfiniteTransition(label = "coverSkeleton")
-                    val alpha by transition.animateFloat(
-                        initialValue = 0.25f,
-                        targetValue = 0.55f,
-                        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-                        label = "skeletonAlpha",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha)),
-                    )
-                }
-                CoverStatus.Empty -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_video_placeholder),
-                            contentDescription = null,
-                            modifier = Modifier.size(26.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        )
-                    }
-                }
+        when (status) {
+            CoverStatus.Loaded -> bitmap?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = "视频封面",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = imageAlpha.value },
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            CoverStatus.Loading -> {
+                val skeletonColor = MaterialTheme.colorScheme.outlineVariant
+                val transition = rememberInfiniteTransition(label = "coverSkeleton")
+                val alphaState = transition.animateFloat(
+                    initialValue = 0.25f,
+                    targetValue = 0.55f,
+                    animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+                    label = "skeletonAlpha",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            drawRect(skeletonColor.copy(alpha = alphaState.value))
+                        },
+                )
+            }
+            CoverStatus.Empty -> {
+                Icon(
+                    painter = painterResource(R.drawable.ic_video_placeholder),
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                )
             }
         }
     }

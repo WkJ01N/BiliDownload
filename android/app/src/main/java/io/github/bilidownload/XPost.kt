@@ -1,5 +1,6 @@
 package io.github.bilidownload
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -43,6 +44,7 @@ data class XLink(val id: String, val index: Int? = null, val selector: String? =
     }
 }
 
+@Immutable
 data class XDocument(val author: String, val handle: String, val text: String, val createdAt: String, val url: String,
                      val quote: String?, val truncated: Boolean) {
     fun markdown(names: List<Pair<String,String>>): String = buildString {
@@ -57,6 +59,7 @@ data class XDocument(val author: String, val handle: String, val text: String, v
         }
     }
 }
+@Immutable
 data class XContent(val postId: String, val handle: String, val attachment: String?, val kind: String,
                     val extension: String, val bytes: Long?, val variants: List<Variant>, val audio: Boolean,
                     val duration: Double, val document: XDocument? = null) {
@@ -85,10 +88,10 @@ data class XContent(val postId: String, val handle: String, val attachment: Stri
                 val preview = raw.optString("thumbnail").takeIf {
                     runCatching { URI(it).let { uri -> uri.scheme == "https" && uri.host == "pbs.twimg.com" && uri.port == -1 && uri.userInfo == null } }.getOrDefault(false)
                 }.orEmpty()
-                MediaItem("x:$post:$id",title,"$label $order","x",0,"",0,0,order,cover=preview,partCount=rows.size,x=content)
+                MediaItem("x:$post:$id",title,"$label $order","x",0,"",0,0,order,cover=preview,partCount=rows.size,x=content,sourceUrl=link.url)
             }
             val body = MediaItem("x:$post:text",title,"帖子正文","x",0,"",0,0,0,
-                x=XContent(post,doc.handle,null,"text",".md",null,emptyList(),false,0.0,doc))
+                x=XContent(post,doc.handle,null,"text",".md",null,emptyList(),false,0.0,doc),sourceUrl=link.url)
             val available = media.filter { it.x!!.available }
             return YoutubeCatalog(media + body, defaults = when {
                 link.index != null -> listOf((available.firstOrNull { it.index == link.index && (if(link.selector == "photo") it.x?.kind == "image" else it.x?.video == true) } ?: throw BiliException("帖子中没有指定的附件。")).id)
@@ -98,6 +101,7 @@ data class XContent(val postId: String, val handle: String, val attachment: Stri
         }
     }
 }
+@Immutable
 data class XDestination(val grouped: Boolean, val tree: String?, val dependencies: List<String> = emptyList())
 fun xMime(extension: String): String = when(extension.lowercase()) {
     ".jpg",".jpeg" -> "image/jpeg"; ".png" -> "image/png"; ".webp" -> "image/webp"; ".gif" -> "image/gif"
