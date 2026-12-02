@@ -29,7 +29,8 @@ public static class FileNaming
         }
         else
         {
-            name = item.X != null ? $"{item.Title} {part}" : item.PlaylistId != null ? $"{item.Index:D2} {item.Title}" : item.PartCount > 1 || item.Kind != MediaKind.Video
+            var numberedPlaylist = item.PlaylistId is { } playlist && !playlist.StartsWith("bili:", StringComparison.Ordinal);
+            name = item.X != null ? $"{item.Title} {part}" : numberedPlaylist ? $"{item.Index:D2} {item.Title}" : item.PartCount > 1 || item.Kind != MediaKind.Video
                 ? $"{item.Title} P{item.Index}" + (part.Length == 0 || part == item.Title.Trim() ? "" : " " + part)
                 : item.Title;
         }
@@ -111,15 +112,15 @@ public static class FileNaming
         }
         return segment.ToString().TrimEnd('.', ' ');
     }
-    public static string MoveUnique(string staging, string directory, string filename) => MoveUnique(staging, directory, filename, null);
+    public static string MoveUnique(string staging, string directory, string filename) => MoveUnique(staging, directory, filename, []);
 
-    internal static string MoveUnique(string staging, string directory, string filename, string? sidecarExtension)
+    internal static string MoveUnique(string staging, string directory, string filename, IReadOnlyCollection<string> sidecarExtensions)
     {
         var stem = Path.GetFileNameWithoutExtension(filename);
         for (var n = 0; ; n++)
         {
             var path = Path.Combine(directory, n == 0 ? filename : $"{stem} ({n}){Path.GetExtension(filename)}");
-            if (sidecarExtension != null && Path.Exists(Path.ChangeExtension(path, sidecarExtension))) continue;
+            if (sidecarExtensions.Any(extension => Path.Exists(Path.ChangeExtension(path, extension)))) continue;
             try { File.Move(staging, path, false); return path; }
             catch (IOException) when (File.Exists(path)) { }
         }

@@ -21,13 +21,20 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         http.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
     }
 
-    public async Task<JsonElement> ApiAsync(string url, CancellationToken ct = default) {
+    public Task<JsonElement> ApiAsync(string url, CancellationToken ct = default) => ApiAsync(url, null, ct);
+    private async Task<JsonElement> ApiAsync(string url, Uri? referer, CancellationToken ct) {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct); budget.CancelAfter(TimeSpan.FromSeconds(12));
-        try { return await ApiRequestAsync(url, budget.Token); }
+        try { return await ApiRequestAsync(url, referer, budget.Token); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new BiliException("连接超时，请重试。"); }
     }
-    private async Task<JsonElement> ApiRequestAsync(string url, CancellationToken ct) {
-        using var response = await http.GetAsync(url, ct);
+    private async Task<JsonElement> ApiRequestAsync(string url, Uri? referer, CancellationToken ct) {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (referer != null)
+        {
+            request.Headers.Referrer = referer;
+            request.Headers.TryAddWithoutValidation("Origin", referer.GetLeftPart(UriPartial.Authority));
+        }
+        using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
             var status = (int)response.StatusCode;
@@ -73,21 +80,15 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             if (video.Success)
             {
                 var id = video.Groups[1].Value;
-                var data = await ApiAsync("https://api.bilibili.com/x/web-interface/view?" +
-                    (id.StartsWith("av", StringComparison.OrdinalIgnoreCase) ? "aid=" + id[2..] : "bvid=" + id), ct);
-                var title = data.Str("title"); var bvid = data.Str("bvid");
-                catalog = new(title, data.GetProperty("pages").EnumerateArray().Select((p, i) =>
-                    new MediaItem($"video:{p.Num("cid")}", title, p.Str("part"), data.Str("pic"), MediaKind.Video,
-                        data.Num("aid"), bvid, p.Num("cid"), 0, i + 1, $"https://www.bilibili.com/video/{bvid}?p={i + 1}")).ToArray());
-                var partCount = catalog.Items.Count;
-                catalog = catalog with { Items = catalog.Items.Select(i => i with
-                {
-                    PartCount = partCount,
-                    CollectionTitle = partCount > 1 ? title : null
-                }).ToArray() };
                 var selectedPage = ParseQuery(uri).GetValueOrDefault("p");
                 var page = selectedPage == null ? 1 : int.TryParse(selectedPage, out var parsedPage) ? parsedPage : 0;
-                catalog = catalog with { TargetItemId = catalog.Items.FirstOrDefault(p => p.Index == page)?.Id };
+                catalog = ReadVideoCatalog(await FetchVideoAsync(id, ct), page);
+            }
+            else if (LinkParser.ParseBiliCollection(uri) is { } collection)
+            {
+                catalog = await PageAsync(new(collection.Key, 1, BiliCollection: collection), ct);
+                while (catalog.Items.Count == 0 && catalog.More is { } next)
+                    catalog = await PageAsync(next, ct);
             }
             else if (path.Contains("/bangumi/", StringComparison.OrdinalIgnoreCase) || path.Contains("/cheese/", StringComparison.OrdinalIgnoreCase))
             {
@@ -121,7 +122,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             }
             else if (uri.Host.StartsWith("live."))
                 throw new BiliException("这是直播间链接。请提供已发布回放的视频链接；首版不录制正在直播的内容。");
-            else throw new BiliException("暂不识别此链接。请提供视频、番剧分集或课程播放链接。");
+            else throw new BiliException("暂不识别此链接。请提供视频、收藏夹、合集、UP 主投稿、番剧分集或课程链接。");
             // Retain each explicitly linked target even when another link already exposed its catalog.
             var items = catalog.Items.Where(i => seen.Add(i.Id) || i.Id == catalog.TargetItemId).ToArray();
             if (items.Length > 0) catalogs.Add(catalog with { Items = items });
@@ -202,11 +203,30 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         return data;
     }
 
-    private async Task<string> SignedPlayerUrlAsync(string endpoint, Dictionary<string, string> parameters, CancellationToken ct)
+    private Task<JsonElement> FetchVideoAsync(string id, CancellationToken ct) =>
+        ApiAsync("https://api.bilibili.com/x/web-interface/view?" +
+            (id.StartsWith("av", StringComparison.OrdinalIgnoreCase) ? "aid=" + id[2..] : "bvid=" + id), ct);
+
+    private static MediaCatalog ReadVideoCatalog(JsonElement data, int page)
+    {
+        var title = data.Str("title");
+        var bvid = data.Str("bvid");
+        var pages = data.GetProperty("pages").EnumerateArray().ToArray();
+        var items = pages.Select((part, i) => new MediaItem($"video:{part.Num("cid")}", title, part.Str("part"),
+            data.Str("pic"), MediaKind.Video, data.Num("aid"), bvid, part.Num("cid"), 0, i + 1,
+            $"https://www.bilibili.com/video/{bvid}?p={i + 1}", pages.Length,
+            CollectionTitle: pages.Length > 1 ? title : null)).ToArray();
+        return new(title, items, items.FirstOrDefault(item => item.Index == page)?.Id);
+    }
+
+    private Task<string> SignedPlayerUrlAsync(string endpoint, Dictionary<string, string> parameters, CancellationToken ct) =>
+        SignedApiUrlAsync("x/player/wbi/" + endpoint, parameters, ct);
+
+    private async Task<string> SignedApiUrlAsync(string endpoint, Dictionary<string, string> parameters, CancellationToken ct)
     {
         var wbi = await SigningKeysAsync(ct);
         static string Key(string url) => Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath);
-        return "https://api.bilibili.com/x/player/wbi/" + endpoint + "?" + WbiSigner.Sign(parameters,
+        return "https://api.bilibili.com/" + endpoint + "?" + WbiSigner.Sign(parameters,
             Key(wbi.Str("img_url")), Key(wbi.Str("sub_url")), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     }
 

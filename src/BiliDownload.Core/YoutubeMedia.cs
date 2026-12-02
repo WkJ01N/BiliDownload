@@ -33,7 +33,8 @@ public sealed record YoutubeLink(string? Video, string? Playlist, bool Music = f
     }
 }
 
-public sealed record PlaylistCursor(string Id, int Start, bool Music = false, string? CollectionTitle = null);
+public sealed record PlaylistCursor(string Id, int Start, bool Music = false, string? CollectionTitle = null,
+    BiliCollectionLink? BiliCollection = null);
 public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Quality, string? Format);
 
 public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies,
@@ -215,6 +216,7 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     }
     public async Task<MediaCatalog> PageAsync(PlaylistCursor cursor, CancellationToken ct)
     {
+        if (cursor.BiliCollection != null) return await bili.PageAsync(cursor, ct);
         var info = await youtube.RunAsync(new { op = "playlist", id = cursor.Id, start = cursor.Start, music = cursor.Music }, ct);
         var next = (int)info.Num("next");
         // Keep the title stable for later pages, including responses without a collection title.
@@ -268,6 +270,9 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
+    public Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default) =>
+        bili.GetDanmakuAsync(item, format, ct);
+
     async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct) =>
         await (netease ?? throw new InvalidOperationException("网易云音乐组件尚未初始化。"))

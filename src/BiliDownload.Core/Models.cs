@@ -44,7 +44,7 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true,
     bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false,
     int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0, bool AutoCollectionDirectory = false,
-    NetworkSettings? Network = null)
+    NetworkSettings? Network = null, BiliDanmakuFormat BiliDanmaku = BiliDanmakuFormat.Disabled)
 {
     [JsonIgnore]
     public NetworkSettings EffectiveNetwork => Network ?? NetworkSettings.Default;
@@ -138,4 +138,6 @@ public interface IMediaService
     Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default);
     Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default);
     Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default) =>
+        Task.FromResult<byte[]?>(null);
 }

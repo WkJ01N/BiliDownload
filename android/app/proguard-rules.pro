@@ -5,6 +5,7 @@
 -keep class * extends com.google.gson.reflect.TypeToken
 
 # Download extras and performance settings use named SharedPreferences entries.
+# BiliDanmakuFormat uses stable SharedPreferences string values without reflection.
 # Download telemetry is held in memory by DownloadEngine.
 # Network settings use explicit SharedPreferences keys and do not use Gson reflection.
 
@@ -28,6 +29,8 @@
 -keep class io.github.bilidownload.LoginOutcome { *; }
 -keep class io.github.bilidownload.LoginResult { *; }
 -keep class io.github.bilidownload.PlaylistPage { *; }
+-keep class io.github.bilidownload.BiliCollectionLink { *; }
+-keep class io.github.bilidownload.BiliCollectionLink$Kind { *; }
 -keep class io.github.bilidownload.YoutubeCatalog { *; }
 -keep class io.github.bilidownload.NeteaseSong { *; }
 -keep class io.github.bilidownload.NeteaseLink { *; }

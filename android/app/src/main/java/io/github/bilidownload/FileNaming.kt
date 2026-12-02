@@ -19,7 +19,15 @@ object FileNaming {
         if (item.netease != null) return renderNetease(item, template, custom, extension, quality, audio)
         if(custom != null) return normalize(custom, extension)
         val part = item.partTitle.trim()
-        val name = if (item.x != null) "${item.x.handle}-${item.x.postId}" + if(item.x.document == null) "-${item.index}" else "" else if (item.playlistId != null) item.index.toString().padStart(2, '0') + " " + item.title else if(item.partCount > 1 || item.kind != "video") "${item.title} P${item.index}" + if(part.isBlank() || part == item.title.trim()) "" else " $part" else item.title
+        val name = when {
+            item.x != null -> "${item.x.handle}-${item.x.postId}" + if (item.x.document == null) "-${item.index}" else ""
+            item.playlistId != null && item.youtubeId != null -> item.index.toString().padStart(2, '0') + " " + item.title
+            item.partCount > 1 || item.kind != "video" -> {
+                val suffix = if (part.isBlank() || part == item.title.trim()) "" else " $part"
+                "${item.title} P${item.index}$suffix"
+            }
+            else -> item.title
+        }
         return renderTemplate(item, template, extension, name, item.partTitle, quality, audio)
     }
 

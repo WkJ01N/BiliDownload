@@ -82,6 +82,7 @@ internal fun SettingsScreen(
     saveNeteaseLyrics: Boolean,
     embedNeteaseLyrics: Boolean,
     downloadVideoSubtitles: Boolean,
+    biliDanmakuFormat: BiliDanmakuFormat,
     downloadPerformance: DownloadPerformanceSettings,
     networkSettings: NetworkSettings,
     directory: String?,
@@ -119,6 +120,7 @@ internal fun SettingsScreen(
     onSaveNeteaseLyricsChange: (Boolean) -> Unit,
     onEmbedNeteaseLyricsChange: (Boolean) -> Unit,
     onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
+    onBiliDanmakuFormatChange: (BiliDanmakuFormat) -> Unit,
     onConcurrentDownloadsChange: (Int) -> Unit,
     onTaskSpeedLimitChange: (Int) -> Unit,
     onSaveNetworkSettings: (NetworkSettings) -> Unit,
@@ -833,6 +835,21 @@ internal fun SettingsScreen(
                             checked = downloadVideoSubtitles,
                             onCheckedChange = onDownloadVideoSubtitlesChange,
                         )
+                        SaltInsetDivider()
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("下载 B 站视频时同步保存弹幕", style = MaterialTheme.typography.titleMedium)
+                            SaltSegmentedControl(
+                                options = BiliDanmakuFormat.entries.map { it.setting to it.label },
+                                selectedValue = biliDanmakuFormat.setting,
+                                onSelect = { onBiliDanmakuFormatChange(BiliDanmakuFormat.fromSetting(it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (directory == null && biliDanmakuFormat != BiliDanmakuFormat.Off) {
+                                Text("含弹幕的视频默认与弹幕同存于 Download/BiliDownload",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
                 }
 

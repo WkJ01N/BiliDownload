@@ -17,7 +17,8 @@ public sealed class ClipboardTests
     [Fact] public void RecognizesOnlyPlayableLinksAndRemovesShareTracking()
     {
         Assert.Equal(Link, Assert.Single(ClipboardPolicy.Links(Link + "&share_source=copy_link")));
-        Assert.Empty(ClipboardPolicy.Links("https://space.bilibili.com/1 https://live.bilibili.com/1 https://www.bilibili.com/"));
+        Assert.Equal("https://space.bilibili.com/1/video", Assert.Single(ClipboardPolicy.Links("https://space.bilibili.com/1")));
+        Assert.Empty(ClipboardPolicy.Links("https://space.bilibili.com/1/dynamic https://live.bilibili.com/1 https://www.bilibili.com/"));
         Assert.Single(ClipboardPolicy.Links("分享 https://b23.tv/123"));
         Assert.Single(ClipboardPolicy.Links("BV1xx411c7mD"));
     }

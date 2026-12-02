@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using System.Text;
 
 namespace BiliDownload.Core;
 
@@ -424,24 +425,25 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 : FileNaming.Render(item.Item, extension: neteaseExtension))
                             : item.OutputFileName ?? (item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
                                 $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
-                        var (lyrics, sidecar, sidecarExtension) = await GetDownloadExtrasAsync(item, downloadSettings, ct);
+                        var (lyrics, sidecars) = await GetDownloadExtrasAsync(item, downloadSettings, ct);
                         var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp" +
                             (lyrics == null ? "" : Path.GetExtension(temporary)));
-                        var sidecarStaging = sidecarExtension == null ? null : staging + sidecarExtension;
                         try
                         {
                             await StageOutputAsync(temporary, staging, ct);
                             // Restore the untouched export if the optional tag write leaves an incomplete staging file.
                             if (lyrics != null && !AudioExporter.TryEmbedLyrics(staging, lyrics, ct))
                                 await StageOutputAsync(temporary, staging, ct);
-                            var sidecarReady = sidecarStaging != null && sidecar != null &&
-                                await TryStageSidecarAsync(sidecarStaging, sidecar, ct);
+                            var stagedExtensions = new List<string>(sidecars.Length);
+                            foreach (var sidecar in sidecars)
+                                if (await TryStageSidecarAsync(staging + sidecar.Extension, sidecar.Content, ct))
+                                    stagedExtensions.Add(sidecar.Extension);
                             await UpdateAsync(id, revision, t => {
                                 ct.ThrowIfCancellationRequested();
-                                var destination = FileNaming.MoveUnique(staging, item.Directory, filename, sidecarReady ? sidecarExtension : null);
-                                if (sidecarReady)
+                                var destination = FileNaming.MoveUnique(staging, item.Directory, filename, stagedExtensions);
+                                foreach (var extension in stagedExtensions)
                                 {
-                                    try { File.Move(sidecarStaging!, Path.ChangeExtension(destination, sidecarExtension)); }
+                                    try { File.Move(staging + extension, Path.ChangeExtension(destination, extension)); }
                                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                                 }
                                 return t with { State = DownloadState.Completed, Progress = 100, Message = "下载完成", FilePath = destination, FinalFileName = Path.GetFileName(destination) };
@@ -449,7 +451,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         }
                         finally
                         {
-                            if (sidecarStaging != null) DeleteOptionalStaging(sidecarStaging);
+                            foreach (var sidecar in sidecars) DeleteOptionalStaging(staging + sidecar.Extension);
                             if (File.Exists(staging)) File.Delete(staging);
                         }
                         ct.ThrowIfCancellationRequested();
@@ -486,33 +488,49 @@ public sealed class DownloadQueue : IAsyncDisposable
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
     }
 
-    private async Task<(string? Lyrics, string? Sidecar, string? SidecarExtension)> GetDownloadExtrasAsync(
+    private sealed record DownloadSidecar(string Extension, byte[] Content);
+
+    private async Task<(string? Lyrics, DownloadSidecar[] Sidecars)> GetDownloadExtrasAsync(
         DownloadTaskData item, AppSettings? preferences, CancellationToken ct)
     {
-        if (preferences == null) return default;
+        if (preferences == null) return (null, []);
         if (item.Item.Netease is { } song && netease != null && (preferences.SaveNeteaseLyrics || preferences.EmbedNeteaseLyrics))
         {
             var lyrics = await FetchOptionalTextAsync(token => netease.GetLyricsAsync(song.SongId, token), ct);
-            return (preferences.EmbedNeteaseLyrics ? lyrics : null, preferences.SaveNeteaseLyrics ? lyrics : null,
-                preferences.SaveNeteaseLyrics && lyrics != null ? ".lrc" : null);
+            return (preferences.EmbedNeteaseLyrics ? lyrics : null,
+                preferences.SaveNeteaseLyrics && lyrics != null ? [new(".lrc", Encoding.UTF8.GetBytes(lyrics))] : []);
         }
-        if (preferences.DownloadVideoSubtitles && item.AudioOutput == null && item.Item.Netease == null && item.Item.X == null)
-        {
-            var subtitles = await FetchOptionalTextAsync(token => media.GetSubtitlesAsync(item.Item, token), ct);
-            return (null, subtitles, subtitles == null ? null : ".srt");
-        }
-        return default;
+        if (item.AudioOutput != null || item.Item.Netease != null || item.Item.X != null) return (null, []);
+
+        var subtitles = preferences.DownloadVideoSubtitles
+            ? FetchOptionalTextAsync(token => media.GetSubtitlesAsync(item.Item, token), ct)
+            : Task.FromResult<string?>(null);
+        var format = preferences.BiliDanmaku;
+        var danmaku = item.Item.YoutubeId == null && format is BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass
+            ? FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, format, token), ct)
+            : Task.FromResult<byte[]?>(null);
+        await Task.WhenAll(subtitles, danmaku);
+        var sidecars = new List<DownloadSidecar>(2);
+        if (await subtitles is { } text) sidecars.Add(new(".srt", Encoding.UTF8.GetBytes(text)));
+        if (await danmaku is { Length: > 0 } data) sidecars.Add(new(format == BiliDanmakuFormat.Xml ? ".xml" : ".ass", data));
+        return (null, sidecars.ToArray());
     }
 
     private static async Task<string?> FetchOptionalTextAsync(Func<CancellationToken, Task<string?>> fetch, CancellationToken ct)
+    {
+        var text = await FetchOptionalAsync(fetch, ct);
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    private static async Task<T?> FetchOptionalAsync<T>(Func<CancellationToken, Task<T?>> fetch, CancellationToken ct) where T : class
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var text = await fetch(timeout.Token);
+            var content = await fetch(timeout.Token);
             ct.ThrowIfCancellationRequested();
-            return string.IsNullOrWhiteSpace(text) ? null : text;
+            return content;
         }
         catch (Exception)
         {
@@ -528,11 +546,11 @@ public sealed class DownloadQueue : IAsyncDisposable
         await source.CopyToAsync(target, ct);
     }
 
-    private static async Task<bool> TryStageSidecarAsync(string file, string text, CancellationToken ct)
+    private static async Task<bool> TryStageSidecarAsync(string file, byte[] content, CancellationToken ct)
     {
         try
         {
-            await File.WriteAllTextAsync(file, text, ct);
+            await File.WriteAllBytesAsync(file, content, ct);
             return true;
         }
         catch (Exception)

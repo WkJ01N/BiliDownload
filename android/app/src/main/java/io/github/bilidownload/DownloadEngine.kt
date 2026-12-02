@@ -19,6 +19,7 @@ internal object DownloadExtraPreferences {
     const val SAVE_NETEASE_LYRICS = "saveNeteaseLyrics"
     const val EMBED_NETEASE_LYRICS = "embedNeteaseLyrics"
     const val DOWNLOAD_VIDEO_SUBTITLES = "downloadVideoSubtitles"
+    const val BILI_DANMAKU_FORMAT = "biliDanmakuFormat"
 }
 
 class DownloadEngine(private val context: Context) {
@@ -183,7 +184,7 @@ class DownloadEngine(private val context: Context) {
                     val sidecar = lyrics?.takeIf { saveLyrics }?.let { MediaSidecar(SidecarFormat.Lyrics, it) }
                     update("Merging", .99f, "保存音频")
                     val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
-                    publisher.publish(file, filename, mime, null, null, sidecar = sidecar,
+                    publisher.publish(file, filename, mime, null, null, sidecars = listOfNotNull(sidecar),
                         collectionDirectory = entry.collectionDirectory) { uri ->
                         complete(uri, filename, resolvedOutput)
                     }
@@ -215,14 +216,9 @@ class DownloadEngine(private val context: Context) {
                 val filename = entry.outputFileName ?: (Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4")
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
-                    val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) {
-                        optionalText {
-                            if (entry.item.youtubeId != null) BiliApplication.youtube.getSubtitles(entry.item)
-                            else BiliApplication.api.getSubtitles(entry.item)
-                        }
-                    } else null
+                    val sidecars = videoSidecars(entry.item)
                     finishVideo(videos, audio, directory, filename,
-                        sidecar = subtitles?.let { MediaSidecar(SidecarFormat.Subtitles, it) },
+                        sidecars = sidecars,
                         collectionDirectory = entry.collectionDirectory,
                         onSaved = { complete(it, filename) }) { message -> update("Merging", .96f, message) }
                 } else {
@@ -266,6 +262,20 @@ class DownloadEngine(private val context: Context) {
 
     private suspend fun optionalText(fetch: suspend () -> String?): String? =
         optional { withTimeoutOrNull(30_000) { fetch() } }?.takeIf { it.isNotBlank() }
+
+    private suspend fun videoSidecars(item: MediaItem): List<MediaSidecar> = coroutineScope {
+        val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) async {
+            optionalText {
+                if (item.youtubeId != null) BiliApplication.youtube.getSubtitles(item)
+                else BiliApplication.api.getSubtitles(item)
+            }?.let { MediaSidecar(SidecarFormat.Subtitles, it) }
+        } else null
+        val format = BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
+        val danmaku = if (format != BiliDanmakuFormat.Off && item.youtubeId == null) async {
+            optional { withTimeoutOrNull(15_000) { BiliApplication.api.getDanmaku(item, format) } }
+        } else null
+        listOfNotNull(subtitles?.await(), danmaku?.await())
+    }
 
     private suspend fun withEmbeddedLyrics(audio: File, directory: File, lyrics: String): File {
         val tagged = File(directory, "lyrics-tagged." + audio.extension)
@@ -315,14 +325,14 @@ class DownloadEngine(private val context: Context) {
     }
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,
-                                     sidecar: MediaSidecar? = null, collectionDirectory: String? = null,
+                                     sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
                                      onSaved: (Uri) -> Unit = {},
                                      status: (String) -> Unit = {}): Uri {
         val tree = publisher.selectedTree()
         val direct = videos.singleOrNull()?.takeIf { audio == null && canSaveMp4Directly(it) }
         if (direct != null) {
             status("保存视频")
-            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecar, collectionDirectory, onSaved)
+            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecars, collectionDirectory, onSaved)
         }
         status("合并音视频")
         val staging = File(work, "merged.mp4")
@@ -335,7 +345,7 @@ class DownloadEngine(private val context: Context) {
         } else false
         if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
         status("保存视频")
-        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecar, collectionDirectory, onSaved)
+        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecars, collectionDirectory, onSaved)
     }
 
     private class MediaHttpException(val status: Int) : IOException("HTTP $status")

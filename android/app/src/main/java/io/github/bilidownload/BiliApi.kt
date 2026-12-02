@@ -11,7 +11,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -27,6 +29,7 @@ class BiliApi(private val session: Session) {
     private data class Preview(val video: Result<List<Variant>>, val audio: Result<List<AudioTrack>>)
     private val previews = MetadataCache<PreviewKey, Preview>()
     private val catalogs = MetadataCache<PreviewKey, JSONObject>()
+    private val videoDetailSlots = Semaphore(3)
 
     companion object {
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
@@ -69,15 +72,16 @@ class BiliApi(private val session: Session) {
         signingKeys = keys to System.nanoTime() + 3_600_000_000_000L
         keys
     }
-    fun connection(url: String, cookieOverride: String? = null): HttpURLConnection = BiliApplication.networkSettings.current.openConnection(URI(url)).apply {
+    fun connection(url: String, cookieOverride: String? = null, referer: String = "https://www.bilibili.com/"): HttpURLConnection = BiliApplication.networkSettings.current.openConnection(URI(url)).apply {
         connectTimeout = 30_000; readTimeout = 60_000; instanceFollowRedirects = false
-        setRequestProperty("User-Agent", UA); setRequestProperty("Referer", "https://www.bilibili.com/")
+        setRequestProperty("User-Agent", UA); setRequestProperty("Referer", referer)
+        if (referer.startsWith("https://space.bilibili.com/")) setRequestProperty("Origin", "https://space.bilibili.com")
         val host = URI(url).host.orEmpty().lowercase()
         if (host == "bilibili.com" || host.endsWith(".bilibili.com")) (cookieOverride ?: session.get()).takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
     }
-    suspend fun api(url: String, cookieOverride: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun api(url: String, cookieOverride: String? = null, referer: String = "https://www.bilibili.com/"): JSONObject = withContext(Dispatchers.IO) {
         val sessionGeneration = session.generation
-        val conn = connection(url, cookieOverride).apply { connectTimeout = 6_000; readTimeout = 6_000 }
+        val conn = connection(url, cookieOverride, referer).apply { connectTimeout = 6_000; readTimeout = 6_000 }
         val cancelMonitor = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { conn.disconnect() }
         }
@@ -103,28 +107,37 @@ class BiliApi(private val session: Session) {
             root.optJSONObject("data") ?: root.optJSONObject("result") ?: throw BiliException("B 站接口响应格式发生变化。")
         } finally { cancelMonitor.cancel(); conn.disconnect() }
     }
-    suspend fun resolve(input: String, target: (String?) -> Unit = {}): List<MediaItem> {
+    suspend fun resolve(input: String, target: (String?) -> Unit = {}): List<MediaItem> =
+        resolve(input, target) { }
+
+    internal suspend fun resolve(input: String, target: (String?) -> Unit, more: (PlaylistPage) -> Unit): List<MediaItem> {
         val links = Links.extract(input); if (links.isEmpty()) throw BiliException("没有找到 B 站链接或 BV 号。")
         val items = mutableListOf<MediaItem>()
+        var hasMore = false
         for (original in links) {
             var url = original.replaceFirst("http://", "https://")
             url = try { shortLinks.expand(url) } catch(e: TimeoutCancellationException) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); throw BiliException("短链接连接超时，请重试或使用完整链接。") }
             if (!Links.allowed(url)) throw BiliException("不支持的跳转地址。")
+            val collection = Links.biliCollection(url)
+            if (collection != null) {
+                var catalog = page(PlaylistPage(collection.key, 1, bili = collection))
+                repeat(2) {
+                    if (catalog.items.isEmpty()) catalog.more?.let { catalog = page(it) }
+                }
+                target(null)
+                catalog.more?.let {
+                    more(it)
+                    hasMore = true
+                }
+                items += catalog.items
+                continue
+            }
             val start = items.size
             val path = URI(url).path
             val video = Regex("/video/(BV[a-zA-Z0-9]{10}|av[0-9]+)").find(path)
             if (video != null) {
                 val id = video.groupValues[1]
-                val data = catalogs.load(PreviewKey(id, session.generation, BiliApplication.networkSettings.current)) {
-                    api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
-                }
-                val pages = data.getJSONArray("pages")
-                val bvid = data.getString("bvid")
-                val title = data.getString("title")
-                val collectionTitle = title.takeIf { pages.length() > 1 }
-                pages.objects().forEachIndexed { index, p ->
-                    items += MediaItem("video:${p.getLong("cid")}", title, p.optString("part"), "video", data.getLong("aid"), bvid, p.getLong("cid"), 0, index + 1, data.optString("pic"), pages.length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}", collectionTitle = collectionTitle)
-                }
+                items += videoItems(id)
             } else if (path.contains("/bangumi/") || path.contains("/cheese/")) {
                 val match = Regex("/(ep|ss|md)([0-9]+)").find(path) ?: throw BiliException("请提供分集或系列播放链接。")
                 var prefix = match.groupValues[1]; var id = match.groupValues[2]
@@ -139,7 +152,7 @@ class BiliApi(private val session: Session) {
                     val epUrl = "https://www.bilibili.com/" + (if (kind == "course") "cheese/play/ep" else "bangumi/play/ep") + epId
                     items += MediaItem("$kind:$epId", data.getString("title"), "${e.optString("title")} ${e.optString("long_title")}".trim(), kind, e.optLong("aid"), e.optString("bvid"), e.optLong("cid"), epId, index + 1, e.optString("cover", data.optString("cover")), episodes.distinctBy { it.optLong("id") }.size, sourceUrl = epUrl)
                 }
-            } else throw BiliException("请提供视频、番剧、课程或已发布回放的视频链接；首版不录制直播。")
+            } else throw BiliException("请提供 B 站视频、番剧、课程、收藏夹、合集、系列或 UP 主投稿链接。")
             val rows = items.drop(start)
             if(video != null) {
                 val index = Regex("(?:^|&)p=(\\d+)(?:&|$)").find(URI(url).rawQuery.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 1
@@ -149,7 +162,30 @@ class BiliApi(private val session: Session) {
                 target(rows.firstOrNull { it.episodeId == ep }?.id)
             }
         }
-        return items.distinctBy { it.id }.ifEmpty { throw BiliException("没有找到可下载条目。") }
+        return items.distinctBy { it.id }.ifEmpty {
+            if (hasMore) emptyList() else throw BiliException("没有找到可下载条目。")
+        }
+    }
+
+    internal suspend fun page(cursor: PlaylistPage): YoutubeCatalog =
+        BiliCollections.page(cursor, { url -> api(url, referer = requireNotNull(cursor.bili).referer) },
+            ::signedUrl, ::videoItems)
+
+    private suspend fun videoItems(id: String): List<MediaItem> {
+        val data = catalogs.load(PreviewKey(id, session.generation, BiliApplication.networkSettings.current)) {
+            videoDetailSlots.withPermit {
+                api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
+            }
+        }
+        val pages = data.getJSONArray("pages")
+        val bvid = data.getString("bvid")
+        val title = data.getString("title")
+        val collectionTitle = title.takeIf { pages.length() > 1 }
+        return pages.objects().mapIndexed { index, part ->
+            val cid = part.getLong("cid")
+            MediaItem("video:$cid", title, part.optString("part"), "video", data.getLong("aid"), bvid, cid, 0, index + 1,
+                data.optString("pic"), pages.length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}", collectionTitle = collectionTitle)
+        }
     }
     private suspend fun info(item: MediaItem, quality: Int): JSONObject {
         val values = mutableMapOf("cid" to item.cid.toString(), "qn" to quality.toString(), "fnval" to "4048", "fnver" to "0", "fourk" to "1")
@@ -167,10 +203,13 @@ class BiliApi(private val session: Session) {
         return data
     }
 
-    private suspend fun signedPlayerUrl(endpoint: String, values: Map<String, String>): String {
+    private suspend fun signedPlayerUrl(endpoint: String, values: Map<String, String>): String =
+        signedUrl("x/player/wbi/$endpoint", values)
+
+    private suspend fun signedUrl(path: String, values: Map<String, String>): String {
         val wbi = signingKeys()
         fun key(name: String) = URI(wbi.getString(name)).path.substringAfterLast('/').substringBefore('.')
-        return "https://api.bilibili.com/x/player/wbi/$endpoint?" +
+        return "https://api.bilibili.com/$path?" +
             sign(values, key("img_url"), key("sub_url"), System.currentTimeMillis() / 1000)
     }
 

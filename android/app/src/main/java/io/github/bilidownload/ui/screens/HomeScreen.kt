@@ -264,7 +264,7 @@ internal fun HomeScreen(
             }
         }
 
-        if (!search.active && media.isEmpty()) {
+        if (!search.active && media.isEmpty() && !hasMorePages) {
             item(key = "home_guide", contentType = "guide") {
                 SaltCard(modifier = Modifier.animateItem()) {
                     Column(

@@ -59,12 +59,19 @@ object AuthRecovery {
 }
 
 object Links {
-    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv)(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
+    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     fun allowed(url: String): Boolean = runCatching {
         val uri = java.net.URI(url); val host = uri.host.orEmpty().lowercase()
-        uri.scheme in listOf("http", "https") && uri.port == -1 && (host == "b23.tv" || host == "bilibili.com" || host.endsWith(".bilibili.com"))
+        val defaultPort = when (uri.scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> return@runCatching false
+        }
+        uri.userInfo == null && (uri.port == -1 || uri.port == defaultPort) &&
+            (host == "b23.tv" || host == "bilibili.com" || host.endsWith(".bilibili.com"))
     }.getOrDefault(false)
     fun extract(text: String): List<String> = supported(text).filter(::allowed)
+    internal fun biliCollection(url: String): BiliCollectionLink? = BiliCollectionLink.parse(url)
     fun supported(text: String): List<String> {
         val links = pattern.findAll(text).map { it.value.trimEnd('.', ',', ')', ']') }.filter { allowed(it) || YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || NeteaseLink.isAllowed(it) }.distinct().toList()
         if (links.isNotEmpty() || text.contains("://")) return links

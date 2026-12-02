@@ -9,7 +9,13 @@ import java.io.File
 import java.net.URI
 
 @Immutable
-data class PlaylistPage(val id: String, val start: Int, val music: Boolean = false, val collectionTitle: String? = null)
+data class PlaylistPage(
+    val id: String,
+    val start: Int,
+    val music: Boolean = false,
+    val collectionTitle: String? = null,
+    val bili: BiliCollectionLink? = null,
+)
 @Immutable
 data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty(),
     val collectionTitle: String? = null)

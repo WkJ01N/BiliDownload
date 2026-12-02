@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,12 +31,16 @@ internal suspend fun copyMediaFile(file: File, output: OutputStream) {
 
 internal enum class SidecarFormat(val extension: String, val mime: String) {
     Lyrics(".lrc", "application/lrc"),
-    Subtitles(".srt", "application/x-subrip");
+    Subtitles(".srt", "application/x-subrip"),
+    DanmakuXml(".xml", "application/xml"),
+    DanmakuAss(".ass", "text/x-ssa");
 
     fun filename(media: String): String = media.substringBeforeLast('.') + extension
 }
 
-internal data class MediaSidecar(val format: SidecarFormat, val text: String)
+internal class MediaSidecar(val format: SidecarFormat, val bytes: ByteArray) {
+    constructor(format: SidecarFormat, text: String) : this(format, text.toByteArray(Charsets.UTF_8))
+}
 
 internal class MediaPublisher(private val context: Context) {
     private data class Reservation(val uri: Uri, val pending: Boolean, val key: Pair<String, String>)
@@ -56,23 +61,27 @@ internal class MediaPublisher(private val context: Context) {
 
     suspend fun publish(file: File, requested: String, mime: String, destination: XDestination?, x: XContent?,
                         tree: String? = if (destination != null) destination.tree else selectedTree(),
-                        sidecar: MediaSidecar? = null, collectionDirectory: String? = null,
+                        sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
                         onSaved: (Uri) -> Unit = {}): Uri {
-        val (target, slot, sidecarKey) = synchronized(reservations) {
-            val target = resolveDestination(mime, destination, x, tree, collectionDirectory)
+        val (target, slot, sidecarKeys) = synchronized(reservations) {
+            // MediaStore restricts placing arbitrary documents beside videos in Movies.
+            val withDanmaku = tree == null && sidecars.any {
+                it.format == SidecarFormat.DanmakuXml || it.format == SidecarFormat.DanmakuAss
+            }
+            val target = resolveDestination(mime, destination, x, tree, collectionDirectory, withDanmaku)
             val occupied = occupiedNames(target)
-            val sidecars = if (sidecar != null && target.parent == null) {
+            val occupiedSidecars = if (sidecars.isNotEmpty() && target.parent == null) {
                 runCatching { occupiedNames(target.copy(collection = sidecarCollection)) }.getOrDefault(occupied)
             } else occupied
             var suffix = 0
             var name = requested
-            while (name in occupied || (sidecar != null && sidecar.format.filename(name) in sidecars)) {
+            while (name in occupied || sidecars.any { it.format.filename(name) in occupiedSidecars }) {
                 name = FileNaming.candidate(requested, ++suffix)
             }
             val slot = reserve(target, name, mime)
-            val sidecarKey = sidecar?.let { target.location to it.format.filename(name) }
-            if (sidecarKey != null) reservations += sidecarKey
-            Triple(target, slot, sidecarKey)
+            val keys = sidecars.map { target.location to it.format.filename(name) }
+            reservations.addAll(keys)
+            Triple(target, slot, keys)
         }
         try {
             val uri = write(slot) { uri ->
@@ -80,14 +89,14 @@ internal class MediaPublisher(private val context: Context) {
                     ?: throw IOException("无法写入目录")
             }
             try {
-                if (sidecar != null && sidecarKey != null) saveSidecar(target, uri, sidecar, sidecarKey)
+                for ((sidecar, key) in sidecars.zip(sidecarKeys)) saveSidecar(target, uri, sidecar, key)
             } finally {
                 // The main file is already published, including when a sidecar is canceled.
                 onSaved(uri)
             }
             return uri
         } finally {
-            if (sidecarKey != null) synchronized(reservations) { reservations.remove(sidecarKey) }
+            if (sidecarKeys.isNotEmpty()) synchronized(reservations) { reservations.removeAll(sidecarKeys) }
         }
     }
 
@@ -96,13 +105,18 @@ internal class MediaPublisher(private val context: Context) {
             currentCoroutineContext().ensureActive()
             val name = sidecar.format.filename(displayName(media) ?: return)
             val directory = target.copy(collection = sidecarCollection)
+            val mime = when (sidecar.format) {
+                SidecarFormat.DanmakuXml, SidecarFormat.DanmakuAss ->
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.')) ?: sidecar.format.mime
+                else -> sidecar.format.mime
+            }
             val slot = synchronized(reservations) {
                 if (name in occupiedNames(directory, except = held)) return
-                reserve(directory, name, sidecar.format.mime)
+                reserve(directory, name, mime)
             }
             write(slot, releaseReservation = slot.key != held) { uri ->
                 if (displayName(uri) != name) throw IOException("无法保留配套文件名")
-                resolver.openOutputStream(uri, "w")?.use { it.write(sidecar.text.toByteArray(Charsets.UTF_8)) }
+                resolver.openOutputStream(uri, "w")?.use { it.write(sidecar.bytes) }
                     ?: throw IOException("无法写入目录")
             }
         } catch (e: CancellationException) {
@@ -135,8 +149,9 @@ internal class MediaPublisher(private val context: Context) {
     }
 
     private fun resolveDestination(mime: String, destination: XDestination?, x: XContent?, tree: String?,
-                                   collectionDirectory: String?): Destination {
+                                   collectionDirectory: String?, withDanmaku: Boolean): Destination {
         val folder = when {
+            withDanmaku -> Environment.DIRECTORY_DOWNLOADS
             mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
             mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
             mime.startsWith("image/") -> Environment.DIRECTORY_PICTURES

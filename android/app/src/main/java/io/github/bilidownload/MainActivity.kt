@@ -211,6 +211,9 @@ class MainActivity : ComponentActivity() {
             var saveNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, false)) }
             var embedNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)) }
             var downloadVideoSubtitles by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) }
+            var biliDanmakuFormat by remember {
+                mutableStateOf(BiliDanmakuFormat.fromSetting(prefs.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null)))
+            }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
             var autoCollectionDirectory by remember { mutableStateOf(prefs.getBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, false)) }
             var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
@@ -237,11 +240,16 @@ class MainActivity : ComponentActivity() {
 
             var expand by remember { mutableStateOf(prefs.getBoolean("expandRelated", false)) }
             val pagesSaver = listSaver<List<PlaylistPage>, String>(
-                save = { list -> list.map { "${it.id}:${it.start}:${it.music}:${it.collectionTitle.orEmpty()}" } },
-                restore = { list -> list.map { saved ->
+                save = { list -> list.map {
+                    val source = if (it.bili != null) "bili" else it.music.toString()
+                    "${it.id}:${it.start}:$source:${it.collectionTitle.orEmpty()}"
+                } },
+                restore = { list -> list.mapNotNull { saved ->
                     val fields = saved.split(':', limit = 4)
-                    PlaylistPage(fields[0], fields[1].toInt(), fields.getOrNull(2).toBoolean(),
-                        fields.getOrNull(3)?.takeIf { it.isNotBlank() })
+                    val start = fields.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+                    val source = fields.getOrNull(2)
+                    val bili = if (source == "bili") BiliCollectionLink.fromSavedKey(fields[0]) ?: return@mapNotNull null else null
+                    PlaylistPage(fields[0], start, source.toBoolean(), fields.getOrNull(3)?.takeIf { it.isNotBlank() }, bili)
                 } },
             )
             var pages by rememberSaveable(stateSaver = pagesSaver) { mutableStateOf(emptyList<PlaylistPage>()) }
@@ -821,13 +829,17 @@ class MainActivity : ComponentActivity() {
                                 }
                             } ?: run {
                                 var target: String? = null
-                                val items = BiliApplication.api.resolve(url) { target = it }
-                                YoutubeCatalog(items, target)
+                                var more: PlaylistPage? = null
+                                val items = BiliApplication.api.resolve(url, target = { target = it }, more = { more = it })
+                                val listId = more?.id ?: items.firstOrNull()?.playlistId
+                                val retained = if (listId == null) emptyList() else previousItems.filter { it.playlistId == listId }
+                                val cursor = previousPages.firstOrNull { it.bili != null && it.id == listId } ?: more
+                                YoutubeCatalog((items + retained).distinctBy { it.id }, target, cursor)
                             }
                         }
                         if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
                         val resolved = catalogs.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.music }
-                        if (resolved.isEmpty()) throw BiliException("没有找到可下载的内容。")
+                        if (resolved.isEmpty() && catalogs.none { it.more != null }) throw BiliException("没有找到可下载的内容。")
                         if (forceRefresh || !sameInput) {
                             sizeCache.clear(); audioCache.clear()
                         }
@@ -838,7 +850,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (!sameInput) {
-                            mode = if (resolved.all { it.music }) 2 else if (resolved.none { it.music }) 1 else 0
+                            mode = if (resolved.isNotEmpty() && resolved.all { it.music }) 2 else if (resolved.none { it.music }) 1 else 0
                             mp3 = false; bitrate = 320; trackIds = Bundle()
                         }
                         if (preferAudio) mode = 2
@@ -846,7 +858,7 @@ class MainActivity : ComponentActivity() {
                             neteaseQuality = resolved.firstOrNull { it.netease != null }
                                 ?.let { NeteaseQuality.defaultCode(it) } ?: 0
                         }
-                        val resolvedPages = catalogs.mapNotNull { it.more }
+                        val resolvedPages = catalogs.mapNotNull { it.more }.distinct()
                         val defaultSelected = catalogs.flatMap { it.defaults }.toSet()
                         pages = resolvedPages
                         media = resolved
@@ -1428,7 +1440,7 @@ class MainActivity : ComponentActivity() {
                                             else pages.firstOrNull()?.let { next ->
                                                 val original = parsedInput
                                                 runHomeRequest("无法加载播放列表，请重试。") {
-                                                    val page = youtube.page(next)
+                                                    val page = if (next.bili != null) BiliApplication.api.page(next) else youtube.page(next)
                                                     ensureActive()
                                                     if (parsedInput == original) {
                                                         val pageIds = page.items.mapTo(mutableSetOf()) { it.id }
@@ -1626,6 +1638,7 @@ class MainActivity : ComponentActivity() {
                                     saveNeteaseLyrics = saveNeteaseLyrics,
                                     embedNeteaseLyrics = embedNeteaseLyrics,
                                     downloadVideoSubtitles = downloadVideoSubtitles,
+                                    biliDanmakuFormat = biliDanmakuFormat,
                                     downloadPerformance = BiliApplication.engine.performanceSettings.collectAsStateWithLifecycle().value,
                                     networkSettings = BiliApplication.networkSettings.values.collectAsStateWithLifecycle().value,
                                     directory = directory,
@@ -1722,6 +1735,10 @@ class MainActivity : ComponentActivity() {
                                     onDownloadVideoSubtitlesChange = { enabled ->
                                         downloadVideoSubtitles = enabled
                                         prefs.edit().putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, enabled).apply()
+                                    },
+                                    onBiliDanmakuFormatChange = { format ->
+                                        biliDanmakuFormat = format
+                                        prefs.edit().putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, format.setting).apply()
                                     },
                                     onConcurrentDownloadsChange = { count ->
                                         BiliApplication.engine.configureDownloads { it.copy(concurrentDownloads = count) }

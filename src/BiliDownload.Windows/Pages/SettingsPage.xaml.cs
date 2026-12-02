@@ -58,6 +58,8 @@ public sealed partial class SettingsPage : Page
         SaveNeteaseLyricsSwitch.IsOn = settings.SaveNeteaseLyrics;
         EmbedNeteaseLyricsSwitch.IsOn = settings.EmbedNeteaseLyrics;
         DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
+        BiliDanmakuBox.SelectedValue = Enum.IsDefined(settings.BiliDanmaku)
+            ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled);
         ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
         TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
         NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
@@ -285,6 +287,13 @@ public sealed partial class SettingsPage : Page
             EmbedNeteaseLyrics = EmbedNeteaseLyricsSwitch.IsOn,
             DownloadVideoSubtitles = DownloadVideoSubtitlesSwitch.IsOn,
         });
+    }
+
+    private void BiliDanmaku_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        if (BiliDanmakuBox.SelectedValue is string value && Enum.TryParse<BiliDanmakuFormat>(value, out var format))
+            PersistInstant(settings => settings with { BiliDanmaku = format });
     }
 
     private void ConcurrentDownloads_Changed(object sender, SelectionChangedEventArgs e)

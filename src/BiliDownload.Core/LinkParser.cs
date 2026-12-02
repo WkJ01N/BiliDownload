@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace BiliDownload.Core;
@@ -27,6 +28,53 @@ public static partial class LinkParser
          uri.Host.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.EndsWith(".bilibili.com", StringComparison.OrdinalIgnoreCase));
 
+    public static BiliCollectionLink? ParseBiliCollection(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri || !IsAllowed(uri) || uri.UserInfo.Length != 0) return null;
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        if (uri.IdnHost is "bilibili.com" or "www.bilibili.com" or "m.bilibili.com")
+        {
+            if (parts is ["medialist", "detail", var detail] &&
+                detail.StartsWith("ml", StringComparison.Ordinal) && PositiveId(detail[2..]) is { } mediaId)
+                return new(BiliCollectionKind.Favorites, mediaId);
+            if (parts is ["favlist"] && PositiveId(BiliClient.ParseQuery(uri).GetValueOrDefault("fid")) is { } folder)
+                return new(BiliCollectionKind.Favorites, folder);
+            return null;
+        }
+        if (uri.IdnHost != "space.bilibili.com") return null;
+
+        var query = BiliClient.ParseQuery(uri);
+        if (parts is ["favlist"] && PositiveId(query.GetValueOrDefault("fid")) is { } publicFolder)
+            return new(BiliCollectionKind.Favorites, publicFolder);
+        if (PositiveId(parts[0]) is not { } owner) return null;
+        if (parts is [_] or [_, "video"] or [_, "upload"] or [_, "upload", "video"])
+            return new(BiliCollectionKind.Submissions, owner, owner);
+        if (parts is [_, "favlist"] && PositiveId(query.GetValueOrDefault("fid")) is { } favorite)
+            return new(BiliCollectionKind.Favorites, favorite, owner);
+        if (parts is [_, "lists", var listId] && PositiveId(listId) is { } list)
+        {
+            return query.GetValueOrDefault("type") switch
+            {
+                "series" => new(BiliCollectionKind.Series, list, owner),
+                null or "" or "season" => new(BiliCollectionKind.Season, list, owner),
+                _ => null
+            };
+        }
+        if (parts is [_, "channel", var channel] && PositiveId(query.GetValueOrDefault("sid")) is { } sid)
+        {
+            return channel switch
+            {
+                "collectiondetail" => new(BiliCollectionKind.Season, sid, owner),
+                "seriesdetail" => new(BiliCollectionKind.Series, sid, owner),
+                _ => null
+            };
+        }
+        return null;
+    }
+
+    private static long? PositiveId(string? input) =>
+        long.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+
     public static string SafeName(string name)
     {
         var invalid = Path.GetInvalidFileNameChars().Concat("<>:\"/\\|?*").ToHashSet();
@@ -34,4 +82,27 @@ public static partial class LinkParser
         if (safe.Length > 100) safe = safe[..100];
         return string.IsNullOrWhiteSpace(safe) ? "video" : safe;
     }
+}
+
+public enum BiliCollectionKind { Favorites, Season, Series, Submissions }
+
+public sealed record BiliCollectionLink(BiliCollectionKind Kind, long Id, long Owner = 0)
+{
+    public string Canonical => Kind switch
+    {
+        BiliCollectionKind.Favorites when Owner > 0 =>
+            FormattableString.Invariant($"https://space.bilibili.com/{Owner}/favlist?fid={Id}"),
+        BiliCollectionKind.Favorites => FormattableString.Invariant($"https://www.bilibili.com/medialist/detail/ml{Id}"),
+        BiliCollectionKind.Season => FormattableString.Invariant($"https://space.bilibili.com/{Owner}/lists/{Id}?type=season"),
+        BiliCollectionKind.Series => FormattableString.Invariant($"https://space.bilibili.com/{Owner}/lists/{Id}?type=series"),
+        _ => FormattableString.Invariant($"https://space.bilibili.com/{Owner}/video")
+    };
+
+    internal string Key => Kind switch
+    {
+        BiliCollectionKind.Favorites => FormattableString.Invariant($"bili:favorites:{Id}"),
+        BiliCollectionKind.Season => FormattableString.Invariant($"bili:season:{Id}"),
+        BiliCollectionKind.Series => FormattableString.Invariant($"bili:series:{Id}"),
+        _ => FormattableString.Invariant($"bili:submissions:{Id}")
+    };
 }
