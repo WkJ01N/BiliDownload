@@ -21,9 +21,15 @@ These are community observations of Bilibili interfaces, not an official Bilibil
 
 NetEase Cloud Music (网易云音乐) Web API behavior used for login, catalog parsing and playback/download URL negotiation is based on community observations of the public web client, including the archived/forked NeteaseCloudMusicApi project (MIT), for example https://github.com/yanranxiaoxi/NeteaseCloudMusicApi. No NeteaseCloudMusicApi source code is bundled; BiliDownload reimplements the signing schemes (weapi / eapi) independently.
 
-Netease/QQ/Kuwo/Xiami encrypted-audio format descriptions used to implement the local unlock feature (.ncm, .qmc*/.tkm/.bkc*, .kwm, .xm) reference the open-source unlock-music project (MIT), https://github.com/unlock-music/unlock-music (now developed at https://git.unlock-music.dev/um/web). BiliDownload's decoders are independent implementations; no unlock-music code is bundled.
+## Local audio format references
 
-## Optional YouTube engine
+The local decoders use the documented formats for NetEase NCM and `.uc`, QQ Music QMCv1 and QMCv2, Kuwo `.kwm`, and Xiami `.xm`. The `.uc` decoder applies bytewise XOR. QMCv2 handles the EncV2 key wrapper with TEA and uses the Map or segmented RC4 stream cipher. The original format references include the open-source unlock-music project (MIT). [Format notes and test vectors](docs/netease-research.md) [unlock-music](https://git.unlock-music.dev/um/web)
+
+The streaming `.kgm`, `.kgma`, and `.vpr` decoder implements version 3, key slot 1. Format details and source references are recorded in the research notes. Local audio analysis invokes FFmpeg's `loudnorm` filter and writes ReplayGain tags through TagLib or TagLibSharp. [Encrypted audio research](docs/netease-research.md)
+
+## Optional yt-dlp engine
+
+The shared bridge uses the pinned yt-dlp extractors for YouTube, X, SoundCloud, Douyin, and Xiaohongshu. The engine and its upstream notices are shared across those platforms.
 
 Windows installs CPython 3.13.13 (PSF), the official yt-dlp 2026.10.26 zipapp (Unlicense) with yt-dlp-ejs 0.8.0, and QuickJS-NG 0.18.0 (MIT). The component includes the upstream licenses. SHA-256 pins and upstream download URLs are in [the engine manifest](packaging/youtube.json).
 

@@ -1,6 +1,7 @@
 package io.github.bilidownload
 
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.HttpURLConnection
@@ -108,11 +109,11 @@ internal class NetworkSettingsStore(private val prefs: SharedPreferences) {
     val current: NetworkSettings get() = settings.value
 
     fun save(value: NetworkSettings) {
-        prefs.edit()
-            .putString("networkProxyMode", value.mode.name)
-            .putString("networkProxyAddress", value.proxyAddress)
-            .putString("neteaseRealIp", value.neteaseRealIp)
-            .apply()
+        prefs.edit {
+            putString("networkProxyMode", value.mode.name)
+            putString("networkProxyAddress", value.proxyAddress)
+            putString("neteaseRealIp", value.neteaseRealIp)
+        }
         settings.value = value
     }
 }

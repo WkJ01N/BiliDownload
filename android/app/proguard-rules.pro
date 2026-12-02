@@ -4,11 +4,17 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
 
+# Compose saveable state stores these enums as Serializable Bundle values.
+-keep enum io.github.bilidownload.LoginPlatform { *; }
+-keep enum io.github.bilidownload.NeteaseSearchKind { *; }
+-keep enum io.github.bilidownload.QueuePlatform { *; }
+
 # Download extras and performance settings use named SharedPreferences entries.
 # BiliDanmakuFormat uses stable SharedPreferences string values without reflection.
 # Download telemetry is held in memory by DownloadEngine.
 # Network settings use explicit SharedPreferences keys and do not use Gson reflection.
 # Portable backups use an explicit versioned JSON schema and do not require model keep rules.
+# Search results, audio toolbox operations, and subtitle and danmaku converters construct their models directly.
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 # MediaItem.collectionTitle, MediaItem.sourceTags and DownloadEntry.collectionDirectory are optional for old tasks.

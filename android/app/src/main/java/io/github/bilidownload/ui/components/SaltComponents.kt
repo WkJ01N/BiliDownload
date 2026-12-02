@@ -2085,12 +2085,12 @@ fun SaltFloatingNavBar(
 fun SaltBatchActionBar(
     selectedCount: Int,
     allSelected: Boolean,
-    selectAllEnabled: Boolean = true,
     onToggleSelectAll: () -> Unit,
     onBatchShare: () -> Unit,
     onBatchDelete: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    selectAllEnabled: Boolean = true,
     backdropLayer: GraphicsLayer? = null,
     backdropCoords: LayoutCoordinates? = null,
     observeBackdrop: () -> Unit = {},

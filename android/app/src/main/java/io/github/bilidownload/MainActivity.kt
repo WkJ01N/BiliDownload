@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +64,16 @@ import java.io.IOException
 import java.util.UUID
 
 private const val LINKS_PER_IMPORT_BATCH = 100
+private const val MAX_SAVED_PARSE_ITEMS = 200
+private const val MAX_SAVED_TEXT_LENGTH = 64 * 1024
+
+private val savedText = Saver<String?, String>(
+    save = { text -> text?.takeIf { it.length <= MAX_SAVED_TEXT_LENGTH } },
+    restore = { it },
+)
+
+internal val DownloadEntry.reparseAsAudio: Boolean
+    get() = audioOutput != null || (item.x == null && item.externalPlatform == null)
 
 private data class ParsedCacheEntry(
     val items: List<MediaItem>,
@@ -106,7 +117,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString("input", input)
+        outState.putString("input", input.takeIf { it.length <= MAX_SAVED_TEXT_LENGTH })
         super.onSaveInstanceState(outState)
     }
 
@@ -221,7 +232,10 @@ class MainActivity : ComponentActivity() {
             }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
             var autoCollectionDirectory by remember { mutableStateOf(prefs.getBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, false)) }
-            var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
+            var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
+                save = { if (it.size <= MAX_SAVED_PARSE_ITEMS) it.toList() else emptyList() },
+                restore = { it.toSet() },
+            )) { mutableStateOf(emptySet<String>()) }
             val components = BiliApplication.components
             val componentState by components.state.collectAsStateWithLifecycle()
             var legacyComponents by remember { mutableStateOf(emptyList<LegacyComponent>()) }
@@ -245,10 +259,12 @@ class MainActivity : ComponentActivity() {
 
             var expand by remember { mutableStateOf(prefs.getBoolean("expandRelated", false)) }
             val pagesSaver = listSaver<List<PlaylistPage>, String>(
-                save = { list -> list.map {
-                    val source = if (it.bili != null) "bili" else it.music.toString()
-                    "${it.id}:${it.start}:$source:${it.collectionTitle.orEmpty()}"
-                } },
+                save = { list ->
+                    if (list.size > MAX_SAVED_PARSE_ITEMS) emptyList() else list.map {
+                        val source = if (it.bili != null) "bili" else it.music.toString()
+                        "${it.id}:${it.start}:$source:${it.collectionTitle.orEmpty()}"
+                    }
+                },
                 restore = { list -> list.mapNotNull { saved ->
                     val fields = saved.split(':', limit = 4)
                     val start = fields.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
@@ -265,19 +281,33 @@ class MainActivity : ComponentActivity() {
             var backupToImport by remember { mutableStateOf<PortableBackupData?>(null) }
             var remainingImportedLinks by remember { mutableStateOf(emptyList<String>()) }
             var importedParseInput by remember { mutableStateOf<String?>(null) }
+            var discardRestoredDetails by remember { mutableStateOf(false) }
             val mediaSaver = Saver<List<MediaItem>, String>(
-                save = { BiliApplication.gson.toJson(if (searchMode) emptyList<MediaItem>() else it) },
-                restore = { BiliApplication.gson.fromJson(it, object : TypeToken<List<MediaItem>>() {}.type) },
+                save = { items ->
+                    when {
+                        searchMode -> null
+                        items.size > MAX_SAVED_PARSE_ITEMS -> ""
+                        else -> BiliApplication.gson.toJson(items).takeIf { it.length <= MAX_SAVED_TEXT_LENGTH }.orEmpty()
+                    }
+                },
+                restore = { json ->
+                    val restored = runCatching {
+                        BiliApplication.gson.fromJson<List<MediaItem>>(json, object : TypeToken<List<MediaItem>>() {}.type)
+                    }.getOrNull()
+                    discardRestoredDetails = restored == null
+                    restored.orEmpty()
+                },
             )
             var media by rememberSaveable(stateSaver = mediaSaver) { mutableStateOf(emptyList<MediaItem>()) }
             var selected by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
-                save = { if (searchMode) emptyList() else it.toList() },
+                save = { if (searchMode || it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
                 restore = { it.toSet() },
             )) { mutableStateOf(emptySet<String>()) }
             var mode by rememberSaveable { mutableIntStateOf(0) }
             var mp3 by rememberSaveable { mutableStateOf(false) }
             var bitrate by rememberSaveable { mutableIntStateOf(320) }
-            var trackIds by rememberSaveable { mutableStateOf(Bundle()) }
+            val trackIdsSaver = Saver<Bundle, Bundle>(save = { it.takeIf { tracks -> tracks.size() <= MAX_SAVED_PARSE_ITEMS } }, restore = { it })
+            var trackIds by rememberSaveable(stateSaver = trackIdsSaver) { mutableStateOf(Bundle()) }
             val audioCache = remember { mutableStateMapOf<String, List<AudioTrack>>() }
             val sizeCache = remember { mutableStateMapOf<String, List<Variant>>() }
 
@@ -330,7 +360,8 @@ class MainActivity : ComponentActivity() {
             var directory by remember { mutableStateOf(prefs.getString("directory", null)) }
             var namingTemplate by rememberSaveable { mutableStateOf(prefs.getString("filenameTemplate", FileNaming.DEFAULT) ?: FileNaming.DEFAULT) }
             var namingDraft by rememberSaveable { mutableStateOf(namingTemplate) }
-            var customNamesJson by rememberSaveable { mutableStateOf("{}") }
+            val customNamesSaver = Saver<String, String>(save = { it.takeIf { text -> text.length <= MAX_SAVED_TEXT_LENGTH } }, restore = { it })
+            var customNamesJson by rememberSaveable(stateSaver = customNamesSaver) { mutableStateOf("{}") }
             val customNamesMap = remember(customNamesJson) {
                 BiliApplication.gson.fromJson<Map<String, String>>(customNamesJson, object : TypeToken<Map<String, String>>() {}.type) ?: emptyMap()
             }
@@ -353,9 +384,9 @@ class MainActivity : ComponentActivity() {
             var renameText by rememberSaveable { mutableStateOf("") }
             var failureKind by rememberSaveable { mutableStateOf<String?>(null) }
             var retryParse by rememberSaveable { mutableStateOf(false) }
-            var savedLastInput by rememberSaveable { mutableStateOf(prefs.getString("lastParsedInput", null)) }
-            var parsedInput by rememberSaveable { mutableStateOf<String?>(null) }
-            var activeParsedKey by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedLastInput by rememberSaveable(stateSaver = savedText) { mutableStateOf(prefs.getString("lastParsedInput", null)) }
+            var parsedInput by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
+            var activeParsedKey by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
             var sessionRevision by remember { mutableIntStateOf(0) }
             val parseCache = remember {
                 object : LinkedHashMap<String, ParsedCacheEntry>(16, 0.75f, true) {
@@ -632,6 +663,18 @@ class MainActivity : ComponentActivity() {
                 searchMode = active
             }
 
+            LaunchedEffect(Unit) {
+                // Android restores smaller parsed results from saved state. Large batches can be parsed again from the last link input.
+                if (discardRestoredDetails) {
+                    pages = emptyList()
+                    selected = emptySet()
+                    gifIds = emptySet()
+                    customNamesJson = "{}"
+                    trackIds = Bundle()
+                    activeParsedKey = null
+                }
+            }
+
             LaunchedEffect(incoming) {
                 if (incoming > 0) {
                     switchSearchMode(false)
@@ -821,8 +864,9 @@ class MainActivity : ComponentActivity() {
                         val results = links.mapMetadata { url ->
                             try {
                                 val catalog = resolveLink(url)
-                                if (partial && catalog.items.isEmpty() && catalog.more == null)
+                                if (partial && catalog.items.isEmpty() && catalog.more == null) {
                                     throw BiliException("链接指定的条目已不可用。")
+                                }
                                 Result.success(catalog)
                             } catch (e: CancellationException) {
                                 throw e
@@ -942,19 +986,19 @@ class MainActivity : ComponentActivity() {
             }
 
             fun applyPortableSettings(settings: PortableSettings) {
-                prefs.edit()
-                    .putString("theme", settings.theme)
-                    .putString("accent", settings.accentColor)
-                    .putString("listDensity", settings.listDensity)
-                    .putString("filenameTemplate", settings.fileNameTemplate)
-                    .putBoolean("expandRelated", settings.expandRelatedItems)
-                    .putBoolean("xGrouped", !settings.xSortByType)
-                    .putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, settings.autoCollectionDirectory)
-                    .putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, settings.saveNeteaseLyrics)
-                    .putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, settings.embedNeteaseLyrics)
-                    .putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, settings.downloadVideoSubtitles)
-                    .putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, settings.biliDanmaku.setting)
-                    .apply()
+                prefs.edit {
+                    putString("theme", settings.theme)
+                    putString("accent", settings.accentColor)
+                    putString("listDensity", settings.listDensity)
+                    putString("filenameTemplate", settings.fileNameTemplate)
+                    putBoolean("expandRelated", settings.expandRelatedItems)
+                    putBoolean("xGrouped", !settings.xSortByType)
+                    putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, settings.autoCollectionDirectory)
+                    putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, settings.saveNeteaseLyrics)
+                    putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, settings.embedNeteaseLyrics)
+                    putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, settings.downloadVideoSubtitles)
+                    putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, settings.biliDanmaku.setting)
+                }
                 theme = settings.theme
                 accent = settings.accentColor
                 listDensity = settings.listDensity
@@ -1021,9 +1065,8 @@ class MainActivity : ComponentActivity() {
             val exportBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
                 if (uri != null) transferFile("无法保存配置与清单。") {
                     val settings = createPortableSettings()
-                    val entries = BiliApplication.store.entries.value
                     withContext(Dispatchers.IO) {
-                        val backup = PortableBackup.create(settings, entries)
+                        val backup = PortableBackup.create(settings, BiliApplication.store.snapshot())
                         (contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use { PortableBackup.write(it, backup) }
                     }
                     message = "已导出配置与清单。"
@@ -1738,9 +1781,10 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onReparseTrackChanged = { entry ->
-                                            input = entry.item.canonicalUrl()
+                                            input = entry.item.externalSourceUrl ?: entry.item.canonicalUrl()
                                             navigateToTab(0)
-                                            parseLinks(true)
+                                            if (!entry.reparseAsAudio && entry.item.externalPlatform != null) mode = 1
+                                            parseLinks(preferAudio = entry.reparseAsAudio, forceRefresh = true)
                                         },
                                         onRedownloadOther = { entry -> redownloadHostState.target = entry },
                                         onRedownload = { redownloadCompleted(it) },
@@ -1873,23 +1917,23 @@ class MainActivity : ComponentActivity() {
                                     onXGroupedChange = { checked -> xGrouped = checked; prefs.edit().putBoolean("xGrouped", checked).apply() },
                                     onAutoCollectionDirectoryChange = { checked ->
                                         autoCollectionDirectory = checked
-                                        prefs.edit().putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, checked).apply()
+                                        prefs.edit { putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, checked) }
                                     },
                                     onSaveNeteaseLyricsChange = { enabled ->
                                         saveNeteaseLyrics = enabled
-                                        prefs.edit().putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, enabled).apply()
+                                        prefs.edit { putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, enabled) }
                                     },
                                     onEmbedNeteaseLyricsChange = { enabled ->
                                         embedNeteaseLyrics = enabled
-                                        prefs.edit().putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, enabled).apply()
+                                        prefs.edit { putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, enabled) }
                                     },
                                     onDownloadVideoSubtitlesChange = { enabled ->
                                         downloadVideoSubtitles = enabled
-                                        prefs.edit().putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, enabled).apply()
+                                        prefs.edit { putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, enabled) }
                                     },
                                     onBiliDanmakuFormatChange = { format ->
                                         biliDanmakuFormat = format
-                                        prefs.edit().putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, format.setting).apply()
+                                        prefs.edit { putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, format.setting) }
                                     },
                                     onConcurrentDownloadsChange = { count ->
                                         BiliApplication.engine.configureDownloads { it.copy(concurrentDownloads = count) }
@@ -1905,11 +1949,14 @@ class MainActivity : ComponentActivity() {
                                     onExportBackup = { exportBackupPicker.launch("BiliDownload-backup.json") },
                                     onImportBackup = { importBackupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                                     onPickDirectory = { picker.launch(null) },
-                                    onResetDirectory = { directory = null; prefs.edit().remove("directory").apply() },
+                                    onResetDirectory = {
+                                        directory = null
+                                        prefs.edit { remove("directory") }
+                                    },
                                     onNamingDraftChange = { namingDraft = it },
                                     onSaveNaming = {
                                         namingTemplate = namingDraft
-                                        prefs.edit().putString("filenameTemplate", namingTemplate).apply()
+                                        prefs.edit { putString("filenameTemplate", namingTemplate) }
                                         message = "文件名模板已保存"; messageIsError = false
                                     },
                                     onResetNaming = { namingDraft = FileNaming.DEFAULT },

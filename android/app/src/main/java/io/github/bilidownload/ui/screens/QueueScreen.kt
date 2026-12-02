@@ -61,6 +61,8 @@ private val ActiveTaskStates = setOf("Queued", "Downloading", "Merging")
 private val RetryableTaskStates = setOf("Paused", "Failed")
 private val SessionFailureKinds = setOf("XSession", "YoutubeSession", "NeteaseSession")
 
+private fun trackChangedLabel(entry: DownloadEntry) = if (entry.reparseAsAudio) "重选音轨" else "重新解析"
+
 private fun sessionActionLabel(kind: String?): String = when (kind) {
     "XSession" -> "登录 X"
     "NeteaseSession" -> "登录网易云音乐"
@@ -188,13 +190,11 @@ internal fun QueueScreen(
                     if (completedOnly) {
                         SaltStatusBadge("共 ${visible.size} 项", if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
                         SaltAnimatedAction(
-                            visible = selectionMode || visible.isNotEmpty(),
+                            visible = !selectionMode && visible.isNotEmpty(),
                             startSpacing = 6.dp,
                         ) {
                             SaltTonalButton(
-                                onClick = {
-                                    if (selectionMode) onExitSelection() else onEnterSelection(null)
-                                },
+                                onClick = { onEnterSelection(null) },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(32.dp),
@@ -205,19 +205,7 @@ internal fun QueueScreen(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                AnimatedContent(
-                                    targetState = if (selectionMode) "完成" else "多选",
-                                    transitionSpec = {
-                                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f)))
-                                            .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.88f, animationSpec = tween(100)))
-                                    },
-                                    label = "multiSelectLabel",
-                                ) { label ->
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
+                                Text("多选", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     } else {
@@ -618,7 +606,7 @@ private fun CompactQueueCardContent(
                         SaltAnimatedAction(visible = compactRecovery != null, endSpacing = 2.dp) {
                             when (compactRecovery) {
                                 "reparse" -> SaltIconButton(onClick = onReparseTrackChanged, modifier = Modifier.size(34.dp)) {
-                                    Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重新解析", modifier = Modifier.size(17.dp))
+                                    Icon(painterResource(R.drawable.ic_refresh), contentDescription = trackChangedLabel(entry), modifier = Modifier.size(17.dp))
                                 }
                                 "session" -> SaltIconButton(onClick = onManageSession, modifier = Modifier.size(34.dp)) {
                                     Icon(painterResource(R.drawable.ic_account), contentDescription = "登录", modifier = Modifier.size(17.dp))
@@ -911,7 +899,7 @@ private fun StandardQueueCardContent(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(34.dp),
                             ) {
-                                Text(if (entry.item.x != null) "重新解析" else "重选音轨", style = MaterialTheme.typography.labelMedium)
+                                Text(trackChangedLabel(entry), style = MaterialTheme.typography.labelMedium)
                             }
                         }
                         SaltAnimatedAction(visible = showManageSession, endSpacing = 6.dp) {
@@ -1223,7 +1211,7 @@ private fun ComfortableQueueCardContent(
                                 shape = ComfortableBtnShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text(if (entry.item.x != null) "重新解析 X 帖子" else "重新选择音轨")
+                                Text(trackChangedLabel(entry))
                             }
                         }
                         SaltAnimatedAction(visible = showManageSession, endSpacing = 8.dp) {
@@ -1323,7 +1311,7 @@ fun RedownloadFormatSheet(
     val item = entry.item
     val x = item.x
     val isGif = x?.kind == "gif"
-    val canVideo = item.netease == null && (x == null || x.kind == "video")
+    val canVideo = item.netease == null && item.externalPlatform?.audioOnly != true && (x == null || x.kind == "video")
     val canAudio = item.netease != null || x == null || (x.kind == "video" && x.audio)
     val modeOptions = remember(entry.id) {
         when {

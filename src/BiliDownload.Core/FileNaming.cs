@@ -126,9 +126,9 @@ public static class FileNaming
         for (var n = 0; ; n++)
         {
             var path = Path.Combine(directory, n == 0 ? filename : $"{stem} ({n}){Path.GetExtension(filename)}");
-            if (sidecarExtensions.Any(extension => Path.Exists(Path.ChangeExtension(path, extension)))) continue;
+            if (Path.Exists(path) || sidecarExtensions.Any(extension => Path.Exists(Path.ChangeExtension(path, extension)))) continue;
             try { File.Move(staging, path, false); return path; }
-            catch (IOException) when (File.Exists(path)) { }
+            catch (IOException) when (Path.Exists(path)) { }
         }
     }
 }

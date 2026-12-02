@@ -255,7 +255,6 @@ public sealed partial class QueuePage : Page
             ActiveCountText.Text = $"进行中 {visible.Count(task => QueueBatch.CanApply(task, QueueBatchAction.PauseAll))}";
         var hasFilters = query.Length > 0 || platform != QueuePlatform.All;
         Empty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Tasks.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Tasks.Visibility = visible.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyTitle.Text = hasFilters
             ? (completed ? "没有符合筛选条件的记录" : "没有符合筛选条件的任务")
@@ -296,9 +295,7 @@ public sealed partial class QueuePage : Page
 
     private void UpdateBatchChrome()
     {
-        BatchSelectButton.Visibility = completed && pageTasks.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        BatchSelectButton.IsEnabled = rows.Count > 0 || selectionMode;
-        BatchSelectButton.Content = selectionMode ? "退出多选" : "批量选择";
+        BatchSelectButton.Visibility = completed && rows.Count > 0 && !selectionMode ? Visibility.Visible : Visibility.Collapsed;
         BatchBar.Visibility = completed && selectionMode ? Visibility.Visible : Visibility.Collapsed;
         if (!selectionMode) return;
 
@@ -312,7 +309,7 @@ public sealed partial class QueuePage : Page
 
     private void BatchSelect_Click(object sender, RoutedEventArgs e)
     {
-        if (completed && (rows.Count > 0 || selectionMode)) SetSelectionMode(!selectionMode);
+        if (completed && rows.Count > 0 && !selectionMode) SetSelectionMode(true);
     }
 
     private void BatchExit_Click(object sender, RoutedEventArgs e)
@@ -577,7 +574,7 @@ public sealed partial class QueuePage : Page
     {
         var task = Item(sender);
         var audio = task.AudioOutput != null || task.Item.X == null && task.Item.ExternalPlatform == null;
-        await App.Main.ReparseAsync(task.Item.ExternalSourceUrl ?? task.Item.CanonicalPageUrl(), audio);
+        await App.Main.ReparseAsync(task.Item.ExternalSourceUrl ?? task.Item.CanonicalPageUrl(), audio, forceRefresh: true);
     }
 
     private async void RedownloadOther_Click(object sender, RoutedEventArgs e)

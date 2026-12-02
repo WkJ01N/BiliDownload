@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +119,10 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         ensureLoadedLocked()
         return mutable.value.firstOrNull { it.id == id }
     }
+    @Synchronized internal fun snapshot(): List<DownloadEntry> {
+        ensureLoadedLocked()
+        return mutable.value
+    }
     @Synchronized fun update(id: String, change: (DownloadEntry) -> DownloadEntry) { get(id)?.let { put(change(it)) } }
 
     @Synchronized internal fun applyBatch(action: QueueBatchAction, ids: Set<String>? = null): List<DownloadEntry> {
@@ -135,16 +140,11 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
 
     private fun applyBatchLocked(updates: Map<String, DownloadEntry?>) {
         if (updates.isEmpty()) return
-        val database = writableDatabase
-        database.beginTransaction()
-        try {
+        writableDatabase.transaction {
             for ((id, entry) in updates) {
                 if (entry != null) persistLocked(entry)
-                else database.delete("tasks", "id = ?", arrayOf(id))
+                else delete("tasks", "id = ?", arrayOf(id))
             }
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
         }
         for ((id, entry) in updates) if (entry == null) lastPersistedAt.remove(id)
         mutable.value = mutable.value.mapNotNull { if (it.id in updates) updates[it.id] else it }

@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using Microsoft.Data.Sqlite;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -46,6 +47,82 @@ public sealed class CoreTests
             Assert.Equal(DownloadState.Paused, Assert.Single(store.Load()).State);
         }
         finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task StoreKeepsPreUpgradeTasksInTheExistingDatabase()
+    {
+        var directory = Temp();
+        var id = Guid.NewGuid();
+        try
+        {
+            var database = new SqliteConnectionStringBuilder { DataSource = Path.Combine(directory, "tasks.db") };
+            using (var fixture = new SqliteConnection(database.ToString()))
+            {
+                fixture.Open();
+                using var insert = fixture.CreateCommand();
+                insert.CommandText = """
+                    CREATE TABLE tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                    INSERT INTO tasks (id, data) VALUES ($id, $data);
+                    """;
+                insert.Parameters.AddWithValue("$id", id.ToString());
+                insert.Parameters.AddWithValue("$data", $$"""
+                    {
+                      "Id": "{{id}}",
+                      "Item": {
+                        "Id": "ne:42", "Title": "旧版歌曲", "PartTitle": "旧版歌手", "Cover": "",
+                        "Kind": 0, "Aid": 0, "Bvid": "", "Cid": 0, "EpisodeId": 0, "Index": 1,
+                        "PageUrl": "https://music.163.com/song?id=42", "PartCount": 1,
+                        "Netease": {"SongId": "42", "Artist": "旧版歌手", "Album": "旧版专辑", "CoverUrl": "", "DurationMs": 60000, "MaxBitrate": 320000, "Fee": 0}
+                      },
+                      "Quality": 320, "Directory": "D:/Music", "State": 4, "Progress": 100,
+                      "Message": "下载完成", "FilePath": "D:/Music/旧版歌曲.mp3",
+                      "CreatedAt": "2024-03-21T02:00:00+00:00", "FinalFileName": "旧版歌曲.mp3"
+                    }
+                    """);
+                insert.ExecuteNonQuery();
+            }
+
+            var store = new TaskStore(directory);
+            var legacy = Assert.Single(store.Load());
+            Assert.Equal(id, legacy.Id);
+            Assert.Equal(DownloadState.Completed, legacy.State);
+            Assert.Equal("D:/Music/旧版歌曲.mp3", legacy.FilePath);
+            Assert.Equal("旧版歌手", legacy.Item.Netease?.Artist);
+            Assert.Null(legacy.Item.CollectionTitle);
+            Assert.Null(legacy.Item.SourceTags);
+            Assert.Null(legacy.Item.ExternalPlatform);
+            Assert.Null(legacy.Item.ExternalSourceUrl);
+            Assert.Null(legacy.Transfer);
+
+            var updated = legacy with { Message = "已完成", Item = legacy.Item with { CollectionTitle = "合集" } };
+            await store.SaveAsync(updated);
+            Assert.Equal(updated, Assert.Single(new TaskStore(directory).Load()));
+        }
+        finally { SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public void SettingsKeepPreUpgradePreferencesAndSupplyNewDefaults()
+    {
+        var legacy = JsonSerializer.Deserialize<AppSettings>("""
+            {"DownloadDirectory":"D:/Videos","Theme":"Dark","MonitorClipboard":false,
+             "FileNameTemplate":"{title}-{index}","LastParsedInput":"av123","ClipboardBehaviorVersion":1}
+            """)!;
+
+        Assert.Equal("D:/Videos", legacy.DownloadDirectory);
+        Assert.Equal("Dark", legacy.Theme);
+        Assert.False(legacy.MonitorClipboard);
+        Assert.Equal("{title}-{index}", legacy.FileNameTemplate);
+        Assert.Equal("av123", legacy.LastParsedInput);
+        Assert.Equal(2, legacy.ConcurrentDownloads);
+        Assert.Equal(0, legacy.TaskSpeedLimitKbPerSecond);
+        Assert.Equal(NetworkSettings.Default, legacy.EffectiveNetwork);
+        Assert.Equal(BiliDanmakuFormat.Disabled, legacy.BiliDanmaku);
+        Assert.False(legacy.AutoCollectionDirectory);
+        Assert.False(legacy.SaveNeteaseLyrics);
+        Assert.False(legacy.EmbedNeteaseLyrics);
+        Assert.False(legacy.DownloadVideoSubtitles);
     }
     [Fact] public async Task DownloaderRestartsWhenRangeIgnored()
     {

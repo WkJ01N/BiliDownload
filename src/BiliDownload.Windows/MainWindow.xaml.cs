@@ -299,11 +299,11 @@ public sealed partial class MainWindow : Window
             ContentFrame.Navigate(typeof(SettingsPage), null, SlideTransitionTo(3));
     }
     public void OpenAudioSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectFullFfmpeg(); }
-    public async Task ReparseAsync(string url, bool audio)
+    public async Task ReparseAsync(string url, bool audio, bool forceRefresh = false)
     {
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
         if (ContentFrame.Content is not HomePage) ContentFrame.Navigate(typeof(HomePage), null, SlideTransitionTo(0));
-        await ((HomePage)ContentFrame.Content).ReparseAsync(url, audio);
+        await ((HomePage)ContentFrame.Content).ReparseAsync(url, audio, forceRefresh);
     }
 
     internal Task OpenImportedLinksAsync(IReadOnlyList<string> links)

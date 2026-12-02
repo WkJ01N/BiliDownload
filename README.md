@@ -1,43 +1,33 @@
 # BiliDownload
 
-跨平台媒体下载工具，支持 **B 站**、**YouTube / YouTube Music**、**网易云音乐**、**X（Twitter）**、**SoundCloud**、**抖音**和**小红书**。Windows 端基于 C# / .NET 10 / WinUI 3，Android 端基于 Kotlin / Jetpack Compose，无遥测、无开机自启。
+跨平台媒体下载工具，支持 **B 站**、**YouTube / YouTube Music**、**网易云音乐**、**X（Twitter）**、**SoundCloud**、**抖音**和**小红书**。Windows 端基于 C# / .NET 10 / WinUI 3，Android 端基于 Kotlin / Jetpack Compose。
 
 ## 核心功能
 
-- **多平台解析**：支持 B 站投稿、多 P、番剧、课程与 `b23.tv` 短链；YouTube 视频、Shorts、直播回放（`youtube.com/live/...`）、播放列表与 YouTube Music；网易云音乐歌曲、专辑、歌单、歌手页与 `163cn.tv` 短链（含需 VIP 的音质档位）；X 帖子图文、视频及动图（可选 MP4 / 循环 GIF，正文保存为 Markdown）。
-- **SoundCloud、抖音和小红书**复用下载组件，支持分享短链。SoundCloud 曲目默认下载音频并写入可用的标题、歌手和封面。抖音视频和含视频的小红书笔记可下载视频或导出音频。
-- **视频与音频下载**：优先提供兼容的 H.264 + AAC（MP4）组合，支持最高画质上限选择；仅音频模式下支持原音导出（M4A / Ogg Opus / FLAC）及 MP3 转码，并自动写入音乐标签与封面。网易云音乐支持标准 / 高品 / 极高 / 无损 / Hi-Res / 母带档位，会按账号权限与曲目版权自动降级。
-- **本地加密音频解锁**：支持 `.ncm`、网易云 `.uc` 缓存、QMCv1 和带内嵌密钥的 QMCv2（如 `.mflac`、`.mgg`）、`.tkm`、`.bkc*`、`.kwm`、`.xm`，以及酷狗 v3（密钥槽 1）的 `.kgm`、`.kgma`、`.vpr`。在解析页选择文件，解锁后的音频保存到下载目录。NCM 可还原封面和标题、歌手、专辑标签。
-- **内置账号登录**：B 站、YouTube、网易云音乐、X 均支持应用内登录（本地加密存储），同时保留 `cookies.txt` 导入作为备选。
-- **队列与文件管理**：下载队列与已完成列表分离；已完成支持多选批量分享/复制/删除，移除任务时可勾选同步删除本地文件；支持自定义文件名模板、变量插入与三档列表显示密度。
-
-## v0.4.4 主要变化
-
-- **链接缓存与记录重下其他格式（双端）**：解析页清空或修改链接后仍可直接切换格式并下载已识别视频，并支持一键填回上次链接；下载队列与已完成记录均缓存源链接，新增原地「其他格式」选择面板，可直接为同一视频另存其他画质、原音、MP3 或动图，或一键在解析页打开。
-- **Android 120Hz 流畅度与按压动效修复**：修复 `LazyColumn` 内下载项按钮快速点击时无弹性按压动画的问题；根治视频卡展开、队列多选切换与折叠面板末端跳变，将顶部提示升级为无页面位移的浮层动画，优化分段器滑块重组并主动请求高刷显示。
-- **内置网页登录、毛玻璃模糊与瘦身**：持续保留 B 站 / YouTube / X 应用内直连登录、YouTube 常驻预热缓存、Android 底栏两阶段离屏毛玻璃模糊、分级设置子页与 R8 + ABI 分包。
+- **多平台解析**覆盖 B 站投稿、多 P、番剧、课程、收藏夹、合集和 UP 主投稿，以及 YouTube 视频、Shorts、直播回放、播放列表和 YouTube Music。网易云支持歌曲、专辑、歌单、歌手链接，以及站内搜索单曲、专辑和歌单。X 支持帖子图文、视频和动图，正文可保存为 Markdown。
+- **SoundCloud、抖音和小红书**复用 yt-dlp 下载组件，支持分享短链。SoundCloud 曲目默认导出音频。抖音视频和含视频的小红书笔记可下载视频或导出音频，优先选择可用的兼容无水印流。
+- **下载与附加文件**支持按画质选择、原音或 MP3 导出、音乐标签和封面。网易云歌曲可导出或内嵌双语歌词，B 站和 YouTube 可保存外挂字幕，B 站可保存 XML 或 ASS 弹幕。网易云提供标准至母带音质档位，实际音质受歌曲与账号权限限制。
+- **队列与文件管理**支持实时速度和剩余时间、并发数和单任务限速、搜索和平台筛选，以及暂停、恢复和重试等批量操作。已完成记录可检查本地文件状态、重新下载或另存其他格式。命名模板可使用歌手、专辑、平台及音质或画质，并可按合集、歌单或专辑自动建目录。
+- **音频工具箱**可批量解锁 `.ncm`、`.uc`、QMCv1、带内嵌密钥的 QMCv2（如 `.mflac`、`.mgg`）、`.tkm`、`.bkc*`、`.kwm`、`.xm` 和酷狗 v3 密钥槽 1 的 `.kgm`、`.kgma`、`.vpr`。另支持本地 MP3、FLAC、M4A、WAV、OGG 转码、标签和封面编辑，以及可选的 ReplayGain 写入。Windows 解析页支持拖入链接、加密音频或含加密音频的目录。
+- **账号、网络与迁移**支持 B 站、YouTube、网易云和 X 账号会话、自定义 HTTP 或 SOCKS5 代理、可选网易云 `X-Real-IP`、TXT 批量导入和跨端配置清单。JSON 备份只收录可迁移偏好和规范化的源链接，排除会话、密钥和本机文件路径。 [配置清单 JSON Schema](docs/portable-backup.schema.json)
 
 ## 运行说明
 
-- **Windows 10 22H2 / Windows 11 x64** 支持安装器与便携包，数据保存在 `%LOCALAPPDATA%/BiliDownload`。首次使用基于 yt-dlp 的平台或完整音频转码时，可在设置中下载对应组件。
+- **Windows 10 22H2 / Windows 11 x64** 支持安装器与便携包，数据保存在 `%LOCALAPPDATA%/BiliDownload`。首次使用基于 yt-dlp 的平台或完整音频转码时，可在设置中下载对应组件。网易云支持扫码登录及网页登录。大文件下载支持 Range 续传。
 - **Android 10+** 优先安装 `arm64-v8a` Release APK。视频默认保存至 `Movies/BiliDownload`，音频默认保存至 `Music/BiliDownload`。首次解析基于 yt-dlp 的平台时，按应用内提示下载解析组件。
 
 ## 构建与测试
 
+下列离线命令从仓库根目录运行。需预先准备 NuGet 和 Gradle 缓存、Android SDK 36、JDK 及项目所需的本机媒体构建输入。本分支以 JDK 25 验证。
+
 ```powershell
-# 核心与 Python 引擎测试
-dotnet test tests/BiliDownload.Tests/BiliDownload.Tests.csproj
+dotnet test tests/BiliDownload.Tests/BiliDownload.Tests.csproj --no-restore
 python -B -m unittest discover -s tests/youtube
-
-# 构建 Windows 安装器与便携包（需 .NET 10 SDK、PowerShell 7 与 MSVC）
-./scripts/build-windows.ps1
+dotnet build src/BiliDownload.Windows/BiliDownload.Windows.csproj -c Release -r win-x64 -p:Platform=x64 --no-restore
+android\gradlew.bat -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --offline --no-daemon --console=plain
 ```
 
-```bash
-# Android 测试、Lint 与 Release 分包（需 JDK 21、SDK 36 与已编译的 audio jniLibs）
-cd android
-./gradlew testDebugUnitTest lintDebug assembleRelease
-```
+Windows 安装器和便携包通过 `./scripts/build-windows.ps1` 另行打包。Android APK 位于 `android/app/build/outputs/apk/`。
 
 ## 协议与参考
 

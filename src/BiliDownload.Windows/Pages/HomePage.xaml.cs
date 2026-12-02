@@ -97,11 +97,11 @@ public sealed partial class HomePage : Page
         });
     }
 
-    public async Task ReparseAsync(string url, bool audio)
+    public async Task ReparseAsync(string url, bool audio, bool forceRefresh = false)
     {
         SetSearchMode(false);
         LinkInput.Text = url;
-        await ParseAsync(false);
+        await ParseAsync(false, preserveSelection: !forceRefresh, forceRefresh: forceRefresh);
         if (audio && !searchMode) ModeBox.SelectedIndex = 2;
     }
 

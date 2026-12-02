@@ -112,6 +112,28 @@ public class FileNamingTests {
             Assert.True(File.Exists(Path.Combine(dir,"视频 (8).mp4")));
         } finally { Directory.Delete(dir, true); }
     }
+    [Fact]
+    public void MoveUniqueSkipsDirectoriesAndExistingSidecars()
+    {
+        var directory = Directory.CreateTempSubdirectory("bili-file-names-");
+        try
+        {
+            var existingDirectory = directory.CreateSubdirectory("视频.mp4").FullName;
+            var existingSubtitle = Path.Combine(directory.FullName, "视频 (1).srt");
+            var staging = Path.Combine(directory.FullName, "staging.tmp");
+            File.WriteAllText(existingSubtitle, "已有字幕");
+            File.WriteAllText(staging, "视频数据");
+
+            var actualPath = FileNaming.MoveUnique(staging, directory.FullName, "视频.mp4", [".srt"]);
+
+            Assert.Equal(Path.Combine(directory.FullName, "视频 (2).mp4"), actualPath);
+            Assert.Equal("视频数据", File.ReadAllText(actualPath));
+            Assert.Equal("已有字幕", File.ReadAllText(existingSubtitle));
+            Assert.True(Directory.Exists(existingDirectory));
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact] public async Task TaskSnapshotAndOldRecordsRemainCompatible() {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try {

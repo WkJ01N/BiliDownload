@@ -3,6 +3,7 @@ package io.github.bilidownload
 import android.content.Context
 import android.media.MediaMuxer
 import android.net.Uri
+import androidx.core.content.edit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,9 +38,9 @@ class DownloadEngine(private val context: Context) {
         synchronized(settings) {
             val next = change(settings.value).normalized()
             if (next == settings.value) return
-            val edit = preferences.edit()
-            next.save { key, value -> edit.putInt(key, value) }
-            edit.apply()
+            preferences.edit {
+                next.save { key, value -> putInt(key, value) }
+            }
             settings.value = next
             limit.resize(next.concurrentDownloads)
         }

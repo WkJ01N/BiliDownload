@@ -1,8 +1,8 @@
 package io.github.bilidownload
 
 import android.content.ContentResolver
-import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,7 +20,7 @@ internal enum class CompletedFileState { Available, Missing, Unknown }
 
 internal class CompletedFileProbe(private val contentExists: (String) -> Boolean?) {
     constructor(resolver: ContentResolver) : this({ location ->
-        val uri = Uri.parse(location)
+        val uri = location.toUri()
         if (uri.authority == "media") {
             // A MediaStore row can remain after the underlying file disappears.
             resolver.openFileDescriptor(uri, "r")?.use { true }
