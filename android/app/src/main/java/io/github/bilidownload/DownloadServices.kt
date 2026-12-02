@@ -12,8 +12,16 @@ import java.util.concurrent.ConcurrentHashMap
 
 object DownloadActions {
     fun schedule(context: Context, entry: DownloadEntry) {
-        BiliApplication.store.put(entry.copy(state = "Queued", message = "等待下载", failureKind = null))
-        startScheduledJob(context, entry)
+        val store = BiliApplication.store
+        val previous = store.get(entry.id)
+        val collectionDirectory = if (previous != null) previous.collectionDirectory
+            else if (context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                    .getBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, false)) FileNaming.collectionDirectoryName(entry.item)
+            else null
+        val queued = entry.copy(state = "Queued", message = "等待下载", failureKind = null,
+            collectionDirectory = collectionDirectory)
+        store.put(queued)
+        startScheduledJob(context, queued)
     }
 
     private fun startScheduledJob(context: Context, entry: DownloadEntry) {

@@ -19,14 +19,31 @@ public sealed partial class SettingsPage : Page
     private bool initialized;
     private bool syncingControls;
     public sealed record NamingVariable(string Label, string Token);
+    private static readonly MediaItem VideoNamingSample = new("video:123", "示例视频", "第二部分", "", MediaKind.Video,
+        1, "BV1xx411c7mD", 123, 0, 2, "", 3);
+    private static readonly MediaItem MusicNamingSample = new("ne:123", "示例歌曲", "", "", MediaKind.Video,
+        0, "", 0, 0, 2, "", 3, PlaylistId: "ne:album:1",
+        Netease: new NeteaseSong("123", "示例歌手", "示例专辑", "", 0, 999, 0));
 
     public SettingsPage()
     {
         InitializeComponent();
         var settings = App.Services.Settings;
         VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.4.4"}";
-        var labels = new[] { "默认名称", "标题", "分项标题", "序号", "BV号", "编号" };
-        NamingVariables.ItemsSource = FileNaming.Variables.Select((v, i) => new NamingVariable(labels[i], "{" + v + "}"));
+        NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
+        {
+            "name" => "默认名称",
+            "title" => "标题",
+            "part" => "分项标题",
+            "index" => "序号",
+            "bvid" => "BV号",
+            "id" => "编号",
+            "artist" => "歌手",
+            "album" => "专辑",
+            "platform" => "平台",
+            "quality" => "画质 / 音质",
+            _ => variable,
+        }, "{" + variable + "}"));
         NamingTemplate.Text = settings.FileNameTemplate;
         CloseBehaviorBox.SelectedValue = settings.CloseBehavior;
         DirectoryBox.Text = settings.DownloadDirectory;
@@ -37,6 +54,7 @@ public sealed partial class SettingsPage : Page
         selectedDensity = settings.EffectiveListDensity;
         AutoDownloadSwitch.IsOn = settings.AutoDownloadOnNotificationClick;
         ExpandRelatedSwitch.IsOn = settings.ExpandRelatedItems;
+        AutoCollectionDirectorySwitch.IsOn = settings.AutoCollectionDirectory;
         SaveNeteaseLyricsSwitch.IsOn = settings.SaveNeteaseLyrics;
         EmbedNeteaseLyricsSwitch.IsOn = settings.EmbedNeteaseLyrics;
         DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
@@ -194,6 +212,15 @@ public sealed partial class SettingsPage : Page
             ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
             StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
         });
+    }
+
+    private void AutoCollectionDirectory_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        PersistInstant(settings => settings with { AutoCollectionDirectory = AutoCollectionDirectorySwitch.IsOn });
+        syncingControls = true;
+        AutoCollectionDirectorySwitch.IsOn = App.Services.Settings.AutoCollectionDirectory;
+        syncingControls = false;
     }
 
     private void DownloadExtras_Changed(object sender, RoutedEventArgs e)
@@ -685,6 +712,7 @@ public sealed partial class SettingsPage : Page
                 Theme = selectedTheme,
                 AutoDownloadOnNotificationClick = AutoDownloadSwitch.IsOn,
                 ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
+                AutoCollectionDirectory = AutoCollectionDirectorySwitch.IsOn,
                 FileNameTemplate = NamingTemplate.Text,
                 XSortByType = XLayout.SelectedIndex == 1,
                 CloseBehavior = CloseBehaviorBox.SelectedValue as string ?? "Ask",
@@ -699,17 +727,26 @@ public sealed partial class SettingsPage : Page
     }
 
     private void Naming_Changed(object sender, TextChangedEventArgs e) => UpdateNamingPreview();
+    private void NamingPreviewSample_Changed(object sender, SelectionChangedEventArgs e) => UpdateNamingPreview();
     private void UpdateNamingPreview()
     {
-        if (NamingPreview == null) return;
-        try { NamingPreview.Text = "预览：" + FileNaming.Render(new("video:123", "示例视频", "第二部分", "", MediaKind.Video, 1, "BV1xx411c7mD", 123, 0, 2, "", 3), NamingTemplate.Text); }
+        if (NamingPreview == null || NamingPreviewSample == null) return;
+        var music = NamingPreviewSample.SelectedIndex == 1;
+        try
+        {
+            NamingPreview.Text = "预览：" + FileNaming.Render(music ? MusicNamingSample : VideoNamingSample,
+                NamingTemplate.Text, extension: music ? ".flac" : ".mp4", quality: music ? 999 : 80);
+        }
         catch (BiliException ex) { NamingPreview.Text = ex.Message; }
     }
 
     private void InsertVariable_Click(object sender, RoutedEventArgs e)
     {
         var start = NamingTemplate.SelectionStart;
-        NamingTemplate.Text = NamingTemplate.Text.Insert(start, (string)((Button)sender).Tag);
+        var token = (string)((Button)sender).Tag;
+        NamingTemplate.Text = NamingTemplate.Text.Remove(start, NamingTemplate.SelectionLength).Insert(start, token);
+        NamingTemplate.Focus(FocusState.Programmatic);
+        NamingTemplate.Select(start + token.Length, 0);
     }
 
     private void ResetNaming_Click(object sender, RoutedEventArgs e) => NamingTemplate.Text = FileNaming.DefaultTemplate;

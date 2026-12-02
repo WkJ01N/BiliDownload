@@ -949,21 +949,23 @@ public sealed class NeteaseTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
     public async Task DownloadQueueNeteaseDowngradePublishesOptionalLyricsWithActualAudioName(
-        bool saveLyrics, bool embedLyrics, bool failLyrics)
+        bool saveLyrics, bool embedLyrics, bool failLyrics, bool groupCollections)
     {
         var root = Path.Combine(Path.GetTempPath(), "netease-queue-" + Guid.NewGuid().ToString("N"));
-        var outputDir = Path.Combine(root, "out");
+        var downloadRoot = Path.Combine(root, "out");
+        var outputDir = groupCollections ? Path.Combine(downloadRoot, "歌单_现场_录音") : downloadRoot;
         Directory.CreateDirectory(root);
         try
         {
             const string lyrics = "[00:01.23]晴天\n[00:01.23]晴朗的一天\n";
-            var item = SongItem(999000);
+            var item = SongItem(999000, playlistId: "ne:playlist:123") with { CollectionTitle = "歌单:现场/录音" };
             var mp3Bytes = MinimalMp3();
             var existingSidecar = Path.Combine(outputDir, "周杰伦 - 晴天.lrc");
             if (saveLyrics)
@@ -988,9 +990,10 @@ public sealed class NeteaseTests
             var router = new MediaRouter(bili, new YoutubeEngine(() => null, "bridge.py", () => null), () => false);
             await using var queue = new DownloadQueue(router, new TaskStore(root), Path.Combine(root, "cache"),
                 () => Path.Combine(root, "missing-ffmpeg.exe"), stubNetease,
-                () => new AppSettings(outputDir, SaveNeteaseLyrics: saveLyrics, EmbedNeteaseLyrics: embedLyrics));
+                () => new AppSettings(downloadRoot, SaveNeteaseLyrics: saveLyrics, EmbedNeteaseLyrics: embedLyrics,
+                    AutoCollectionDirectory: groupCollections));
             var flacOutput = new AudioOutput(NeteaseQuality.TrackFor(item, 999), 0);
-            await queue.AddAsync([item], 999, outputDir,
+            await queue.AddAsync([item], 999, downloadRoot,
                 new Dictionary<string, string> { [item.Id] = "周杰伦 - 晴天.flac" },
                 flacOutput.Track.Id, flacOutput);
 
@@ -1005,6 +1008,8 @@ public sealed class NeteaseTests
             Assert.NotNull(task);
             Assert.Equal(DownloadState.Completed, task!.State);
             Assert.NotNull(task.FilePath);
+            Assert.Equal(outputDir, task.Directory);
+            Assert.Equal(outputDir, Path.GetDirectoryName(task.FilePath));
             Assert.EndsWith(".mp3", task.FilePath!, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(task.FilePath));
             Assert.Equal(saveLyrics || embedLyrics ? 1 : 0, Volatile.Read(ref lyricRequests));

@@ -56,9 +56,10 @@ internal class MediaPublisher(private val context: Context) {
 
     suspend fun publish(file: File, requested: String, mime: String, destination: XDestination?, x: XContent?,
                         tree: String? = if (destination != null) destination.tree else selectedTree(),
-                        sidecar: MediaSidecar? = null, onSaved: (Uri) -> Unit = {}): Uri {
+                        sidecar: MediaSidecar? = null, collectionDirectory: String? = null,
+                        onSaved: (Uri) -> Unit = {}): Uri {
         val (target, slot, sidecarKey) = synchronized(reservations) {
-            val target = resolveDestination(mime, destination, x, tree)
+            val target = resolveDestination(mime, destination, x, tree, collectionDirectory)
             val occupied = occupiedNames(target)
             val sidecars = if (sidecar != null && target.parent == null) {
                 runCatching { occupiedNames(target.copy(collection = sidecarCollection)) }.getOrDefault(occupied)
@@ -133,7 +134,8 @@ internal class MediaPublisher(private val context: Context) {
         }
     }
 
-    private fun resolveDestination(mime: String, destination: XDestination?, x: XContent?, tree: String?): Destination {
+    private fun resolveDestination(mime: String, destination: XDestination?, x: XContent?, tree: String?,
+                                   collectionDirectory: String?): Destination {
         val folder = when {
             mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
             mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
@@ -141,17 +143,22 @@ internal class MediaPublisher(private val context: Context) {
             else -> Environment.DIRECTORY_DOWNLOADS
         }
         val postFolder = if (destination?.grouped == true && x != null) Links.safeName(x.handle + "-" + x.postId) else null
+        val group = if (destination == null && x == null) collectionDirectory?.let(FileNaming::safeDirectoryName) else null
         val collection = when {
             postFolder != null || folder == Environment.DIRECTORY_DOWNLOADS -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
             folder == Environment.DIRECTORY_MUSIC -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             folder == Environment.DIRECTORY_PICTURES -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             else -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
-        val directory = if (postFolder == null) "$folder/BiliDownload" else "${Environment.DIRECTORY_DOWNLOADS}/BiliDownload/$postFolder"
+        val directory = when {
+            postFolder != null -> "${Environment.DIRECTORY_DOWNLOADS}/BiliDownload/$postFolder"
+            group != null -> "$folder/BiliDownload/$group"
+            else -> "$folder/BiliDownload"
+        }
         val parent = tree?.let {
             val root = DocumentFile.fromTreeUri(context, Uri.parse(it)) ?: throw IOException("目录不可用")
-            if (destination == null) root else {
-                val child = postFolder ?: folder
+            val child = if (destination != null) postFolder ?: folder else group
+            if (child == null) root else {
                 (root.findFile(child) ?: root.createDirectory(child))?.takeIf { it.isDirectory }
                     ?: throw IOException("无法创建子目录")
             }

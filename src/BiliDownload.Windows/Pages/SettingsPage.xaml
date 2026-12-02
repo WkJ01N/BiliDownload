@@ -509,11 +509,36 @@
 
                 <Border Style="{StaticResource SaltInsetDividerStyle}"/>
 
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="合集 / 歌单 / 专辑自动建子目录" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <ToggleSwitch x:Name="AutoCollectionDirectorySwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="AutoCollectionDirectorySwitch"
+                                AutomationProperties.Name="合集 / 歌单 / 专辑自动建子目录" Toggled="AutoCollectionDirectory_Changed"/>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+
                 <StackPanel Padding="18,16" Spacing="12">
                   <TextBox x:Name="NamingTemplate" AutomationProperties.AutomationId="NamingTemplate"
                            Header="默认文件名模板" TextChanged="Naming_Changed"/>
                   <Border Style="{StaticResource SaltSubCardStyle}">
-                    <TextBlock x:Name="NamingPreview" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                    <Grid ColumnSpacing="10">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock x:Name="NamingPreview" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                      <ComboBox x:Name="NamingPreviewSample" Grid.Column="1" SelectedIndex="0" VerticalAlignment="Center"
+                                AutomationProperties.AutomationId="NamingPreviewSample" AutomationProperties.Name="预览样例"
+                                SelectionChanged="NamingPreviewSample_Changed">
+                        <ComboBoxItem Content="视频样例"/>
+                        <ComboBoxItem Content="音乐样例"/>
+                      </ComboBox>
+                    </Grid>
                   </Border>
                   <Expander Header="插入命名变量" HorizontalAlignment="Stretch" CornerRadius="10">
                     <ItemsControl x:Name="NamingVariables">

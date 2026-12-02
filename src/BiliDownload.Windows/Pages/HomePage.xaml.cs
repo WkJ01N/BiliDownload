@@ -149,8 +149,23 @@ public sealed partial class HomePage : Page
         return new(Pick(item) ?? throw new BiliException("当前没有可用音轨。"), Rate);
     }
 
-    private string NameFor(MediaItem item) => FileNaming.Render(item, App.Services.Settings.FileNameTemplate, names.GetValueOrDefault(item.Id),
-        Extension(item));
+    private string NameFor(MediaItem item)
+    {
+        if (AudioMode(item))
+        {
+            int? quality = item.Netease != null ? NeteaseCode(item) : null;
+            var track = quality is { } code ? NeteaseQuality.TrackFor(item, code) : Pick(item);
+            var audio = track == null ? null : new AudioOutput(track, Rate);
+            return NameFor(item, audio?.Extension ?? (Rate > 0 ? ".mp3" : ".m4a"), quality, audio);
+        }
+
+        var videoQuality = VideoQuality(item) && QualityBox.SelectedItem is MediaVariant limit &&
+            estimates.TryGetValue(item.Id, out var variants) ? AtMost(variants, limit, item)?.Quality : null;
+        return NameFor(item, Extension(item), videoQuality);
+    }
+
+    private string NameFor(MediaItem item, string extension, int? quality, AudioOutput? audio = null) =>
+        FileNaming.Render(item, App.Services.Settings.FileNameTemplate, names.GetValueOrDefault(item.Id), extension, quality, audio);
 
     private void GifFormat_Click(object sender, RoutedEventArgs e)
     {
@@ -620,7 +635,7 @@ public sealed partial class HomePage : Page
         DownloadButton.IsEnabled = false;
         try
         {
-            var pending = new List<(MediaItem Item, int Quality, string? Format, AudioOutput? Audio)>();
+            var pending = new List<(MediaItem Item, int Quality, string? Format, AudioOutput? Audio, int? NamingQuality)>();
             foreach (var item in selected)
             {
                 if (AudioMode(item))
@@ -628,14 +643,15 @@ public sealed partial class HomePage : Page
                     var audio = await AudioForAsync(item, default);
                     if (audio.Track.Mixed && navigate) { Show(audio.Summary + "，请确认后下载。", InfoBarSeverity.Warning); return; }
                     if (item.Netease == null) await AudioExporter.CheckAsync(App.Services.ResolveFfmpeg(), audio, default);
-                    pending.Add((item, item.Netease != null ? NeteaseCode(item) : 0, audio.Track.Id, audio));
+                    int? quality = item.Netease != null ? NeteaseCode(item) : null;
+                    pending.Add((item, quality ?? 0, audio.Track.Id, audio, quality));
                 }
                 else
                 {
                     if (item.X is { } x && x.Kind != "video")
                     {
                         if (x.Kind == "gif" && gifExports.Contains(item.Id)) await AudioExporter.CheckGifAsync(App.Services.ResolveFfmpeg(), default);
-                        pending.Add((item with { X = x with { ExportGif = x.Kind == "gif" && gifExports.Contains(item.Id) } }, 0, null, null));
+                        pending.Add((item with { X = x with { ExportGif = x.Kind == "gif" && gifExports.Contains(item.Id) } }, 0, null, null, null));
                         continue;
                     }
                     try { if (item.X == null) await MediaDownloader.CheckFfmpegAsync(App.Services.ResolveFfmpeg(), default); }
@@ -643,7 +659,8 @@ public sealed partial class HomePage : Page
                     if (QualityBox.SelectedItem is not MediaVariant quality) throw new BiliException("请选择可用画质，或切换到音频。");
                     if (!estimates.TryGetValue(item.Id, out var variants)) variants = await App.Services.Media.GetVariantsAsync(item);
                     var actual = AtMost(variants, quality, item) ?? throw new BiliException("所选画质下没有兼容格式：" + item.Title);
-                    pending.Add((item, item.X == null && item.YoutubeId == null && quality.FormatId == null ? quality.Quality : actual.Quality, actual.FormatId, null));
+                    pending.Add((item, item.X == null && item.YoutubeId == null && quality.FormatId == null ? quality.Quality : actual.Quality,
+                        actual.FormatId, null, actual.Quality));
                 }
             }
             if (App.Main.IsExiting) return;
@@ -660,7 +677,10 @@ public sealed partial class HomePage : Page
                             s.Audio?.Mp3Kbps == t.AudioOutput?.Mp3Kbps)).Select(t => t.Id.ToString()).ToArray();
                     item = item with { X = doc with { Related = related } };
                 }
-                await App.Services.Queue.AddAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = NameFor(item) }, task.Format, task.Audio, allowCompletedDuplicate: true);
+                var extension = task.Audio?.Extension ?? item.X?.OutputExtension ?? ".mp4";
+                var fileName = FileNaming.Render(item, settings.FileNameTemplate, names.GetValueOrDefault(item.Id), extension,
+                    task.NamingQuality, task.Audio);
+                await App.Services.Queue.AddAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName }, task.Format, task.Audio, allowCompletedDuplicate: true);
             }
             Show("已加入下载队列", InfoBarSeverity.Success);
             if (navigate) App.Main.OpenQueue();
@@ -765,13 +785,16 @@ public sealed partial class HomePage : Page
                     row.AudioChoice = row.Item.Netease != null
                         ? "音质：" + ((QualityBox.SelectedItem as MediaVariant)?.Label ?? "自动")
                         : trackIds.ContainsKey(row.Id) ? "音质：" + audio.Track.Codec : "音质：自动最高";
-                    row.SizeText = audio.Summary; row.FileName = NameFor(row.Item); bytes = audio.EstimatedBytes;
+                    row.SizeText = audio.Summary;
+                    row.FileName = NameFor(row.Item, audio.Extension, row.Item.Netease != null ? NeteaseCode(row.Item) : null, audio);
+                    bytes = audio.EstimatedBytes;
                 }
                 else
                 {
                     if (!estimates.TryGetValue(row.Id, out var variants)) { variants = await App.Services.Media.GetVariantsAsync(row.Item, ct); ct.ThrowIfCancellationRequested(); estimates[row.Id] = variants; }
                     var actual = QualityBox.SelectedItem is MediaVariant limit ? AtMost(variants, limit, row.Item) : null;
                     row.SizeText = actual == null ? "无兼容画质，可选择音频" : actual.DisplayLabel;
+                    row.FileName = NameFor(row.Item, Extension(row.Item), actual?.Quality);
                     ready &= actual != null; bytes = actual?.EstimatedBytes;
                 }
                 if (bytes is > 0) total += bytes.Value; else unknown++;

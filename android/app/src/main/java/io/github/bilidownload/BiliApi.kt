@@ -40,7 +40,11 @@ class BiliApi(private val session: Session) {
             val hash = MessageDigest.getInstance("MD5").digest((query + mixed).toByteArray()).joinToString("") { "%02x".format(it) }
             return "$query&w_rid=$hash"
         }
-        fun label(q: Int) = when(q) { 16 -> "360p"; 32 -> "480p"; 64 -> "720p"; 74 -> "720p 60帧"; 80 -> "1080p"; 112 -> "1080p 高码率"; 116 -> "1080p 60帧"; 120 -> "4K"; 127 -> "8K"; else -> "画质 $q" }
+        fun label(q: Int) = when (q) {
+            6 -> "240p"; 16 -> "360p"; 32 -> "480p"; 64 -> "720p"; 74 -> "720p 60帧"; 80 -> "1080p"
+            112 -> "1080p 高码率"; 116 -> "1080p 60帧"; 120 -> "4K"; 125 -> "HDR"; 126 -> "杜比视界"; 127 -> "8K"
+            else -> "画质 $q"
+        }
     }
     private val shortLinks = ShortLinks(request = { url -> withContext(Dispatchers.IO) {
         val generation = session.generation
@@ -114,9 +118,12 @@ class BiliApi(private val session: Session) {
                 val data = catalogs.load(PreviewKey(id, session.generation)) {
                     api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
                 }
-                data.getJSONArray("pages").objects().forEachIndexed { index, p ->
-                    val bvid = data.getString("bvid")
-                    items += MediaItem("video:${p.getLong("cid")}", data.getString("title"), p.optString("part"), "video", data.getLong("aid"), bvid, p.getLong("cid"), 0, index + 1, data.optString("pic"), data.getJSONArray("pages").length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}")
+                val pages = data.getJSONArray("pages")
+                val bvid = data.getString("bvid")
+                val title = data.getString("title")
+                val collectionTitle = title.takeIf { pages.length() > 1 }
+                pages.objects().forEachIndexed { index, p ->
+                    items += MediaItem("video:${p.getLong("cid")}", title, p.optString("part"), "video", data.getLong("aid"), bvid, p.getLong("cid"), 0, index + 1, data.optString("pic"), pages.length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}", collectionTitle = collectionTitle)
                 }
             } else if (path.contains("/bangumi/") || path.contains("/cheese/")) {
                 val match = Regex("/(ep|ss|md)([0-9]+)").find(path) ?: throw BiliException("请提供分集或系列播放链接。")

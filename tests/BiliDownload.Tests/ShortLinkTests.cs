@@ -11,7 +11,11 @@ public class ShortLinkTests {
     [Fact] public async Task SuccessfulTargetsAreCachedAndKeepPage() {
         var shortCalls = 0;
         using var client = new BiliClient(new Handler((r,ct) => Task.FromResult(r.RequestUri!.Host == "b23.tv" ? (++shortCalls > 0 ? Redirect("https://www.bilibili.com/video/BV1xx411c7mD?p=2") : throw new Exception()) : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(View) })));
-        for(var i=0;i<2;i++) Assert.Equal("video:2",Assert.Single(await client.ResolveAsync("https://b23.tv/target")).TargetItemId);
+        for(var i=0;i<2;i++) {
+            var catalog = Assert.Single(await client.ResolveAsync("https://b23.tv/target"));
+            Assert.Equal("video:2", catalog.TargetItemId);
+            Assert.All(catalog.Items, item => Assert.Equal("测试", item.CollectionTitle));
+        }
         Assert.Equal(1,shortCalls);
     }
     [Theory] [InlineData("https://example.com/video/BV1xx411c7mD")] [InlineData("https://b23.tv/loop")]

@@ -78,6 +78,7 @@ internal fun SettingsScreen(
     expandRelated: Boolean,
     detectClipboard: Boolean,
     xGrouped: Boolean,
+    autoCollectionDirectory: Boolean,
     saveNeteaseLyrics: Boolean,
     embedNeteaseLyrics: Boolean,
     downloadVideoSubtitles: Boolean,
@@ -113,6 +114,7 @@ internal fun SettingsScreen(
     onExpandChange: (Boolean) -> Unit,
     onDetectChange: (Boolean) -> Unit,
     onXGroupedChange: (Boolean) -> Unit,
+    onAutoCollectionDirectoryChange: (Boolean) -> Unit,
     onSaveNeteaseLyricsChange: (Boolean) -> Unit,
     onEmbedNeteaseLyricsChange: (Boolean) -> Unit,
     onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
@@ -126,18 +128,24 @@ internal fun SettingsScreen(
     onOpenGithub: () -> Unit,
 ) {
     var showNamingVariables by remember { mutableStateOf(false) }
+    var namingPreviewSample by rememberSaveable { mutableStateOf("video") }
     var showPageAnimParams by remember { mutableStateOf(false) }
     var showNavAnimParams by remember { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
     var neteaseMenuOpen by remember { mutableStateOf(false) }
     val namingError = remember(namingDraft) { runCatching { FileNaming.validate(namingDraft) }.exceptionOrNull()?.message }
-    val previewName = remember(namingDraft) {
+    val previewName = remember(namingDraft, namingPreviewSample) {
         if (namingError == null) {
-            "预览：" + FileNaming.render(
-                MediaItem("video:123", "示例视频", "第二部分", "video", 1, "BV1xx411c7mD", 123, 0, 2, partCount = 3),
-                namingDraft,
-            )
+            val music = namingPreviewSample == "music"
+            val sample = if (music) {
+                MediaItem("ne:123", "示例歌曲", "示例歌手", "video", 0, "", 0, 0, 2,
+                    partCount = 3, playlistId = "ne:album:1", netease = NeteaseSong(123, "示例歌手", "示例专辑"))
+            } else {
+                MediaItem("video:123", "示例视频", "第二部分", "video", 1, "BV1xx411c7mD", 123, 0, 2, partCount = 3)
+            }
+            "预览：" + FileNaming.render(sample, namingDraft, extension = if (music) ".flac" else ".mp4",
+                quality = if (music) NeteaseQuality.lossless.code else 80)
         } else {
             namingError
         }
@@ -792,6 +800,13 @@ internal fun SettingsScreen(
                             checked = xGrouped,
                             onCheckedChange = onXGroupedChange,
                         )
+                        SaltInsetDivider()
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_folder,
+                            title = "合集 / 歌单 / 专辑自动建子目录",
+                            checked = autoCollectionDirectory,
+                            onCheckedChange = onAutoCollectionDirectoryChange,
+                        )
                     }
                 }
 
@@ -834,6 +849,12 @@ internal fun SettingsScreen(
                                 onValueChange = onNamingDraftChange,
                                 label = "默认文件名模板",
                                 placeholder = FileNaming.DEFAULT,
+                            )
+
+                            SaltSegmentedControl(
+                                options = listOf("video" to "视频样例", "music" to "音乐样例"),
+                                selectedValue = namingPreviewSample,
+                                onSelect = { namingPreviewSample = it },
                             )
 
                             val previewBg by animateColorAsState(
@@ -894,6 +915,10 @@ internal fun SettingsScreen(
                                             "index" to "序号",
                                             "bvid" to "BV号",
                                             "id" to "编号",
+                                            "artist" to "歌手",
+                                            "album" to "专辑",
+                                            "platform" to "平台",
+                                            "quality" to "画质 / 音质",
                                         )
                                     }
                                     FlowRow(

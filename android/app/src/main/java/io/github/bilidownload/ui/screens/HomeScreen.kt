@@ -75,6 +75,7 @@ fun HomeScreen(
     outputFor: (MediaItem) -> AudioOutput?,
     extFor: (MediaItem) -> String,
     namingTemplate: String,
+    namingQualityFor: (MediaItem) -> Int?,
     customNames: Map<String, String>,
     canDownload: Boolean,
     hasMorePages: Boolean,
@@ -465,12 +466,10 @@ fun HomeScreen(
                 val enabled = item.x?.available != false
                 val ext = extFor(item)
                 val customName = customNames[item.id]
-                val renderedName = remember(item.id, namingTemplate, customName, ext) {
-                    if (item.netease != null) {
-                        FileNaming.renderNetease(item, namingTemplate, customName, ext)
-                    } else {
-                        FileNaming.render(item, namingTemplate, customName, ext)
-                    }
+                val output = outputFor(item)
+                val namingQuality = namingQualityFor(item)
+                val renderedName = remember(item, namingTemplate, customName, ext, namingQuality, output) {
+                    FileNaming.render(item, namingTemplate, customName, ext, namingQuality, output)
                 }
                 val platformLabel = when {
                     item.netease != null -> "网易云音乐"
@@ -638,7 +637,7 @@ fun HomeScreen(
                                                 }
                                             }
                                         }
-                                        val audioSummary = outputFor(item)?.summary
+                                        val audioSummary = output?.summary
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = audioSummary != null,
                                             enter = expandVertically(HomeExpandSpec) + fadeIn(tween(160)),

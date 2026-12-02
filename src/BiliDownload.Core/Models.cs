@@ -10,7 +10,7 @@ public sealed record NeteaseSong(string SongId, string Artist, string Album, str
 public record MediaItem(string Id, string Title, string PartTitle, string Cover, MediaKind Kind,
     long Aid, string Bvid, long Cid, long EpisodeId, int Index, string PageUrl, int PartCount = 1,
     string? YoutubeId = null, string? PlaylistId = null, bool Music = false, XAttachment? X = null,
-    NeteaseSong? Netease = null)
+    NeteaseSong? Netease = null, string? CollectionTitle = null, MusicTags? SourceTags = null)
 {
     public string CanonicalPageUrl()
     {
@@ -43,7 +43,7 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     bool DetectOnActivate = false, bool MonitorClipboard = true, string Theme = "Default",
     bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true,
     bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false,
-    int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0)
+    int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0, bool AutoCollectionDirectory = false)
 {
     public static int NormalizeConcurrentDownloads(int value) => Math.Clamp(value, 1, 4);
     public static int NormalizeTaskSpeedLimit(int value) => Math.Max(0, value);

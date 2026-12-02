@@ -169,7 +169,8 @@ class DownloadEngine(private val context: Context) {
                             )
                         }
                     }
-                    val preferredName = entry.outputFileName ?: FileNaming.renderNetease(entry.item, extension = extension)
+                    val preferredName = entry.outputFileName ?: FileNaming.renderNetease(entry.item, extension = extension,
+                        quality = entry.quality, audio = selection ?: download.output)
                     // The response may have downgraded the level, so trust the real container over the requested one.
                     val filename = if (preferredName.endsWith(extension, ignoreCase = true)) preferredName
                     else preferredName.substringBeforeLast('.', preferredName) + extension
@@ -182,7 +183,8 @@ class DownloadEngine(private val context: Context) {
                     val sidecar = lyrics?.takeIf { saveLyrics }?.let { MediaSidecar(SidecarFormat.Lyrics, it) }
                     update("Merging", .99f, "保存音频")
                     val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
-                    publisher.publish(file, filename, mime, null, null, sidecar = sidecar) { uri ->
+                    publisher.publish(file, filename, mime, null, null, sidecar = sidecar,
+                        collectionDirectory = entry.collectionDirectory) { uri ->
                         complete(uri, filename, resolvedOutput)
                     }
                     return@coroutineScope
@@ -221,13 +223,15 @@ class DownloadEngine(private val context: Context) {
                     } else null
                     finishVideo(videos, audio, directory, filename,
                         sidecar = subtitles?.let { MediaSidecar(SidecarFormat.Subtitles, it) },
+                        collectionDirectory = entry.collectionDirectory,
                         onSaved = { complete(it, filename) }) { message -> update("Merging", .96f, message) }
                 } else {
                     update("Merging", .96f, "处理音频")
                     val output = File(directory, "merged" + selection.extension)
                     exportAudio(videos, output, selection, entry.item)
                     update("Merging", .99f, "保存音频")
-                    complete(publish(output, filename, selection.mime), filename)
+                    complete(publisher.publish(output, filename, selection.mime, null, null,
+                        collectionDirectory = entry.collectionDirectory), filename)
                 }
             } catch (e: CancellationException) {
                 if (BiliApplication.store.get(id)?.state != "Completed") update("Paused", message = "已暂停，可继续")
@@ -311,13 +315,14 @@ class DownloadEngine(private val context: Context) {
     }
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,
-                                     sidecar: MediaSidecar? = null, onSaved: (Uri) -> Unit = {},
+                                     sidecar: MediaSidecar? = null, collectionDirectory: String? = null,
+                                     onSaved: (Uri) -> Unit = {},
                                      status: (String) -> Unit = {}): Uri {
         val tree = publisher.selectedTree()
         val direct = videos.singleOrNull()?.takeIf { audio == null && canSaveMp4Directly(it) }
         if (direct != null) {
             status("保存视频")
-            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecar, onSaved)
+            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecar, collectionDirectory, onSaved)
         }
         status("合并音视频")
         val staging = File(work, "merged.mp4")
@@ -330,7 +335,7 @@ class DownloadEngine(private val context: Context) {
         } else false
         if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
         status("保存视频")
-        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecar, onSaved)
+        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecar, collectionDirectory, onSaved)
     }
 
     private class MediaHttpException(val status: Int) : IOException("HTTP $status")

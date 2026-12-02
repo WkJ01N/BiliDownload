@@ -33,7 +33,7 @@ public sealed record YoutubeLink(string? Video, string? Playlist, bool Music = f
     }
 }
 
-public sealed record PlaylistCursor(string Id, int Start, bool Music = false);
+public sealed record PlaylistCursor(string Id, int Start, bool Music = false, string? CollectionTitle = null);
 public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Quality, string? Format);
 
 public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies, Func<string?>? xCookies = null)
@@ -178,8 +178,14 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
                     page = await PageAsync(page.More, ct);
                     items.AddRange(page.Items);
                 }
+                var collectionTitle = string.IsNullOrWhiteSpace(page.Title) ? null : page.Title;
+                if (collectionTitle != null)
+                {
+                    for (var i = 0; i < items.Count; i++)
+                        if (items[i].CollectionTitle == null) items[i] = items[i] with { CollectionTitle = collectionTitle };
+                }
                 if (link.Video != null && items.All(i => i.YoutubeId != link.Video))
-                    items.Add(ToItem(await Inspect(link.Video, ct, link.Music), music: link.Music));
+                    items.Add(ToItem(await Inspect(link.Video, ct, link.Music), music: link.Music, collectionTitle: collectionTitle));
                 results.Add(page with { Items = items, TargetItemId = link.Video == null ? null : (link.Music ? "ytm:" : "yt:") + link.Video });
             }
             else
@@ -195,14 +201,20 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     {
         var info = await youtube.RunAsync(new { op = "playlist", id = cursor.Id, start = cursor.Start, music = cursor.Music }, ct);
         var next = (int)info.Num("next");
-        var items = info.GetProperty("items").EnumerateArray().Select(row => ToItem(row, cursor.Id, cursor.Music)).ToArray();
-        return new(info.Str("title"), items, More: next > cursor.Start ? new(cursor.Id, next, cursor.Music) : null);
+        // Keep the title stable for later pages, including responses without a collection title.
+        var title = string.IsNullOrWhiteSpace(cursor.CollectionTitle) ? info.Str("title") : cursor.CollectionTitle;
+        var collectionTitle = string.IsNullOrWhiteSpace(title) ? null : title;
+        var items = info.GetProperty("items").EnumerateArray().Select(row => ToItem(row, cursor.Id, cursor.Music, collectionTitle)).ToArray();
+        return new(title, items, More: next > cursor.Start ? new(cursor.Id, next, cursor.Music, collectionTitle) : null);
     }
-    private static MediaItem ToItem(JsonElement row, string? playlist = null, bool music = false)
+    private static MediaItem ToItem(JsonElement row, string? playlist = null, bool music = false, string? collectionTitle = null)
     {
         var id = row.Str("id"); var title = row.Str("title");
+        var artist = row.Str("artist"); var album = row.Str("album"); var trackTitle = row.Str("trackTitle");
+        var tags = artist.Length > 0 || album.Length > 0 || trackTitle.Length > 0
+            ? new MusicTags(trackTitle.Length > 0 ? trackTitle : title, artist, album) : null;
         return new((music ? "ytm:" : "yt:") + id, title, title, row.Str("cover"), MediaKind.Video, 0, "", 0, 0, (int)row.Num("index"),
-            new YoutubeLink(id, null, music).Canonical, 1, id, playlist, music);
+            new YoutubeLink(id, null, music).Canonical, 1, id, playlist, music, CollectionTitle: collectionTitle, SourceTags: tags);
     }
     private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music = false) => youtube.RunAsync(new { op = "inspect", id, music, mode = music ? "audio" : "video" }, ct);
     public async Task<IReadOnlyList<AudioTrack>> AudioAsync(MediaItem item, CancellationToken ct = default) =>

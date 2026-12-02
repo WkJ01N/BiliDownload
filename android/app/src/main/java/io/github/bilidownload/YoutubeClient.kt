@@ -8,9 +8,10 @@ import org.json.JSONObject
 import java.io.File
 
 @Immutable
-data class PlaylistPage(val id: String, val start: Int, val music: Boolean = false)
+data class PlaylistPage(val id: String, val start: Int, val music: Boolean = false, val collectionTitle: String? = null)
 @Immutable
-data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty())
+data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty(),
+    val collectionTitle: String? = null)
 
 class YoutubeClient(private val context: Context, val session: Session) {
     private val engine = LocalMediaEngine(context.applicationContext)
@@ -80,7 +81,13 @@ class YoutubeClient(private val context: Context, val session: Session) {
     private fun item(json: JSONObject, playlist: String? = null, music: Boolean = false): MediaItem {
         val id = json.getString("id"); val title = json.getString("title")
         val url = (if (music) "https://music.youtube.com" else "https://www.youtube.com") + "/watch?v=$id"
-        return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), json.getString("cover"), 1, id, playlist, music, sourceUrl = url)
+        val cover = json.getString("cover")
+        val artist = json.optString("artist")
+        val album = json.optString("album")
+        val trackTitle = json.optString("trackTitle")
+        val tags = if (artist.isNotBlank() || album.isNotBlank() || trackTitle.isNotBlank())
+            MusicTags(trackTitle.ifBlank { title }, artist, album, cover) else null
+        return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), cover, 1, id, playlist, music, sourceUrl = url, sourceTags = tags)
     }
     private suspend fun inspect(id: String, music: Boolean = false, audio: Boolean = music) = metadata(JSONObject().put("op", "inspect").put("id", id).put("music", music).put("mode", if(audio) "audio" else "video"))
     suspend fun getSubtitles(item: MediaItem): String? {
@@ -102,8 +109,10 @@ class YoutubeClient(private val context: Context, val session: Session) {
     suspend fun variants(item: MediaItem) = item.x?.variants ?: if (item.youtubeId == null) BiliApplication.api.previewVariants(item) else choices(inspect(item.youtubeId, item.music, false))
     suspend fun page(cursor: PlaylistPage): YoutubeCatalog {
         val info = metadata(JSONObject().put("op", "playlist").put("id", cursor.id).put("start", cursor.start).put("music", cursor.music))
-        return YoutubeCatalog(info.getJSONArray("items").objects().map { item(it, cursor.id, cursor.music) },
-            more = info.getInt("next").takeIf { it > cursor.start }?.let { PlaylistPage(cursor.id, it, cursor.music) })
+        val title = cursor.collectionTitle ?: (info.opt("title") as? String)?.takeIf { it.isNotBlank() }
+        return YoutubeCatalog(info.getJSONArray("items").objects().map { item(it, cursor.id, cursor.music).copy(collectionTitle = title) },
+            more = info.getInt("next").takeIf { it > cursor.start }?.let { PlaylistPage(cursor.id, it, cursor.music, title) },
+            collectionTitle = title)
     }
     suspend fun resolve(link: YoutubeLink, expand: Boolean): YoutubeCatalog {
         if (link.playlist != null && (link.video == null || expand)) {
@@ -117,7 +126,8 @@ class YoutubeClient(private val context: Context, val session: Session) {
             // A shared playlist link already contains the video ID. Looking up
             // that video directly avoids paging through the entire playlist.
             val clip = resolve(YoutubeLink(target, null, link.music), expand = false)
-            return clip.copy(items = first.items + clip.items, more = first.more)
+            return clip.copy(items = first.items + clip.items.map { it.copy(collectionTitle = first.collectionTitle) },
+                more = first.more, collectionTitle = first.collectionTitle)
         }
         val info = inspect(requireNotNull(link.video), link.music); val item = item(info, music = link.music)
         val videoChoices = (if (link.music) choices(info, "videoVariants") else choices(info, "variants")).takeIf { it.isNotEmpty() }

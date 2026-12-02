@@ -38,7 +38,8 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
         var path = task.FilePath;
         var file = path == null ? null : path[(Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\')) + 1)..];
         return Normalize(string.Join('\n', task.Item.Title, task.Item.PartTitle, task.Item.Netease?.Artist,
-            tags?.Title, tags?.Artist, task.OutputFileName, task.FinalFileName, file));
+            tags?.Title, tags?.Artist, task.Item.SourceTags?.Title, task.Item.SourceTags?.Artist,
+            task.OutputFileName, task.FinalFileName, file));
     }
 
     private static string Normalize(string text)

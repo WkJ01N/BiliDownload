@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using System.Net;
 using System.Text.Json;
 using System.Text;
 using Xunit;
@@ -21,6 +22,78 @@ public class FileNamingTests {
     public void RejectsInvalidTemplates(string template) => Assert.Throws<BiliException>(() => FileNaming.Validate(template));
     [Theory] [InlineData("CON", "_CON.mp4")] [InlineData("a/b:c?. ", "a_b_c_.mp4")] [InlineData("...", "video.mp4")]
     public void CleansNames(string name, string expected) => Assert.Equal(expected, FileNaming.Normalize(name));
+
+    [Fact]
+    public void NewVariablesUseSelectedFormatAndSourceTags()
+    {
+        const string template = "{artist}-{album}-{platform}-{quality}-{title}";
+        var netease = Item() with { Netease = new("12", "歌/手", "专:辑", "", 0, 0, 0), Music = true };
+        Assert.Equal("歌_手-专_辑-网易云-无损-标题.flac",
+            FileNaming.Render(netease, template, extension: ".flac", quality: 999));
+        Assert.Equal("--B 站-1080p-标题.mp4", FileNaming.Render(Item(), template, quality: 80));
+
+        var youtube = Item() with { YoutubeId = "jNQXAC9IVRw", SourceTags = new("备用标题", "备用歌手", "备用专辑") };
+        Assert.Equal("备用歌手-备用专辑-YouTube-720p-标题.mp4", FileNaming.Render(youtube, template, quality: 720));
+        var audio = new AudioOutput(new("track", "AAC", 160, "", 2, 0, false, null, null,
+            new MusicTags("标题", "选择的歌手")), 320);
+        Assert.Equal("选择的歌手-备用专辑-YouTube-MP3 320k-标题.mp3",
+            FileNaming.Render(youtube, template, extension: audio.Extension, audio: audio));
+        Assert.Equal("AAC 160k", FileNaming.QualityLabel(youtube, null, audio with { Mp3Kbps = 0 }));
+        Assert.Equal("自定义名.mp3", FileNaming.Render(youtube, template, "自定义名", ".mp3", 720, audio));
+    }
+
+    [Fact]
+    public void CollectionFoldersUseOneSafeUnicodeSegment()
+    {
+        Assert.Null(FileNaming.CollectionDirectoryName(Item()));
+        Assert.Equal("标题", FileNaming.CollectionDirectoryName(Item(2)));
+        Assert.Null(FileNaming.CollectionDirectoryName(Item(3) with { Kind = MediaKind.Bangumi }));
+        var netease = Item(3) with { Netease = new("12", "歌手", "专辑", "", 0, 0, 0) };
+        Assert.Equal("专辑", FileNaming.CollectionDirectoryName(netease with { PlaylistId = "ne:album:2" }));
+        Assert.Null(FileNaming.CollectionDirectoryName(netease with { PlaylistId = "ne:artist:3", CollectionTitle = "歌手" }));
+        Assert.Null(FileNaming.CollectionDirectoryName(netease with { PlaylistId = "ne:playlist:4" }));
+        Assert.Null(FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = "X", X = new("1", "x", "2", "image", ".jpg") }));
+        Assert.Null(FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = " .. . " }));
+        Assert.Equal("收藏", FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = " ..　. 收藏 " }));
+        Assert.Equal("_AUX .mp3", FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = "AUX .mp3" }));
+        Assert.Equal("歌单_第一部分_", FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = " 歌单/第一部分\t. " }));
+
+        var name = FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = string.Concat(Enumerable.Repeat("中😀", 100)) });
+        Assert.NotNull(name);
+        Assert.InRange(Encoding.UTF8.GetByteCount(name), 237, 240);
+        Assert.DoesNotContain("�", name);
+        var device = FileNaming.CollectionDirectoryName(Item() with { CollectionTitle = "CON." + new string('中', 79) });
+        Assert.StartsWith("_CON.", device);
+        Assert.InRange(Encoding.UTF8.GetByteCount(device!), 238, 240);
+    }
+
+    [Fact]
+    public async Task NeteaseResolvesCollectionTitlesForPlaylistsAndAlbums()
+    {
+        using var client = new NeteaseClient(new CollectionHandler());
+        var playlist = Assert.Single(await client.ResolveAsync("https://music.163.com/playlist?id=1"));
+        var album = Assert.Single(await client.ResolveAsync("https://music.163.com/album?id=2"));
+        var artist = Assert.Single(await client.ResolveAsync("https://music.163.com/artist?id=3"));
+        Assert.Equal("有标题的歌单", Assert.Single(playlist.Items).CollectionTitle);
+        Assert.Equal("有标题的专辑", Assert.Single(album.Items).CollectionTitle);
+        Assert.Null(Assert.Single(artist.Items).CollectionTitle);
+    }
+
+    private sealed class CollectionHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.RequestUri?.AbsolutePath switch
+            {
+                "/api/v6/playlist/detail" => """{"code":200,"playlist":{"name":"有标题的歌单","tracks":[{"id":11,"name":"曲目一"}]}}""",
+                "/weapi/v1/album/2" => """{"code":200,"album":{"name":"有标题的专辑"},"songs":[{"id":12,"name":"曲目二"}]}""",
+                "/api/artist/top/song" => """{"code":200,"artist":{"name":"歌手"},"songs":[{"id":13,"name":"曲目三"}]}""",
+                _ => throw new InvalidOperationException(request.RequestUri?.AbsolutePath)
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
     [Fact] public void PreservesUnicode() {
         var name = FileNaming.Normalize(string.Concat(Enumerable.Repeat("中😀", 80)));
         Assert.Equal(100, name[..^4].EnumerateRunes().Count());
@@ -43,13 +116,22 @@ public class FileNamingTests {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try {
             var store = new TaskStore(dir);
-            var task = new DownloadTaskData(Guid.NewGuid(), Item(), 80, dir, State: DownloadState.Paused, OutputFileName: "自定义.mp4");
-            await store.SaveAsync(task); Assert.Equal(task.OutputFileName, Assert.Single(store.Load()).OutputFileName);
+            var item = Item(2) with { CollectionTitle = "合集", SourceTags = new("标题", "歌手", "专辑") };
+            var task = new DownloadTaskData(Guid.NewGuid(), item, 80, dir, State: DownloadState.Paused, OutputFileName: "自定义.mp4");
+            await store.SaveAsync(task); Assert.Equal(task, Assert.Single(store.Load()));
             var json = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(task))!.AsObject();
             json.Remove("OutputFileName"); json.Remove("FinalFileName");
-            Assert.Null(json.Deserialize<DownloadTaskData>()!.OutputFileName);
+            json["Item"]!.AsObject().Remove("CollectionTitle");
+            json["Item"]!.AsObject().Remove("SourceTags");
+            var legacy = json.Deserialize<DownloadTaskData>()!;
+            Assert.Null(legacy.OutputFileName);
+            Assert.Null(legacy.Item.CollectionTitle);
+            Assert.Null(legacy.Item.SourceTags);
+            Assert.Equal("标题 P1.mp4", FileNaming.Render(legacy.Item));
             var settings = JsonSerializer.Deserialize<AppSettings>("{\"DownloadDirectory\":\"C:/Videos\"}");
             Assert.Equal(FileNaming.DefaultTemplate, settings!.FileNameTemplate);
+            Assert.False(settings.AutoCollectionDirectory);
+            Assert.True(JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings with { AutoCollectionDirectory = true }))!.AutoCollectionDirectory);
         } finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
     }
 }

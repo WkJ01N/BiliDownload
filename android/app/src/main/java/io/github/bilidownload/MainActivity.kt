@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
             var embedNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)) }
             var downloadVideoSubtitles by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
+            var autoCollectionDirectory by remember { mutableStateOf(prefs.getBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, false)) }
             var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
             val components = BiliApplication.components
             val componentState by components.state.collectAsStateWithLifecycle()
@@ -227,8 +228,12 @@ class MainActivity : ComponentActivity() {
 
             var expand by remember { mutableStateOf(prefs.getBoolean("expandRelated", false)) }
             val pagesSaver = listSaver<List<PlaylistPage>, String>(
-                save = { list -> list.map { it.id + ":" + it.start + ":" + it.music } },
-                restore = { list -> list.map { it.split(':').let { p -> PlaylistPage(p[0], p[1].toInt(), p.getOrNull(2).toBoolean()) } } },
+                save = { list -> list.map { "${it.id}:${it.start}:${it.music}:${it.collectionTitle.orEmpty()}" } },
+                restore = { list -> list.map { saved ->
+                    val fields = saved.split(':', limit = 4)
+                    PlaylistPage(fields[0], fields[1].toInt(), fields.getOrNull(2).toBoolean(),
+                        fields.getOrNull(3)?.takeIf { it.isNotBlank() })
+                } },
             )
             var pages by rememberSaveable(stateSaver = pagesSaver) { mutableStateOf(emptyList<PlaylistPage>()) }
             var message by rememberSaveable { mutableStateOf("") }
@@ -285,6 +290,11 @@ class MainActivity : ComponentActivity() {
                 if (sizeLimit == null) emptyMap() else media.asSequence()
                     .filter { it.id in selected && videoMode(it) }
                     .associate { item -> item.id to sizeCache[item.id]?.let { atMost(it, sizeLimit, item) } }
+            }
+            fun namingQuality(item: MediaItem): Int? = when {
+                item.netease != null -> neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                videoMode(item) -> sizes[item.id]?.quality ?: sizeLimit?.quality
+                else -> null
             }
 
             var detect by remember { mutableStateOf(prefs.getBoolean("detect", false)) }
@@ -980,11 +990,7 @@ class MainActivity : ComponentActivity() {
                                     item = item,
                                     quality = cap,
                                     formatId = formatId,
-                                    outputFileName = if (item.netease != null) {
-                                        FileNaming.renderNetease(item, namingTemplate, null, extension)
-                                    } else {
-                                        FileNaming.render(item, namingTemplate, null, extension)
-                                    },
+                                    outputFileName = FileNaming.render(item, namingTemplate, extension = extension, quality = cap, audio = audio),
                                     audioOutput = audio,
                                     xDestination = destination,
                                 ),
@@ -1208,6 +1214,7 @@ class MainActivity : ComponentActivity() {
                                         outputFor = ::output,
                                         extFor = ::ext,
                                         namingTemplate = namingTemplate,
+                                        namingQualityFor = ::namingQuality,
                                         customNames = customNamesMap,
                                         canDownload = canDownload,
                                         hasMorePages = pages.isNotEmpty(),
@@ -1279,11 +1286,8 @@ class MainActivity : ComponentActivity() {
                                                                 item,
                                                                 cap,
                                                                 formatId = audio?.track?.id ?: actual?.formatId,
-                                                                outputFileName = if (item.netease != null) {
-                                                                    FileNaming.renderNetease(item, namingTemplate, customNamesMap[item.id], extension)
-                                                                } else {
-                                                                    FileNaming.render(item, namingTemplate, customNamesMap[item.id], extension)
-                                                                },
+                                                                outputFileName = FileNaming.render(item, namingTemplate, customNamesMap[item.id], extension,
+                                                                    namingQuality(item), audio),
                                                                 audioOutput = audio,
                                                                 xDestination = destination,
                                                             ),
@@ -1415,6 +1419,7 @@ class MainActivity : ComponentActivity() {
                                     expandRelated = expand,
                                     detectClipboard = detect,
                                     xGrouped = xGrouped,
+                                    autoCollectionDirectory = autoCollectionDirectory,
                                     saveNeteaseLyrics = saveNeteaseLyrics,
                                     embedNeteaseLyrics = embedNeteaseLyrics,
                                     downloadVideoSubtitles = downloadVideoSubtitles,
@@ -1498,6 +1503,10 @@ class MainActivity : ComponentActivity() {
                                     onExpandChange = { checked -> expand = checked; prefs.edit().putBoolean("expandRelated", checked).apply() },
                                     onDetectChange = { checked -> detect = checked; prefs.edit().putBoolean("detect", checked).apply() },
                                     onXGroupedChange = { checked -> xGrouped = checked; prefs.edit().putBoolean("xGrouped", checked).apply() },
+                                    onAutoCollectionDirectoryChange = { checked ->
+                                        autoCollectionDirectory = checked
+                                        prefs.edit().putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, checked).apply()
+                                    },
                                     onSaveNeteaseLyricsChange = { enabled ->
                                         saveNeteaseLyrics = enabled
                                         prefs.edit().putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, enabled).apply()

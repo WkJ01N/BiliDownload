@@ -19,7 +19,7 @@ internal enum class QueuePlatform(val label: String) {
 
 /** Search documents reuse normalized fields across progress snapshots. */
 internal class QueueSearch {
-    private data class Fields(val title: String?, val part: String?, val artist: String?, val track: MusicTags?,
+    private data class Fields(val title: String?, val part: String?, val artist: String?, val track: MusicTags?, val source: MusicTags?,
                               val output: String?, val finalName: String?, val uri: String?)
     private data class Document(val fields: Fields, val text: String)
 
@@ -39,13 +39,13 @@ internal class QueueSearch {
 
     private fun document(entry: DownloadEntry): String {
         val fields = Fields(entry.item.title, entry.item.partTitle, entry.item.netease?.artist,
-            entry.audioOutput?.track?.tags, entry.outputFileName, entry.finalFileName, entry.uri)
+            entry.audioOutput?.track?.tags, entry.item.sourceTags, entry.outputFileName, entry.finalFileName, entry.uri)
         documents[entry.id]?.takeIf { it.fields == fields }?.let { return it.text }
         val legacyName = fields.uri?.let { uri ->
             runCatching { URI(uri).path?.substringAfterLast('/')?.takeIf { '.' in it } }.getOrNull()
         }
         val text = normalized(listOfNotNull(fields.title, fields.part, fields.artist, fields.track?.title,
-            fields.track?.artist, fields.output, fields.finalName, legacyName).joinToString("\u0000"))
+            fields.track?.artist, fields.source?.title, fields.source?.artist, fields.output, fields.finalName, legacyName).joinToString("\u0000"))
         documents[entry.id] = Document(fields, text)
         return text
     }

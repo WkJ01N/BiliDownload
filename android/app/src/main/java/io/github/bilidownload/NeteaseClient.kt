@@ -222,11 +222,12 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             ?: album.optJSONArray("tracks") ?: json.optJSONArray("tracks")
         val infos = songsJson.objects().mapNotNull(::parseSong).filter { it.available }
         if (infos.isEmpty()) throw BiliException(NO_SONG)
-        val name = album.str("name").ifBlank { "专辑" }
+        val collectionTitle = album.str("name").takeIf { it.isNotBlank() }
+            ?: infos.firstNotNullOfOrNull { info -> info.song.album.takeIf { it.isNotBlank() } }
         val cover = normalizeCover(album.str("picUrl"))
         val playlistKey = "ne:album:$id"
-        val items = infos.mapIndexed { index, info -> itemOf(info, index, infos.size, playlistKey, cover) }
-        return NeteaseCatalog(items, name)
+        val items = infos.mapIndexed { index, info -> itemOf(info, index, infos.size, playlistKey, cover, collectionTitle) }
+        return NeteaseCatalog(items, collectionTitle ?: "专辑")
     }
 
     private suspend fun resolvePlaylist(id: Long): NeteaseCatalog {
@@ -234,7 +235,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             .recoverCatching { weapi("v6/playlist/detail", linkedMapOf("id" to id.toString(), "n" to "100000", "s" to "8")) }
             .getOrElse { plainGet("https://music.163.com/api/v6/playlist/detail?id=$id&n=100000&s=8") }
         val playlist = json.optJSONObject("playlist") ?: throw BiliException(UNAVAILABLE)
-        val name = playlist.str("name").ifBlank { "歌单" }
+        val collectionTitle = playlist.str("name").takeIf { it.isNotBlank() }
         val cover = normalizeCover(playlist.str("coverImgUrl"))
         val ids = playlist.optJSONArray("trackIds").objects().mapNotNull { it.optLong("id", 0L).takeIf { value -> value > 0 } }
             .ifEmpty { playlist.optJSONArray("tracks").objects().mapNotNull { it.optLong("id", 0L).takeIf { value -> value > 0 } } }
@@ -243,8 +244,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         val infos = ids.mapNotNull { byId[it] }.filter { it.available }
         if (infos.isEmpty()) throw BiliException(NO_SONG)
         val playlistKey = "ne:playlist:$id"
-        val items = infos.mapIndexed { index, info -> itemOf(info, index, infos.size, playlistKey, cover) }
-        return NeteaseCatalog(items, name)
+        val items = infos.mapIndexed { index, info -> itemOf(info, index, infos.size, playlistKey, cover, collectionTitle) }
+        return NeteaseCatalog(items, collectionTitle ?: "歌单")
     }
 
     private suspend fun resolveArtist(id: Long): NeteaseCatalog {
@@ -276,7 +277,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         return null
     }
 
-    private fun itemOf(info: SongInfo, index: Int, total: Int, playlistId: String?, fallbackCover: String = ""): MediaItem {
+    private fun itemOf(info: SongInfo, index: Int, total: Int, playlistId: String?, fallbackCover: String = "",
+                       collectionTitle: String? = null): MediaItem {
         val song = info.song
         return MediaItem(
             id = "ne:${song.songId}",
@@ -293,7 +295,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             music = true,
             playlistId = playlistId,
             sourceUrl = "https://music.163.com/song?id=${song.songId}",
-            netease = song
+            netease = song,
+            collectionTitle = collectionTitle,
         )
     }
 

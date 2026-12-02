@@ -288,8 +288,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             var items = songs.Where(s => s.Available).ToArray();
             if (items.Length == 0) return null;
             var playlistKey = "ne:playlist:" + link.PlaylistId;
-            return new MediaCatalog(title,
-                items.Select((s, i) => ToItem(s, i + 1, items.Length, playlistKey)).ToArray());
+            var collectionTitle = string.IsNullOrWhiteSpace(title) ? null : title;
+            return new MediaCatalog(collectionTitle ?? "网易云歌单",
+                items.Select((s, i) => ToItem(s, i + 1, items.Length, playlistKey, collectionTitle)).ToArray());
         }
         if (link.AlbumId != null)
         {
@@ -297,8 +298,10 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             var items = songs.Where(s => s.Available).ToArray();
             if (items.Length == 0) return null;
             var albumKey = "ne:album:" + link.AlbumId;
-            return new MediaCatalog(title,
-                items.Select((s, i) => ToItem(s, i + 1, items.Length, albumKey)).ToArray());
+            var collectionTitle = string.IsNullOrWhiteSpace(title)
+                ? items.Select(s => s.Album).FirstOrDefault(album => !string.IsNullOrWhiteSpace(album)) : title;
+            return new MediaCatalog(collectionTitle ?? "网易云专辑",
+                items.Select((s, i) => ToItem(s, i + 1, items.Length, albumKey, collectionTitle)).ToArray());
         }
         if (link.ArtistId != null)
         {
@@ -355,7 +358,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             songs = ids.Select(trackId => map.TryGetValue(trackId, out var song) ? song : null)
                 .OfType<SongInfo>().ToList();
         }
-        return (title.Length > 0 ? title : "网易云歌单", songs);
+        return (title, songs);
         }
     }
 
@@ -370,7 +373,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         if (root.TryGetProperty("songs", out var array) && array.ValueKind == JsonValueKind.Array)
             foreach (var item in array.EnumerateArray())
                 if (TryParseSong(item) is { } song) songs.Add(song);
-        return (title.Length > 0 ? title : "网易云专辑", songs);
+        return (title, songs);
     }
 
     private async Task<(string Title, IReadOnlyList<SongInfo> Songs)> FetchArtistAsync(string id, CancellationToken ct)
@@ -507,7 +510,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         return result;
     }
 
-    private static MediaItem ToItem(SongInfo song, int index, int count, string? playlistId) => new(
+    private static MediaItem ToItem(SongInfo song, int index, int count, string? playlistId, string? collectionTitle = null) => new(
         Id: "ne:" + song.Id,
         Title: song.Name,
         PartTitle: song.Artist,
@@ -525,7 +528,8 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         Music: true,
         X: null,
         Netease: new NeteaseSong(song.Id, song.Artist, song.Album, song.CoverUrl,
-            song.DurationMs, song.MaxBitrate, song.Fee));
+            song.DurationMs, song.MaxBitrate, song.Fee),
+        CollectionTitle: collectionTitle);
 
     // ---------- 下载 ----------
 

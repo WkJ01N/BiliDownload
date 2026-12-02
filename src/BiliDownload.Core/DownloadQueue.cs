@@ -86,13 +86,16 @@ public sealed class DownloadQueue : IAsyncDisposable
 
     public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false)
     {
+        var groupCollections = settings?.Invoke()?.AutoCollectionDirectory == true;
         foreach (var item in items)
         {
+            var child = groupCollections ? FileNaming.CollectionDirectoryName(item) : null;
+            var destination = child == null ? directory : Path.Combine(directory, child);
             DownloadTaskData data;
             lock (sync)
             {
                 if (tasks.Values.Any(t => t.Item.X?.OutputExtension == item.X?.OutputExtension && (t.Item.YoutubeId ?? t.Item.Id) == (item.YoutubeId ?? item.Id) && t.Quality == quality && t.AudioOutput?.Track.Id == audio?.Track.Id && t.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps && (allowCompletedDuplicate ? t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging or DownloadState.Paused : t.State is not (DownloadState.Canceled or DownloadState.Failed)))) continue;
-                data = new(Guid.NewGuid(), item, quality, directory, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, audio?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: audio);
+                data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, audio?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: audio);
                 tasks.Add(data.Id, data); revisions[data.Id] = 0; executionGates[data.Id] = new(1);
                 store.SaveAsync(data).GetAwaiter().GetResult();
             }
