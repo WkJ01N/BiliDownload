@@ -3,10 +3,20 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:controls="using:BiliDownload_Windows.Controls"
       SizeChanged="HomePage_SizeChanged">
+  <Page.Resources>
+    <Style x:Key="HomeModeChipStyle" TargetType="ToggleButton">
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Padding" Value="12,4"/>
+      <Setter Property="CornerRadius" Value="16"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+  </Page.Resources>
   <ScrollViewer>
     <StackPanel Padding="24,14,24,28" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
       <!-- Page Header -->
-      <TextBlock Text="链接解析" AutomationProperties.AutomationId="HomePageTitle" Style="{StaticResource SaltPageTitleStyle}" Margin="0,0,0,2"/>
+      <TextBlock x:Name="HomeTitle" Text="链接解析" AutomationProperties.AutomationId="HomePageTitle"
+                 Style="{StaticResource SaltPageTitleStyle}" Margin="0,0,0,2"/>
 
       <!-- Top Notice Banner (Always Above Content) -->
       <Grid x:Name="NoticeHost" Visibility="Collapsed" CornerRadius="12">
@@ -25,6 +35,13 @@
       <!-- Hero Input Card -->
       <Border Style="{StaticResource SaltHeroCardStyle}">
         <StackPanel Spacing="14">
+          <controls:SaltWrapPanel HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="输入方式">
+            <ToggleButton x:Name="LinkModeButton" Content="链接解析" IsChecked="True" Click="InputMode_Click"
+                          Style="{StaticResource HomeModeChipStyle}"/>
+            <ToggleButton x:Name="SearchModeButton" Content="网易云搜索" Click="InputMode_Click"
+                          Style="{StaticResource HomeModeChipStyle}"/>
+          </controls:SaltWrapPanel>
+          <StackPanel x:Name="LinkModePanel" Spacing="14">
           <!-- Active 4-Platform Chips -->
           <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6">
             <Border Style="{StaticResource SaltAccentPillBadgeStyle}">
@@ -90,6 +107,26 @@
             </Button>
             <ProgressRing x:Name="Busy" Width="22" Height="22" IsActive="False"/>
           </controls:SaltWrapPanel>
+          </StackPanel>
+          <StackPanel x:Name="SearchModePanel" Visibility="Collapsed" Spacing="10">
+            <Grid ColumnSpacing="8">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBox x:Name="NeteaseSearchInput" PlaceholderText="搜索歌名、歌手、专辑或歌单" CornerRadius="10"
+                       AutomationProperties.Name="网易云搜索关键词" AutomationProperties.AutomationId="NeteaseSearchInput"
+                       TextChanged="SearchInput_TextChanged" KeyDown="SearchInput_KeyDown" VerticalAlignment="Center"/>
+              <Button x:Name="NeteaseSearchButton" Grid.Column="1" Content="搜索" Click="Search_Click"
+                      Style="{StaticResource SaltPillAccentButtonStyle}"/>
+            </Grid>
+            <controls:SaltWrapPanel x:Name="SearchKinds" HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="搜索类型">
+              <ToggleButton Content="单曲" Tag="Song" IsChecked="True" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
+              <ToggleButton Content="专辑" Tag="Album" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
+              <ToggleButton Content="歌单" Tag="Playlist" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
+              <ProgressRing x:Name="SearchBusy" Width="22" Height="22" IsActive="False" Visibility="Collapsed"/>
+            </controls:SaltWrapPanel>
+          </StackPanel>
         </StackPanel>
       </Border>
 
@@ -132,6 +169,41 @@
           </Border>
         </Grid>
       </Border>
+
+      <Button x:Name="SearchBackButton" Content="返回搜索结果" Visibility="Collapsed" Click="SearchBack_Click"
+              Style="{StaticResource SaltCompactButtonStyle}"/>
+      <TextBlock x:Name="SearchStatus" Visibility="Collapsed" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite"/>
+      <ListView x:Name="SearchCollections" Visibility="Collapsed" SelectionMode="None" IsItemClickEnabled="True"
+                ItemClick="SearchCollection_Click" ScrollViewer.VerticalScrollMode="Disabled"
+                ScrollViewer.VerticalScrollBarVisibility="Disabled">
+        <ListView.ItemContainerStyle>
+          <Style TargetType="ListViewItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="CornerRadius" Value="12"/>
+          </Style>
+        </ListView.ItemContainerStyle>
+        <ListView.ItemTemplate>
+          <DataTemplate>
+            <Border Style="{StaticResource SaltCardStyle}" Padding="14,10">
+              <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="3">
+                  <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding Subtitle}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
+                          Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ListView.ItemTemplate>
+      </ListView>
 
       <!-- Results Control Card -->
       <Border x:Name="ResultActions" Visibility="Collapsed" Style="{StaticResource SaltCardStyle}">
@@ -273,6 +345,8 @@
 
       <Button x:Name="MoreButton" Visibility="Collapsed" Content="加载更多视频"
               Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Click="More_Click"/>
+      <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
+              Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
     </StackPanel>
   </ScrollViewer>
 </Page>

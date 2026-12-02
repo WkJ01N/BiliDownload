@@ -100,9 +100,10 @@ public sealed partial class HomePage : Page
 
     public async Task ReparseAsync(string url, bool audio)
     {
+        SetSearchMode(false);
         LinkInput.Text = url;
         await ParseAsync(false);
-        if (audio) ModeBox.SelectedIndex = 2;
+        if (audio && !searchMode) ModeBox.SelectedIndex = 2;
     }
 
     internal Task ParseDroppedTextAsync(string text)
@@ -300,13 +301,23 @@ public sealed partial class HomePage : Page
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
-        if (e.Parameter is string text && text != "home") LinkInput.Text = text;
+        if (e.Parameter is string text && text != "home")
+        {
+            SetSearchMode(false);
+            LinkInput.Text = text;
+        }
         if (resolvedItems.Length > 0) RefreshNames();
         UpdateClearVisibility();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e) => CancelPending();
-    public void CancelPending() { parsing?.Cancel(); estimating?.Cancel(); paging?.Cancel(); }
+    public void CancelPending()
+    {
+        parsing?.Cancel();
+        estimating?.Cancel();
+        paging?.Cancel();
+        CancelSearchRequest();
+    }
 
     private void LinkInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateClearVisibility();
 
@@ -353,6 +364,12 @@ public sealed partial class HomePage : Page
 
     private async void Parse_Click(object sender, RoutedEventArgs e)
     {
+        if (searchMode)
+        {
+            if (expandedSearchCollection is { } collection) await OpenSearchCollectionAsync(collection);
+            else await SearchPageAsync(append: false);
+            return;
+        }
         var isRetry = ReferenceEquals(sender, RetryButton);
         await ParseAsync(isRetry && clipboardMode, preserveSelection: true, forceRefresh: isRetry);
     }
@@ -362,9 +379,10 @@ public sealed partial class HomePage : Page
 
     public async Task OpenClipboardAsync(ClipboardRequest request, bool fromNotification)
     {
+        SetSearchMode(false);
         LinkInput.Text = string.Join(Environment.NewLine, request.Links);
         var catalogs = await ParseAsync(true, false);
-        if (catalogs != null && fromNotification && ClipboardPolicy.ShouldAutoDownload(App.Services.Settings, request.Links.Length, catalogs))
+        if (!searchMode && catalogs != null && fromNotification && ClipboardPolicy.ShouldAutoDownload(App.Services.Settings, request.Links.Length, catalogs))
         {
             if (Results.SelectedItems.Cast<ResultRow>().Any(r => VideoQuality(r.Item)) && QualityBox.SelectedItem is MediaVariant v && !WithinDefault(v))
             {
@@ -532,6 +550,7 @@ public sealed partial class HomePage : Page
         catch (OperationCanceledException) { return null; }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) return null;
             lastParseFailed = true;
             Show(ex is BiliException ? ex.Message : "解析失败，请检查网络后重试。", InfoBarSeverity.Error);
             Recovery(ex);
@@ -609,7 +628,7 @@ public sealed partial class HomePage : Page
             if (result.Outcome == LoginOutcome.Success)
             {
                 InvalidateParseCache();
-                if (netease && !string.IsNullOrWhiteSpace(LinkInput.Text))
+                if (netease && !searchMode && !string.IsNullOrWhiteSpace(LinkInput.Text))
                 {
                     lastParseFailed = false;
                     await ParseAsync(false, preserveSelection: true, forceRefresh: true);
@@ -747,7 +766,7 @@ public sealed partial class HomePage : Page
 
     private async void Estimate_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingQuality || parsing != null || Results == null || SizeSummary == null) return;
+        if (updatingQuality || parsing != null || searchRequest != null || Results == null || SizeSummary == null) return;
         estimating?.Cancel();
         using var request = new CancellationTokenSource(); estimating = request; var ct = request.Token;
         var selected = Results.SelectedItems.Cast<ResultRow>().ToArray();
@@ -804,7 +823,12 @@ public sealed partial class HomePage : Page
             SyncActiveCacheSnapshot();
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { DownloadButton.IsEnabled = false; Recovery(ex); RetryButton.Visibility = Visibility.Visible; Show(ex is BiliException ? ex.Message : "无法获取画质，请重试。", InfoBarSeverity.Warning); }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return;
+            DownloadButton.IsEnabled = false; Recovery(ex); RetryButton.Visibility = Visibility.Visible;
+            Show(ex is BiliException ? ex.Message : "无法获取画质，请重试。", InfoBarSeverity.Warning);
+        }
         finally { if (ReferenceEquals(estimating, request)) estimating = null; }
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -39,6 +40,12 @@ public enum NeteaseQrState
 public sealed record NeteaseQrPoll(NeteaseQrState State, string Message = "",
     string? CookieHeader = null, string? Nickname = null, long UserId = 0);
 
+public enum NeteaseSearchKind { Song = 1, Album = 10, Playlist = 1000 }
+
+public sealed record NeteaseSearchCollection(string Id, string Title, string Subtitle, string Cover, string Url, int TrackCount);
+
+public sealed record NeteaseSearchPage(IReadOnlyList<MediaItem> Songs, IReadOnlyList<NeteaseSearchCollection> Collections, int? NextOffset);
+
 /// <summary>网易云音乐 Web API 客户端。协议参考 docs/netease-research.md §C。</summary>
 public sealed class NeteaseClient : IDisposable, INeteaseService
 {
@@ -52,6 +59,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private const string PlaylistDetailUrl = MusicUrl + "/api/v6/playlist/detail";
     private const string PlaylistDetailWeapiUrl = MusicUrl + "/weapi/v6/playlist/detail";
     private const string SongDetailUrl = MusicUrl + "/weapi/v3/song/detail";
+    private const string SearchUrl = MusicUrl + "/api/cloudsearch/pc";
     private const string AlbumDetailUrl = MusicUrl + "/weapi/v1/album/";
     private const string ArtistTopUrl = MusicUrl + "/api/artist/top/song?id=";
     private const string AccountUrl = MusicUrl + "/weapi/w/nuser/account/get";
@@ -323,6 +331,94 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     public Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default) =>
         Task.FromResult(NeteaseQuality.Variants(item));
+
+    public async Task<NeteaseSearchPage> SearchAsync(string query, NeteaseSearchKind kind, int offset = 0, int limit = 30,
+        CancellationToken ct = default)
+    {
+        var (rowsKey, countKey) = kind switch
+        {
+            NeteaseSearchKind.Song => ("songs", "songCount"),
+            NeteaseSearchKind.Album => ("albums", "albumCount"),
+            NeteaseSearchKind.Playlist => ("playlists", "playlistCount"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
+        var keyword = query.Trim();
+        if (keyword.Length == 0) return new([], [], null);
+
+        using var document = await PostFormJsonAsync(SearchUrl, new Dictionary<string, string>
+        {
+            ["s"] = keyword,
+            ["type"] = ((int)kind).ToString(CultureInfo.InvariantCulture),
+            ["offset"] = offset.ToString(CultureInfo.InvariantCulture),
+            ["limit"] = limit.ToString(CultureInfo.InvariantCulture)
+        }, ct);
+        var root = document.RootElement;
+        if (root.Num("code") != 200)
+            throw new BiliException("网易云搜索失败，请稍后重试。", BiliErrorKind.RequestRestricted);
+        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty(rowsKey, out var rows) || rows.ValueKind != JsonValueKind.Array)
+            return new([], [], null);
+
+        var songs = new List<MediaItem>();
+        var collections = new List<NeteaseSearchCollection>();
+        var index = (long)offset;
+        foreach (var row in rows.EnumerateArray())
+        {
+            index++;
+            if (kind == NeteaseSearchKind.Song)
+            {
+                if (TryParseSong(row) is not { Available: true } song) continue;
+                if (row.TryGetProperty("privilege", out var privilege) && ReadPlaybackCap(privilege) is > 0 and var cap)
+                    song = song with { MaxBitrate = cap };
+                songs.Add(ToItem(song, (int)Math.Min(index, int.MaxValue), 1, null));
+            }
+            else if (ReadSearchCollection(row, kind) is { } collection)
+            {
+                collections.Add(collection);
+            }
+        }
+
+        var received = rows.GetArrayLength();
+        var nextOffset = (long)offset + received;
+        var hasMore = ReadSearchFlag(result, "hasMore") ?? ReadSearchFlag(result, "more") ??
+            (result.Num(countKey) is > 0 and var count ? nextOffset < count : received >= limit);
+        return new(songs, collections, received > 0 && nextOffset <= int.MaxValue && hasMore ? (int)nextOffset : null);
+    }
+
+    private static bool? ReadSearchFlag(JsonElement result, string name) =>
+        result.TryGetProperty(name, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? flag.GetBoolean() : null;
+
+    private static int ReadPlaybackCap(JsonElement privilege)
+    {
+        var level = NeteaseQuality.CodeForLevel(privilege.Str("plLevel"));
+        if (level > 0) return level * 1000;
+        if (privilege.Num("pl") is > 0 and <= int.MaxValue and var playable) return (int)playable;
+        level = NeteaseQuality.CodeForLevel(privilege.Str("maxBrLevel"));
+        if (level > 0) return level * 1000;
+        return privilege.Num("maxbr") is > 0 and <= int.MaxValue and var maximum ? (int)maximum : 0;
+    }
+
+    private static NeteaseSearchCollection? ReadSearchCollection(JsonElement row, NeteaseSearchKind kind)
+    {
+        if (row.ValueKind != JsonValueKind.Object) return null;
+        var id = ReadId(row, "id");
+        var title = row.Str("name").Trim();
+        if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numericId) || numericId <= 0 ||
+            title.Length == 0) return null;
+        var album = kind == NeteaseSearchKind.Album;
+        var subtitle = "";
+        if (row.TryGetProperty(album ? "artist" : "creator", out var owner))
+            subtitle = album ? owner.Str("name") : owner.Str("nickname");
+        if (album && subtitle.Length == 0 && row.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Array)
+            subtitle = string.Join(" / ", artists.EnumerateArray().Select(artist => artist.Str("name")).Where(name => name.Length > 0));
+        var cover = NormalizeCover(row.Str(album ? "picUrl" : "coverImgUrl"));
+        var count = Math.Clamp(row.Num(album ? "size" : "trackCount"), 0, int.MaxValue);
+        return new(id, title, subtitle, cover, MusicUrl + (album ? "/album?id=" : "/playlist?id=") + id, (int)count);
+    }
 
     // ---------- 元数据请求 ----------
 

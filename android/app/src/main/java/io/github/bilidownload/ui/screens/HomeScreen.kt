@@ -39,12 +39,25 @@ import io.github.bilidownload.ui.components.*
 private val HomeExpandSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 420f)
 private val HomeShrinkSpec = spring<IntSize>(dampingRatio = 0.92f, stiffness = 460f)
 
+internal data class HomeSearchContent(
+    val active: Boolean,
+    val kind: NeteaseSearchKind,
+    val collections: List<NeteaseSearchCollection>,
+    val expandedTitle: String?,
+    val noResults: Boolean,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     listState: LazyListState,
     input: String,
     onInputChange: (String) -> Unit,
+    search: HomeSearchContent,
+    onToggleSearch: (Boolean) -> Unit,
+    onSelectSearchKind: (NeteaseSearchKind) -> Unit,
+    onOpenSearchCollection: (NeteaseSearchCollection) -> Unit,
+    onBackToSearchResults: () -> Unit,
     loading: Boolean,
     media: List<MediaItem>,
     selected: Set<String>,
@@ -103,7 +116,7 @@ fun HomeScreen(
     ) {
         item(key = "home_title", contentType = "title") {
             Text(
-                text = "链接解析",
+                text = "解析",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
             )
@@ -116,23 +129,43 @@ fun HomeScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SaltPlatformChip(name = "Bilibili", active = true) {}
-                        SaltPlatformChip(name = "YouTube / Music", active = true) {}
-                        SaltPlatformChip(name = "X", active = true) {}
-                        SaltPlatformChip(name = "网易云", active = true) {}
+                    SaltSegmentedControl(
+                        options = listOf("link" to "链接解析", "search" to "网易云搜索"),
+                        selectedValue = if (search.active) "search" else "link",
+                        onSelect = { onToggleSearch(it == "search") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (search.active) {
+                        SaltSegmentedControl(
+                            options = listOf(
+                                NeteaseSearchKind.Song.name to "单曲",
+                                NeteaseSearchKind.Album.name to "专辑",
+                                NeteaseSearchKind.Playlist.name to "歌单",
+                            ),
+                            selectedValue = search.kind.name,
+                            onSelect = { onSelectSearchKind(NeteaseSearchKind.valueOf(it)) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SaltPlatformChip(name = "Bilibili", active = true) {}
+                            SaltPlatformChip(name = "YouTube / Music", active = true) {}
+                            SaltPlatformChip(name = "X", active = true) {}
+                            SaltPlatformChip(name = "网易云", active = true) {}
+                        }
                     }
 
                     SaltTextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = "粘贴 B 站、YouTube、X 或网易云链接，多条可换行",
-                        minLines = 3,
-                        maxLines = 6,
+                        placeholder = if (search.active) "输入歌曲、专辑或歌单关键词" else "粘贴 B 站、YouTube、X 或网易云链接，多条可换行",
+                        minLines = if (search.active) 1 else 3,
+                        maxLines = if (search.active) 1 else 6,
                         showClear = true,
+                        singleLine = search.active,
                     )
 
                     Row(
@@ -140,7 +173,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SaltButton(
-                            enabled = !loading,
+                            enabled = !loading && (!search.active || input.isNotBlank()),
                             onClick = onParse,
                             modifier = Modifier.animateContentSize(spring(dampingRatio = 0.84f, stiffness = 460f)),
                             shape = RoundedCornerShape(12.dp),
@@ -162,44 +195,51 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onPrimary,
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("解析中…")
+                                        Text(if (search.active) "加载中…" else "解析中…")
                                     } else {
-                                        Text("解析链接")
+                                        Text(if (search.active) "搜索" else "解析链接")
                                     }
                                 }
                             }
                         }
 
-                        Spacer(Modifier.width(10.dp))
+                        if (search.active) {
+                            if (search.expandedTitle != null) {
+                                Spacer(Modifier.width(10.dp))
+                                SaltTextButton(onClick = onBackToSearchResults) { Text("返回搜索结果") }
+                            }
+                        } else {
+                            Spacer(Modifier.width(10.dp))
 
-                        SaltTonalButton(
-                            onClick = onPaste,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_paste),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("粘贴")
-                        }
-
-                        SaltAnimatedAction(
-                            visible = !cachedInput.isNullOrBlank() && cachedInput != input,
-                            startSpacing = 10.dp,
-                        ) {
-                            SaltTextButton(
-                                onClick = onRestoreCachedInput,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            SaltTonalButton(
+                                onClick = onPaste,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             ) {
-                                Text("填回上次链接", style = MaterialTheme.typography.labelLarge)
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_paste),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("粘贴")
+                            }
+
+                            SaltAnimatedAction(
+                                visible = !cachedInput.isNullOrBlank() && cachedInput != input,
+                                startSpacing = 10.dp,
+                            ) {
+                                SaltTextButton(
+                                    onClick = onRestoreCachedInput,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Text("填回上次链接", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
                     }
 
-                    Row(
+                    if (!search.active) Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -224,7 +264,7 @@ fun HomeScreen(
             }
         }
 
-        if (media.isEmpty()) {
+        if (!search.active && media.isEmpty()) {
             item(key = "home_guide", contentType = "guide") {
                 SaltCard(modifier = Modifier.animateItem()) {
                     Column(
@@ -237,6 +277,38 @@ fun HomeScreen(
                         GuideStep("02", "音画与格式", "自由勾选条目，支持视频画质、原音/MP3 导出与动图格式切换")
                         SaltInsetDivider(Modifier.padding(vertical = 2.dp))
                         GuideStep("03", "高速下载与分享", "后台下载混流并自动写入音乐标签与封面，完成后一键分享")
+                    }
+                }
+            }
+        }
+
+        if (search.active && search.noResults && !loading) {
+            item(key = "home_empty_search", contentType = "search_status") {
+                Text("没有找到匹配的结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (search.active && search.expandedTitle == null) {
+            items(search.collections, key = { "search:${search.kind.name}:${it.id}" }, contentType = { "search_collection" }) { collection ->
+                SaltCard(onClick = if (loading) null else ({ onOpenSearchCollection(collection) })) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (collection.cover.isNotBlank()) {
+                            Cover(collection.cover, modifier = Modifier.size(52.dp), cornerRadius = 8.dp,
+                                decodeSize = CoverDecodeSize.Thumb, notifyBackdrop = false)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(collection.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            val details = listOfNotNull(collection.subtitle.takeIf { it.isNotBlank() },
+                                collection.trackCount.takeIf { it > 0 }?.let { "$it 首" }).joinToString(" · ")
+                            if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                            modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -258,10 +330,13 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("解析结果", style = MaterialTheme.typography.titleMedium)
+                                Text(search.expandedTitle ?: if (search.active) "搜索结果" else "解析结果",
+                                    modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 SaltStatusBadge(text = "找到 ${media.size} 项", tone = BadgeTone.Accent)
                             }
                             Row(
@@ -275,7 +350,7 @@ fun HomeScreen(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_refresh),
-                                        contentDescription = "重新解析",
+                                        contentDescription = if (search.active) "刷新结果" else "重新解析",
                                         modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -608,16 +683,16 @@ fun HomeScreen(
                                         modifier = Modifier.padding(top = 6.dp),
                                     ) {
                                         val tracks = audioCache[item.id].orEmpty()
-                                        if (item.netease != null && neteaseQualityOptions.isNotEmpty()) {
-                                            val selectedCode = neteaseQuality.takeIf { it > 0 }
-                                                ?: neteaseQualityOptions.first().quality
+                                        if (item.netease != null) {
+                                            val itemOptions = NeteaseQuality.variants(item)
+                                            val selectedCode = namingQualityFor(item)
                                             Box(modifier = Modifier.padding(bottom = 6.dp)) {
                                                 ChoiceMenu(
                                                     "音质",
-                                                    neteaseQualityOptions.map { it.label },
-                                                    neteaseQualityOptions.indexOfFirst { it.quality == selectedCode }.coerceAtLeast(0),
+                                                    itemOptions.map { it.label },
+                                                    itemOptions.indexOfFirst { it.quality == selectedCode }.coerceAtLeast(0),
                                                 ) { index ->
-                                                    onNeteaseQualitySelect(neteaseQualityOptions[index].quality)
+                                                    onNeteaseQualitySelect(itemOptions[index].quality)
                                                 }
                                             }
                                         } else {
@@ -697,16 +772,16 @@ fun HomeScreen(
                 }
             }
 
-            if (hasMorePages) {
-                item(key = "home_load_more", contentType = "load_more") {
-                    SaltTonalButton(
-                        enabled = !loading,
-                        onClick = onLoadMore,
-                        modifier = Modifier.fillMaxWidth().animateItem(),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(if (loading) "加载中…" else "加载更多视频")
-                    }
+        }
+        if (hasMorePages) {
+            item(key = "home_load_more", contentType = "load_more") {
+                SaltTonalButton(
+                    enabled = !loading,
+                    onClick = onLoadMore,
+                    modifier = Modifier.fillMaxWidth().animateItem(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(if (loading) "加载中…" else if (search.active) "加载更多" else "加载更多视频")
                 }
             }
         }

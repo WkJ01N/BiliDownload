@@ -49,6 +49,7 @@ import io.github.bilidownload.ui.components.SaltCheckbox
 import io.github.bilidownload.ui.components.SaltFloatingNavBar
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
+import io.github.bilidownload.ui.screens.HomeSearchContent
 import io.github.bilidownload.ui.screens.HomeScreen
 import io.github.bilidownload.ui.screens.QueueScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
@@ -71,6 +72,7 @@ private data class ParsedCacheEntry(
 class MainActivity : ComponentActivity() {
     private var input by mutableStateOf("")
     private var incoming by mutableIntStateOf(0)
+    private var clipboardIncoming by mutableIntStateOf(0)
     private var detectRequested = false
     private var lastClipboard: String? = null
 
@@ -127,6 +129,7 @@ class MainActivity : ComponentActivity() {
                 if (text != lastClipboard && Links.supported(text).isNotEmpty()) {
                     lastClipboard = text
                     input = text
+                    clipboardIncoming++
                 }
             }
         }
@@ -191,13 +194,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(incoming) { if (incoming > 0) navigateToTab(0) }
-
             val youtube = BiliApplication.youtube
             val ytAccount by youtube.session.account.collectAsStateWithLifecycle()
             val xAccount by youtube.xSession.account.collectAsStateWithLifecycle()
             val netease = BiliApplication.netease
             val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
+            var searchMode by rememberSaveable { mutableStateOf(false) }
+            var searchInput by rememberSaveable { mutableStateOf("") }
+            var searchKind by rememberSaveable { mutableStateOf(NeteaseSearchKind.Song) }
+            var searchSubmitted by remember { mutableStateOf(false) }
+            var searchFinished by remember { mutableStateOf(false) }
+            var searchOffset by remember { mutableStateOf<Int?>(null) }
+            var searchCollections by remember { mutableStateOf(emptyList<NeteaseSearchCollection>()) }
+            var expandedSearchCollection by remember { mutableStateOf<NeteaseSearchCollection?>(null) }
             var neteaseQuality by rememberSaveable { mutableIntStateOf(0) }
             var saveNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, false)) }
             var embedNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)) }
@@ -240,11 +249,14 @@ class MainActivity : ComponentActivity() {
             var messageIsError by rememberSaveable { mutableStateOf(false) }
             var loading by remember { mutableStateOf(false) }
             val mediaSaver = Saver<List<MediaItem>, String>(
-                save = { BiliApplication.gson.toJson(it) },
+                save = { BiliApplication.gson.toJson(if (searchMode) emptyList<MediaItem>() else it) },
                 restore = { BiliApplication.gson.fromJson(it, object : TypeToken<List<MediaItem>>() {}.type) },
             )
             var media by rememberSaveable(stateSaver = mediaSaver) { mutableStateOf(emptyList<MediaItem>()) }
-            var selected by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
+            var selected by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
+                save = { if (searchMode) emptyList() else it.toList() },
+                restore = { it.toSet() },
+            )) { mutableStateOf(emptySet<String>()) }
             var mode by rememberSaveable { mutableIntStateOf(0) }
             var mp3 by rememberSaveable { mutableStateOf(false) }
             var bitrate by rememberSaveable { mutableIntStateOf(320) }
@@ -258,15 +270,17 @@ class MainActivity : ComponentActivity() {
                 else -> (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
             }
             fun videoMode(item: MediaItem) = item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
+            fun neteaseCode(item: MediaItem): Int {
+                val requested = neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                val allowed = NeteaseQuality.availableLevels(item)
+                return allowed.lastOrNull { it.code <= requested }?.code ?: allowed.first().code
+            }
             fun output(item: MediaItem): AudioOutput? {
                 if (!audioMode(item)) return null
                 val tracks = audioCache[item.id] ?: return null
                 if (item.netease != null) {
-                    val preferred = "netease-" + (neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item))
-                    val actual = tracks.firstOrNull { it.id == trackIds.getString(item.id) }
-                        ?: tracks.firstOrNull { it.id == preferred }
-                        ?: tracks.lastOrNull()
-                        ?: return null
+                    val preferred = "netease-" + neteaseCode(item)
+                    val actual = tracks.firstOrNull { it.id == preferred } ?: return null
                     return AudioOutput(actual, 0)
                 }
                 val actual = tracks.firstOrNull { it.id == trackIds.getString(item.id) } ?: tracks.firstOrNull() ?: return null
@@ -274,8 +288,7 @@ class MainActivity : ComponentActivity() {
             }
             fun ext(item: MediaItem) = when {
                 audioMode(item) -> if (item.netease != null) {
-                    val code = neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
-                    trackIds.getString(item.id)?.let { id -> audioCache[item.id]?.firstOrNull { it.id == id }?.extension } ?: NeteaseQuality.extension(code)
+                    NeteaseQuality.extension(neteaseCode(item))
                 } else output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
                 item.x?.kind == "gif" && item.id in gifIds -> ".gif"
                 else -> item.x?.extension ?: ".mp4"
@@ -292,7 +305,7 @@ class MainActivity : ComponentActivity() {
                     .associate { item -> item.id to sizeCache[item.id]?.let { atMost(it, sizeLimit, item) } }
             }
             fun namingQuality(item: MediaItem): Int? = when {
-                item.netease != null -> neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                item.netease != null -> neteaseCode(item)
                 videoMode(item) -> sizes[item.id]?.quality ?: sizeLimit?.quality
                 else -> null
             }
@@ -609,7 +622,118 @@ class MainActivity : ComponentActivity() {
                 login.launch(platform)
             }
 
+            fun resetHomeResults() {
+                parseJob?.cancel()
+                parseJob = null
+                inFlightParseKey = null
+                loading = false
+                message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
+                media = emptyList(); selected = emptySet(); pages = emptyList()
+                parsedInput = null; activeParsedKey = null
+                gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null; trackIds = Bundle()
+                audioCache.clear(); sizeCache.clear()
+                searchSubmitted = false
+                searchFinished = false
+                searchCollections = emptyList()
+                searchOffset = null
+                expandedSearchCollection = null
+            }
+
+            fun switchSearchMode(active: Boolean) {
+                if (searchMode == active) return
+                resetHomeResults()
+                if (active && pendingComponent?.getString("operation") in listOf("parse", "details"))
+                    pendingComponent = null
+                searchMode = active
+            }
+
+            LaunchedEffect(incoming) {
+                if (incoming > 0) {
+                    switchSearchMode(false)
+                    navigateToTab(0)
+                }
+            }
+            LaunchedEffect(clipboardIncoming) {
+                if (clipboardIncoming > 0) switchSearchMode(false)
+            }
+
+            fun runHomeRequest(failureMessage: String, request: suspend CoroutineScope.() -> Unit) {
+                parseJob?.cancel()
+                loading = true
+                message = ""; messageIsError = false; failureKind = null; detailRetry = false
+                val job = scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        request()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ensureActive()
+                        if (searchMode && (e as? BiliException)?.kind == BiliErrorKind.NeteaseSession)
+                            failureKind = BiliErrorKind.NeteaseSession.name
+                        message = (e as? BiliException)?.message ?: failureMessage
+                        messageIsError = true
+                    } finally {
+                        if (parseJob === coroutineContext[Job]) {
+                            parseJob = null
+                            loading = false
+                        }
+                    }
+                }
+                parseJob = job
+                job.start()
+            }
+
+            fun showSearchSongs(songs: List<MediaItem>, append: Boolean = false) {
+                media = ((if (append) media else emptyList()) + songs).distinctBy { it.id }
+                selected = selected.intersect(media.mapTo(HashSet()) { it.id })
+                mode = 2
+                if (neteaseQuality == 0)
+                    neteaseQuality = media.firstOrNull()?.let(NeteaseQuality::defaultCode) ?: 0
+            }
+
+            fun searchNetease(loadMore: Boolean = false) {
+                val keyword = searchInput.trim()
+                if (keyword.isEmpty()) return
+                val offset = if (loadMore) searchOffset ?: return else 0
+                if (loadMore && (loading || expandedSearchCollection != null)) return
+                if (!loadMore) resetHomeResults()
+                searchSubmitted = true
+                val kind = searchKind
+                runHomeRequest("搜索失败，请检查网络后重试。") {
+                    val page = netease.search(keyword, kind, offset)
+                    ensureActive()
+                    if (kind == NeteaseSearchKind.Song) showSearchSongs(page.songs, append = loadMore)
+                    else searchCollections = (searchCollections + page.collections).distinctBy { it.id }
+                    searchOffset = page.nextOffset
+                    searchFinished = true
+                }
+            }
+
+            fun openSearchCollection(collection: NeteaseSearchCollection) {
+                if (loading) return
+                runHomeRequest("无法加载歌曲，请重试。") {
+                    val catalog = netease.resolve(collection.url)
+                    ensureActive()
+                    if (expandedSearchCollection == null) s0.requestScrollToItem(0)
+                    expandedSearchCollection = collection
+                    showSearchSongs(catalog.items)
+                }
+            }
+
+            fun backToSearchResults() {
+                parseJob?.cancel()
+                parseJob = null
+                loading = false
+                expandedSearchCollection = null
+                showSearchSongs(emptyList())
+                audioCache.clear()
+                trackIds = Bundle()
+                customNamesJson = "{}"
+                message = ""; messageIsError = false; failureKind = null; detailRetry = false
+            }
+
             fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
+                switchSearchMode(false)
                 val requestInput = if (forceRefresh && input.isBlank()) (parsedInput ?: savedLastInput).orEmpty() else input
                 val links = Links.supported(requestInput)
                 val requestKey = canonicalParseKey(requestInput, expand)
@@ -1215,8 +1339,10 @@ class MainActivity : ComponentActivity() {
                                         when (activeTab) {
                                 0 -> {
                                     val chosen = remember(media, selected) { media.filter { it.id in selected } }
-                                    val neteaseOptions = remember(media, neteaseAccount.loggedIn) {
-                                        media.firstOrNull { it.netease != null }?.let { NeteaseQuality.variants(it) }.orEmpty()
+                                    val neteaseReference = chosen.firstOrNull { it.netease != null }
+                                        ?: media.firstOrNull { it.netease != null }
+                                    val neteaseOptions = remember(neteaseReference) {
+                                        neteaseReference?.let(NeteaseQuality::variants).orEmpty()
                                     }
                                     val canDownload = chosen.isNotEmpty() &&
                                         chosen.all { if (audioMode(it)) output(it) != null else !videoMode(it) || sizes[it.id] != null } &&
@@ -1224,8 +1350,29 @@ class MainActivity : ComponentActivity() {
                                     val effectiveCachedInput = parsedInput ?: savedLastInput
                                     HomeScreen(
                                         listState = listStates[0],
-                                        input = input,
-                                        onInputChange = { input = it },
+                                        input = if (searchMode) searchInput else input,
+                                        onInputChange = { text ->
+                                            if (searchMode) {
+                                                if (searchInput != text && searchSubmitted) resetHomeResults()
+                                                searchInput = text
+                                            } else input = text
+                                        },
+                                        search = HomeSearchContent(
+                                            active = searchMode,
+                                            kind = searchKind,
+                                            collections = searchCollections,
+                                            expandedTitle = expandedSearchCollection?.title,
+                                            noResults = searchFinished && searchCollections.isEmpty() && media.isEmpty(),
+                                        ),
+                                        onToggleSearch = ::switchSearchMode,
+                                        onSelectSearchKind = { kind ->
+                                            if (kind != searchKind) {
+                                                searchKind = kind
+                                                if (searchSubmitted) searchNetease()
+                                            }
+                                        },
+                                        onOpenSearchCollection = ::openSearchCollection,
+                                        onBackToSearchResults = ::backToSearchResults,
                                         loading = loading,
                                         media = media,
                                         selected = selected,
@@ -1239,7 +1386,7 @@ class MainActivity : ComponentActivity() {
                                         sizeLimit = sizeLimit,
                                         onQualityCapSelect = { preferredCap = it },
                                         neteaseQualityOptions = neteaseOptions,
-                                        neteaseQuality = neteaseQuality,
+                                        neteaseQuality = neteaseReference?.let(::neteaseCode) ?: neteaseQuality,
                                         neteaseLoggedIn = neteaseAccount.loggedIn,
                                         onNeteaseQualitySelect = { code ->
                                             neteaseQuality = code
@@ -1267,34 +1414,32 @@ class MainActivity : ComponentActivity() {
                                         namingQualityFor = ::namingQuality,
                                         customNames = customNamesMap,
                                         canDownload = canDownload,
-                                        hasMorePages = pages.isNotEmpty(),
+                                        hasMorePages = if (searchMode) searchOffset != null && expandedSearchCollection == null else pages.isNotEmpty(),
                                         cachedInput = effectiveCachedInput,
                                         onRestoreCachedInput = { effectiveCachedInput?.let { input = it } },
-                                        onRefreshParse = { parseLinks(forceRefresh = true) },
+                                        onRefreshParse = {
+                                            when {
+                                                !searchMode -> parseLinks(forceRefresh = true)
+                                                else -> expandedSearchCollection?.let(::openSearchCollection) ?: searchNetease()
+                                            }
+                                        },
                                         onLoadMore = {
-                                            val next = pages.first()
-                                            val original = parsedInput
-                                            loading = true
-                                            scope.launch {
-                                                try {
+                                            if (searchMode) searchNetease(loadMore = true)
+                                            else pages.firstOrNull()?.let { next ->
+                                                val original = parsedInput
+                                                runHomeRequest("无法加载播放列表，请重试。") {
                                                     val page = youtube.page(next)
+                                                    ensureActive()
                                                     if (parsedInput == original) {
                                                         val pageIds = page.items.mapTo(mutableSetOf()) { it.id }
                                                         media = (media.filterNot { it.playlistId == null && it.id in pageIds } + page.items).distinctBy { it.id }
                                                         pages = pages.drop(1) + listOfNotNull(page.more)
                                                         syncActiveCacheSnapshot()
                                                     }
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (e: Exception) {
-                                                    message = if (e is BiliException) e.message.orEmpty() else "无法加载播放列表，请重试。"
-                                                    messageIsError = true
-                                                } finally {
-                                                    loading = false
                                                 }
                                             }
                                         },
-                                        onParse = { parseLinks() },
+                                        onParse = { if (searchMode) searchNetease() else parseLinks() },
                                         onPaste = {
                                             runCatching {
                                                 input = getSystemService(ClipboardManager::class.java)
@@ -1312,7 +1457,7 @@ class MainActivity : ComponentActivity() {
                                                     val audio = output(item)
                                                     val actual = sizes[item.id]
                                                     val cap = if (item.netease != null) {
-                                                        neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
+                                                        neteaseCode(item)
                                                     } else if (audio != null || !videoMode(item)) 0
                                                     else if (item.x == null && item.youtubeId == null && variants.firstOrNull()?.formatId == null) quality
                                                     else requireNotNull(actual).quality

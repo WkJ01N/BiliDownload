@@ -29,6 +29,29 @@ data class NeteaseCatalog(
     val defaults: List<String> get() = target?.let { listOf(it) } ?: emptyList()
 }
 
+enum class NeteaseSearchKind(internal val code: Int, internal val resultKey: String, internal val countKey: String) {
+    Song(1, "songs", "songCount"),
+    Album(10, "albums", "albumCount"),
+    Playlist(1000, "playlists", "playlistCount"),
+}
+
+@Immutable
+data class NeteaseSearchCollection(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val cover: String,
+    val url: String,
+    val trackCount: Int,
+)
+
+@Immutable
+data class NeteaseSearchPage(
+    val songs: List<MediaItem>,
+    val collections: List<NeteaseSearchCollection>,
+    val nextOffset: Int?,
+)
+
 /** Downloaded NetEase audio plus the real (URL-response based) track metadata. */
 @Immutable
 data class NeteaseDownload(val audio: File, val output: AudioOutput, val extension: String)
@@ -48,8 +71,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
     private data class UrlCacheKey(val songId: Long, val code: Int, val network: NetworkSettings)
 
     private data class CachedUrl(val result: UrlResult, val expiresAt: Long)
-
-    private data class SongInfo(val name: String, val song: NeteaseSong, val available: Boolean = true)
 
     private data class UrlResult(
         val url: String?,
@@ -79,6 +100,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         private const val MAX_DETAIL_BATCH = 500
         private const val URL_CACHE_MS = 10 * 60 * 1000L
         private const val FORM = "application/x-www-form-urlencoded"
+        private const val SEARCH_URL = "https://music.163.com/api/cloudsearch/pc"
 
         private const val NEED_LOGIN = "该歌曲需要登录网易云音乐账号，请登录后重试。"
         private const val NEED_VIP = "该歌曲或音质需要网易云音乐 VIP，请登录有会员的账号或选择更低音质。"
@@ -105,6 +127,61 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             if (original.isNullOrBlank()) return null
             val translation = json.optJSONObject("tlyric")?.opt("lyric") as? String
             return NeteaseLyrics.merge(original, translation)
+        }
+
+        internal suspend fun requestSearch(
+            query: String,
+            kind: NeteaseSearchKind,
+            offset: Int,
+            limit: Int,
+            post: suspend (String, String) -> JSONObject,
+        ): NeteaseSearchPage {
+            require(offset >= 0 && limit in 1..100)
+            val keyword = query.trim()
+            if (keyword.isEmpty()) return NeteaseSearchPage(emptyList(), emptyList(), null)
+            val form = "s=" + WeapiCrypto.encode(keyword) + "&type=" + kind.code + "&offset=" + offset + "&limit=" + limit
+            val result = post(SEARCH_URL, form).optJSONObject("result")
+                ?: return NeteaseSearchPage(emptyList(), emptyList(), null)
+            val rows = result.optJSONArray(kind.resultKey)
+                ?: return NeteaseSearchPage(emptyList(), emptyList(), null)
+            val songs = mutableListOf<MediaItem>()
+            val collections = mutableListOf<NeteaseSearchCollection>()
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                if (kind == NeteaseSearchKind.Song) {
+                    val song = parseSong(row, respectPlayableCap = true)?.takeIf { it.available } ?: continue
+                    val rowIndex = (offset.toLong() + index).coerceAtMost(Int.MAX_VALUE - 1L).toInt()
+                    songs += itemOf(song, rowIndex, 1, null)
+                } else {
+                    parseSearchCollection(row, kind)?.let(collections::add)
+                }
+            }
+
+            val end = offset.toLong() + rows.length()
+            val count = result.optLong(kind.countKey, -1L)
+            val more = when {
+                result.opt("hasMore") is Boolean -> result.optBoolean("hasMore")
+                result.opt("more") is Boolean -> result.optBoolean("more")
+                count >= 0L -> end < count
+                else -> rows.length() >= limit
+            }
+            val nextOffset = end.takeIf { more && rows.length() > 0 && it <= Int.MAX_VALUE }?.toInt()
+            return NeteaseSearchPage(songs, collections, nextOffset)
+        }
+
+        private fun parseSearchCollection(row: JSONObject, kind: NeteaseSearchKind): NeteaseSearchCollection? {
+            val id = row.optLong("id").takeIf { it > 0 }?.toString() ?: return null
+            val title = row.str("name").ifBlank { return null }
+            val isAlbum = kind == NeteaseSearchKind.Album
+            val subtitle = if (isAlbum) {
+                artistNames(row.optJSONArray("artists")).joinToString("、")
+                    .ifBlank { row.optJSONObject("artist")?.str("name").orEmpty() }
+            } else row.optJSONObject("creator")?.str("nickname").orEmpty()
+            val cover = normalizeCover(row.str(if (isAlbum) "picUrl" else "coverImgUrl"))
+            val trackCount = (if (isAlbum) row.optInt("size", row.optInt("trackCount")) else row.optInt("trackCount"))
+                .coerceAtLeast(0)
+            val path = if (isAlbum) "album" else "playlist"
+            return NeteaseSearchCollection(id, title, subtitle, cover, "https://music.163.com/$path?id=$id", trackCount)
         }
     }
 
@@ -181,6 +258,9 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
     // ------------------------------------------------------------------------------------------
     // Resolution
     // ------------------------------------------------------------------------------------------
+
+    suspend fun search(query: String, kind: NeteaseSearchKind, offset: Int = 0, limit: Int = 30): NeteaseSearchPage =
+        requestSearch(query, kind, offset, limit) { url, body -> plainPost(url, body) }
 
     /** Resolve one NetEase URL / share text into a catalog of downloadable songs. */
     suspend fun resolve(input: String): NeteaseCatalog = withContext(Dispatchers.IO) {
@@ -279,29 +359,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         return null
     }
 
-    private fun itemOf(info: SongInfo, index: Int, total: Int, playlistId: String?, fallbackCover: String = "",
-                       collectionTitle: String? = null): MediaItem {
-        val song = info.song
-        return MediaItem(
-            id = "ne:${song.songId}",
-            title = info.name,
-            partTitle = song.artist.ifBlank { "网易云音乐" },
-            kind = "netease",
-            aid = 0L,
-            bvid = "",
-            cid = 0L,
-            episodeId = 0L,
-            index = index + 1,
-            cover = song.coverUrl.ifBlank { fallbackCover },
-            partCount = total,
-            music = true,
-            playlistId = playlistId,
-            sourceUrl = "https://music.163.com/song?id=${song.songId}",
-            netease = song,
-            collectionTitle = collectionTitle,
-        )
-    }
-
     // ------------------------------------------------------------------------------------------
     // Song detail
     // ------------------------------------------------------------------------------------------
@@ -320,44 +377,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             for (song in songs.objects()) parseSong(song)?.let { songCache[it.song.songId] = it }
         }
         return ids.mapNotNull { songCache[it] }
-    }
-
-    private fun parseSong(obj: JSONObject): SongInfo? {
-        val id = obj.optLong("id", 0L).takeIf { it > 0 } ?: return null
-        val name = obj.str("name").ifBlank { return null }
-        val artists = (obj.optJSONArray("ar") ?: obj.optJSONArray("artists")).objects()
-            .mapNotNull { it.str("name").takeIf(String::isNotBlank) }
-        val album = obj.optJSONObject("al") ?: obj.optJSONObject("album")
-        val albumName = album?.str("name").orEmpty()
-        val cover = normalizeCover(album?.str("picUrl").orEmpty())
-        val duration = obj.optLong("dt", obj.optLong("duration", 0L))
-        val fee = obj.optInt("fee", 0)
-        val available = obj.optInt("st", 0) >= 0
-        val privilege = obj.optJSONObject("privilege")
-        var maxBitrate = privilege?.optInt("maxbr", 0) ?: 0
-        if (maxBitrate <= 0) maxBitrate = privilege?.optInt("pl", 0) ?: 0
-        if (maxBitrate <= 0) maxBitrate = availableBitrate(obj)
-        val song = NeteaseSong(id, artists.joinToString("、"), albumName, cover, duration, maxBitrate, fee)
-        return SongInfo(name, song, available)
-    }
-
-    private fun availableBitrate(obj: JSONObject): Int {
-        var best = 0
-        for (key in listOf("hr", "sq", "h", "m", "l", "hMusic", "mMusic", "lMusic", "sqMusic")) {
-            val music = obj.optJSONObject(key) ?: continue
-            val br = if (music.has("br")) music.optInt("br", 0) else music.optInt("bitrate", 0)
-            if (br > best) best = br
-        }
-        return best
-    }
-
-    private fun normalizeCover(url: String): String {
-        var value = url.trim()
-        if (value.isEmpty()) return ""
-        if (value.startsWith("http://")) value = "https://" + value.removePrefix("http://")
-        if (!value.startsWith("https://")) return value
-        if (value.contains("param=")) return value
-        return value + (if (value.contains('?')) "&" else "?") + "param=500y500"
     }
 
     // ------------------------------------------------------------------------------------------
@@ -766,9 +785,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         )
     }
 
-    private fun JSONObject.str(key: String): String =
-        if (isNull(key)) "" else optString(key, "").takeUnless { it == "null" }.orEmpty()
-
     private fun firstPayload(json: JSONObject): JSONObject? {
         val data = json.opt("data")
         return when (data) {
@@ -788,3 +804,85 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
     private fun Throwable.asException(): Exception = this as? Exception ?: RuntimeException(this)
 }
+
+private data class SongInfo(val name: String, val song: NeteaseSong, val available: Boolean = true)
+
+private fun itemOf(info: SongInfo, index: Int, total: Int, playlistId: String?, fallbackCover: String = "",
+                   collectionTitle: String? = null): MediaItem {
+    val song = info.song
+    return MediaItem(
+        id = "ne:${song.songId}",
+        title = info.name,
+        partTitle = song.artist.ifBlank { "网易云音乐" },
+        kind = "netease",
+        aid = 0L,
+        bvid = "",
+        cid = 0L,
+        episodeId = 0L,
+        index = index + 1,
+        cover = song.coverUrl.ifBlank { fallbackCover },
+        partCount = total,
+        music = true,
+        playlistId = playlistId,
+        sourceUrl = "https://music.163.com/song?id=${song.songId}",
+        netease = song,
+        collectionTitle = collectionTitle,
+    )
+}
+
+private fun parseSong(obj: JSONObject, respectPlayableCap: Boolean = false): SongInfo? {
+    val id = obj.optLong("id", 0L).takeIf { it > 0 } ?: return null
+    val name = obj.str("name").ifBlank { return null }
+    val artists = artistNames(obj.optJSONArray("ar") ?: obj.optJSONArray("artists"))
+    val album = obj.optJSONObject("al") ?: obj.optJSONObject("album")
+    val albumName = album?.str("name").orEmpty()
+    val cover = normalizeCover(album?.str("picUrl").orEmpty())
+    val duration = obj.optLong("dt", obj.optLong("duration", 0L))
+    val fee = obj.optInt("fee", 0)
+    val privilege = obj.optJSONObject("privilege")
+    val available = obj.optInt("st", 0) >= 0 && (!respectPlayableCap || (privilege?.optInt("st") ?: 0) >= 0)
+    val maxBitrate = (if (respectPlayableCap) playableCap(privilege) else legacyBitrate(privilege))
+        ?: availableBitrate(obj)
+    val song = NeteaseSong(id, artists.joinToString("、"), albumName, cover, duration, maxBitrate, fee)
+    return SongInfo(name, song, available)
+}
+
+private fun playableCap(privilege: JSONObject?): Int? {
+    if (privilege == null) return null
+    return NeteaseQuality.levelForLevel(privilege.str("plLevel"))?.bitrate
+        ?: privilege.optInt("pl").takeIf { it > 0 }
+        ?: NeteaseQuality.levelForLevel(privilege.str("maxBrLevel"))?.bitrate
+        ?: privilege.optInt("maxbr").takeIf { it > 0 }
+}
+
+private fun legacyBitrate(privilege: JSONObject?): Int? =
+    privilege?.optInt("maxbr")?.takeIf { it > 0 } ?: privilege?.optInt("pl")?.takeIf { it > 0 }
+
+private fun availableBitrate(obj: JSONObject): Int {
+    var best = 0
+    for (key in listOf("hr", "sq", "h", "m", "l", "hMusic", "mMusic", "lMusic", "sqMusic")) {
+        val music = obj.optJSONObject(key) ?: continue
+        val br = if (music.has("br")) music.optInt("br", 0) else music.optInt("bitrate", 0)
+        if (br > best) best = br
+    }
+    return best
+}
+
+private fun normalizeCover(url: String): String {
+    var value = url.trim()
+    if (value.isEmpty()) return ""
+    if (value.startsWith("http://")) value = "https://" + value.removePrefix("http://")
+    if (!value.startsWith("https://")) return value
+    if (value.contains("param=")) return value
+    return value + (if (value.contains('?')) "&" else "?") + "param=500y500"
+}
+
+private fun artistNames(artists: JSONArray?): List<String> {
+    if (artists == null) return emptyList()
+    return (0 until artists.length()).mapNotNull { index ->
+        artists.optJSONObject(index)?.str("name")?.takeIf(String::isNotBlank)
+    }
+}
+
+private fun JSONObject.str(key: String): String =
+    if (isNull(key)) "" else optString(key, "").takeUnless { it == "null" }.orEmpty()
