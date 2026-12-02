@@ -22,6 +22,7 @@ public sealed partial class QueuePage : Page
     private readonly Dictionary<Guid, DownloadTaskViewModel> knownRows = new();
     private readonly Dictionary<Guid, (DownloadTaskData Task, string Text)> searchIndex = new();
     private readonly DispatcherQueueTimer searchDelay;
+    private readonly DispatcherQueueTimer fileCheckTimer;
     private DownloadTaskData[] pageTasks = [];
     private QueueFilter filter = new(null, QueuePlatform.All);
     private string query = "";
@@ -32,6 +33,9 @@ public sealed partial class QueuePage : Page
     private bool applyingBatch;
     private int refreshQueued;
     private CancellationTokenSource? noticeCts;
+    private CancellationTokenSource? fileCheckLifetime;
+    private bool checkingFiles;
+    private bool fileCheckRequested;
 
     public void ShowSmokeState(DownloadState state)
     {
@@ -54,11 +58,36 @@ public sealed partial class QueuePage : Page
         searchDelay.Interval = TimeSpan.FromMilliseconds(120);
         searchDelay.IsRepeating = false;
         searchDelay.Tick += (_, _) => ApplyFilters();
+        fileCheckTimer = DispatcherQueue.CreateTimer();
+        fileCheckTimer.IsRepeating = false;
+        fileCheckTimer.Tick += async (_, _) =>
+        {
+            fileCheckTimer.Stop();
+            await CheckVisibleFilesAsync();
+        };
         InitializeComponent();
         Tasks.ItemsSource = rows;
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
-        Loaded += (_, _) => { App.Services.Queue.Changed += Refresh; Refresh(); };
-        Unloaded += (_, _) => { App.Services.Queue.Changed -= Refresh; noticeCts?.Cancel(); searchDelay.Stop(); };
+        Loaded += (_, _) =>
+        {
+            App.Services.Queue.Changed += Refresh;
+            Refresh();
+            if (!completed) return;
+            fileCheckLifetime = new();
+            App.Main.Activated += CompletedWindow_Activated;
+            ScheduleFileCheck(soon: true);
+        };
+        Unloaded += (_, _) =>
+        {
+            App.Services.Queue.Changed -= Refresh;
+            noticeCts?.Cancel();
+            searchDelay.Stop();
+            App.Main.Activated -= CompletedWindow_Activated;
+            fileCheckTimer.Stop();
+            fileCheckLifetime?.Cancel();
+            fileCheckLifetime?.Dispose();
+            fileCheckLifetime = null;
+        };
         ActualThemeChanged += (_, _) => { foreach (var row in rows) row.RefreshTheme(); };
     }
 
@@ -102,6 +131,63 @@ public sealed partial class QueuePage : Page
     {
         searchDelay.Stop();
         searchDelay.Start();
+    }
+
+    private void CompletedWindow_Activated(object sender, WindowActivatedEventArgs e)
+    {
+        if (e.WindowActivationState != WindowActivationState.Deactivated) ScheduleFileCheck(soon: true);
+    }
+
+    private void TaskContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs e)
+    {
+        if (!e.InRecycleQueue) ScheduleFileCheck(soon: true);
+    }
+
+    private void ScheduleFileCheck(bool soon)
+    {
+        if (fileCheckLifetime == null || smoke) return;
+        if (checkingFiles)
+        {
+            fileCheckRequested |= soon;
+            return;
+        }
+        var delay = soon ? TimeSpan.FromMilliseconds(80) : TimeSpan.FromSeconds(12);
+        if (fileCheckTimer.IsRunning && fileCheckTimer.Interval <= delay) return;
+        fileCheckTimer.Stop();
+        fileCheckTimer.Interval = delay;
+        fileCheckTimer.Start();
+    }
+
+    private async Task CheckVisibleFilesAsync()
+    {
+        if (fileCheckLifetime == null || smoke) return;
+        var ct = fileCheckLifetime.Token;
+        checkingFiles = true;
+        try
+        {
+            // Only probe the viewport. Large, filtered histories stay cheap to open and scroll.
+            if (Tasks.ItemsPanelRoot is not ItemsStackPanel panel || panel.FirstVisibleIndex < 0) return;
+            var first = panel.FirstVisibleIndex;
+            var count = Math.Min(panel.LastVisibleIndex, rows.Count - 1) - first + 1;
+            if (count <= 0) return;
+            var targets = rows.Skip(first).Take(count).Select(row => (Row: row, Path: row.Data.FilePath)).ToArray();
+            var results = await Task.Run(() => targets.Select(target =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return (target.Row, target.Path, Status: CompletedFile.Check(target.Path));
+            }).ToArray(), ct);
+            ct.ThrowIfCancellationRequested();
+            foreach (var result in results) result.Row.UpdateFileStatus(result.Path, result.Status);
+            if (selectionMode) UpdateBatchChrome();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            checkingFiles = false;
+            var soon = fileCheckRequested;
+            fileCheckRequested = false;
+            ScheduleFileCheck(soon);
+        }
     }
 
     private void PlatformChip_Click(object sender, RoutedEventArgs e)
@@ -220,7 +306,7 @@ public sealed partial class QueuePage : Page
         SelectedCountText.Text = $"已选 {count} 项";
         SelectAllButton.IsEnabled = count < rows.Count;
         SelectNoneButton.IsEnabled = count > 0;
-        BatchCopyButton.IsEnabled = count > 0;
+        BatchCopyButton.IsEnabled = rows.Any(row => row.IsSelected && row.CanUseFile);
         BatchRemoveButton.IsEnabled = count > 0;
     }
 
@@ -267,7 +353,7 @@ public sealed partial class QueuePage : Page
             var files = new List<IStorageItem>();
             foreach (var row in selected)
             {
-                if (row.Data.FilePath is { } path && File.Exists(path))
+                if (await CheckFileAsync(row) is { Path: { } path, Status: CompletedFileStatus.Available })
                     files.Add(await StorageFile.GetFileFromPathAsync(path));
             }
             if (files.Count == 0) throw new BiliException("所选条目找不到有效的本地文件。");
@@ -281,6 +367,7 @@ public sealed partial class QueuePage : Page
         {
             Show(ex is BiliException ? ex.Message : "批量复制失败，请检查文件是否被移动或删除。", InfoBarSeverity.Warning);
         }
+        finally { UpdateBatchChrome(); }
     }
 
     private async void BatchRemove_Click(object sender, RoutedEventArgs e)
@@ -374,13 +461,31 @@ public sealed partial class QueuePage : Page
 
     private async void Remove_Click(object sender, RoutedEventArgs e) => await ConfirmRemoveAsync([Item(sender)]);
 
+    private async void RedownloadMissing_Click(object sender, RoutedEventArgs e)
+    {
+        var row = (DownloadTaskViewModel)((FrameworkElement)sender).Tag;
+        try
+        {
+            if ((await CheckFileAsync(row)).Status != CompletedFileStatus.Missing) return;
+            if (await App.Services.Queue.RedownloadCompletedAsync(row.Data.Id))
+                App.Main.OpenQueue();
+            else
+                Show("记录已更新，或相同任务已在队列中。", InfoBarSeverity.Informational);
+        }
+        catch (Exception)
+        {
+            Show("无法加入下载队列，请重试。", InfoBarSeverity.Error);
+        }
+    }
+
     private async Task ConfirmRemoveAsync(IReadOnlyList<DownloadTaskData> targets)
     {
-        var fileTargets = targets.Count(t => t.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(t.FilePath) && File.Exists(t.FilePath));
+        var fileTargets = await Task.Run(() => targets.Count(t =>
+            t.State == DownloadState.Completed && CompletedFile.Check(t.FilePath) == CompletedFileStatus.Available));
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock
         {
-            Text = fileTargets > 0
+            Text = targets.All(t => t.State == DownloadState.Completed)
                 ? (targets.Count > 1 ? $"将移除选中的 {targets.Count} 条下载记录。" : "将移除此下载记录。")
                 : "进行中的下载会停止，并清理该任务的临时缓存。已下载的文件会保留。",
             TextWrapping = TextWrapping.Wrap,
@@ -982,7 +1087,7 @@ public sealed partial class QueuePage : Page
     {
         try
         {
-            var file = await StorageFile.GetFileFromPathAsync(ExistingPath(sender));
+            var file = await StorageFile.GetFileFromPathAsync(await ExistingPathAsync(sender));
             var data = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
             data.SetStorageItems([file]); Clipboard.SetContent(data); Clipboard.Flush();
             Show("已复制文件。", InfoBarSeverity.Success);
@@ -990,23 +1095,36 @@ public sealed partial class QueuePage : Page
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "文件无法复制，请检查文件是否被移动或删除。", InfoBarSeverity.Warning); }
     }
 
-    private void Folder_Click(object sender, RoutedEventArgs e)
+    private async void Folder_Click(object sender, RoutedEventArgs e)
     {
-        try { var path = ExistingPath(sender); Process.Start(new ProcessStartInfo(Path.GetDirectoryName(path)!) { UseShellExecute = true }); }
+        try { var path = await ExistingPathAsync(sender); Process.Start(new ProcessStartInfo(Path.GetDirectoryName(path)!) { UseShellExecute = true }); }
         catch (Exception) { Show("完成下载后才能打开文件夹，请确认文件仍然存在。", InfoBarSeverity.Warning); }
     }
 
-    private void Open_Click(object sender, RoutedEventArgs e)
+    private async void Open_Click(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo(ExistingPath(sender)) { UseShellExecute = true }); }
-        catch (Exception) { Show("暂时无法打开文件，请检查默认打开方式。", InfoBarSeverity.Warning); }
+        try { Process.Start(new ProcessStartInfo(await ExistingPathAsync(sender)) { UseShellExecute = true }); }
+        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "暂时无法打开文件，请检查默认打开方式。", InfoBarSeverity.Warning); }
     }
 
-    private static string ExistingPath(object sender)
+    private async Task<string> ExistingPathAsync(object sender)
     {
-        var item = Item(sender);
-        if (item.State != DownloadState.Completed || item.FilePath == null || !File.Exists(item.FilePath)) throw new BiliException("文件尚未下载完成，或文件已被移动、删除。");
-        return item.FilePath;
+        var row = (DownloadTaskViewModel)((FrameworkElement)sender).Tag;
+        var (path, status) = await CheckFileAsync(row);
+        if (selectionMode) UpdateBatchChrome();
+        if (status == CompletedFileStatus.Missing) throw new BiliException("文件已移动或删除。");
+        return path ?? throw new BiliException("找不到可用的本地文件。");
+    }
+
+    private static async Task<(string? Path, CompletedFileStatus Status)> CheckFileAsync(DownloadTaskViewModel row)
+    {
+        if (row.Data.State != DownloadState.Completed) return (null, CompletedFileStatus.Unknown);
+        var path = row.Data.FilePath;
+        var status = await Task.Run(() => CompletedFile.Check(path));
+        if (row.Data.State != DownloadState.Completed || row.Data.FilePath != path)
+            return (null, CompletedFileStatus.Unknown);
+        row.UpdateFileStatus(path, status);
+        return (path, status);
     }
 
     private void Show(string text, InfoBarSeverity severity) =>

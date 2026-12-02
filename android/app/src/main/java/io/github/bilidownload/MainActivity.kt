@@ -311,10 +311,12 @@ class MainActivity : ComponentActivity() {
             var detailAttempt by remember { mutableIntStateOf(0) }
             var removeIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
             var deleteLocalFiles by remember { mutableStateOf(false) }
+            var removeRecordOnly by rememberSaveable { mutableStateOf(false) }
             var confirmClearCompleted by rememberSaveable { mutableStateOf(false) }
             var queueBatchInProgress by remember { mutableStateOf(false) }
-            fun askRemove(ids: Set<String>) {
+            fun askRemove(ids: Set<String>, recordOnly: Boolean = false) {
                 deleteLocalFiles = false
+                removeRecordOnly = recordOnly
                 removeIds = ids
             }
             val redownloadHostState = remember { RedownloadSheetHostState() }
@@ -364,6 +366,27 @@ class MainActivity : ComponentActivity() {
             val completedIds by BiliApplication.store.completedIds.collectAsStateWithLifecycle()
             val completedRows by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
+
+            val completedFileProbe = remember { CompletedFileProbe(contentResolver) }
+            val completedFileStates = remember { mutableStateMapOf<String?, CompletedFileState>() }
+            var completedFileRevision by remember { mutableIntStateOf(0) }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { completedFileRevision++ }
+            LaunchedEffect(completedRows) {
+                completedFileStates.keys.retainAll(completedRows.mapTo(HashSet()) { it.uri })
+            }
+            suspend fun checkCompletedFile(entry: DownloadEntry): CompletedFileState {
+                val status = completedFileProbe.check(entry.uri)
+                completedFileStates[entry.uri] = status
+                return status
+            }
+            fun withCompletedFile(entry: DownloadEntry, action: () -> Unit) {
+                scope.launch {
+                    if (checkCompletedFile(entry) == CompletedFileState.Missing) {
+                        message = MissingCompletedFileLabel
+                        messageIsError = false
+                    } else action()
+                }
+            }
 
             var queueQuery by rememberSaveable { mutableStateOf("") }
             var completedQuery by rememberSaveable { mutableStateOf("") }
@@ -479,6 +502,30 @@ class MainActivity : ComponentActivity() {
                 val needsParser = entry.item.youtubeId != null || entry.item.x?.let { it.document == null } == true
                 if (needsParser && !components.state.value.ready) requestComponent("task", entry.id)
                 else runCatching { DownloadActions.schedule(this@MainActivity, entry) }.onFailure {
+                    message = "无法开始任务，请重试。"
+                    messageIsError = true
+                }
+            }
+
+            fun redownloadCompleted(entry: DownloadEntry) {
+                val store = BiliApplication.store
+                val saved = store.get(entry.id)?.takeIf { it.state == "Completed" && it.uri == entry.uri } ?: return
+                val needsParser = saved.item.youtubeId != null || saved.item.x?.let { it.document == null } == true
+                if (needsParser && !components.state.value.ready) {
+                    requestComponent("redownload", saved.id)
+                    return
+                }
+                try {
+                    DownloadActions.schedule(
+                        this@MainActivity,
+                        saved.copy(progress = 0f, uri = null, finalFileName = null,
+                            outputFileName = saved.finalFileName ?: saved.outputFileName),
+                    )
+                    message = "已加入下载队列"
+                    messageIsError = false
+                    navigateToTab(1)
+                } catch (_: Exception) {
+                    store.update(saved.id) { if (it.state == "Queued") saved else it }
                     message = "无法开始任务，请重试。"
                     messageIsError = true
                 }
@@ -725,6 +772,7 @@ class MainActivity : ComponentActivity() {
                 when (pending.getString("operation")) {
                     "task" -> pending.getString("task")?.let(BiliApplication.store::get)
                         ?.takeIf { it.state == "Failed" || it.state == "Paused" }?.let(::retryTask)
+                    "redownload" -> pending.getString("task")?.let(BiliApplication.store::get)?.let(::redownloadCompleted)
                     "queue_batch" -> {
                         val action = QueueBatchAction.entries.firstOrNull { it.name == pending.getString("action") }
                         val ids = pending.getStringArrayList("tasks")?.toSet()
@@ -834,9 +882,11 @@ class MainActivity : ComponentActivity() {
 
             if (removeIds.isNotEmpty()) {
                 val targetIds = removeIds
-                val allCompleted by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
-                val completedTargets = remember(targetIds, allCompleted) {
-                    allCompleted.filter { it.id in targetIds && !it.uri.isNullOrBlank() }
+                val completedTargets = remember(targetIds, completedRows) {
+                    completedRows.filter { it.id in targetIds }
+                }
+                val deletableTargets = if (removeRecordOnly) emptyList() else completedTargets.filter {
+                    !it.uri.isNullOrBlank() && completedFileStates[it.uri] != CompletedFileState.Missing
                 }
                 AlertDialog(
                     onDismissRequest = { removeIds = emptySet() },
@@ -849,7 +899,7 @@ class MainActivity : ComponentActivity() {
                                 if (completedTargets.isNotEmpty()) "将移除选中的下载记录。"
                                 else "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。",
                             )
-                            if (completedTargets.isNotEmpty()) {
+                            if (deletableTargets.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -864,7 +914,7 @@ class MainActivity : ComponentActivity() {
                                         onCheckedChange = { deleteLocalFiles = it },
                                     )
                                     Text(
-                                        text = if (completedTargets.size > 1) "同时删除已下载的本地文件（${completedTargets.size} 个）" else "同时删除已下载的本地文件",
+                                        text = if (deletableTargets.size > 1) "同时删除已下载的本地文件（${deletableTargets.size} 个）" else "同时删除已下载的本地文件",
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                 }
@@ -873,14 +923,14 @@ class MainActivity : ComponentActivity() {
                     },
                     confirmButton = {
                         SaltTextButton(onClick = {
-                            val alsoDeleteFiles = deleteLocalFiles && completedTargets.isNotEmpty()
+                            val filesToDelete = if (deleteLocalFiles) deletableTargets.mapTo(HashSet()) { it.id } else emptySet()
                             removeIds = emptySet()
                             scope.launch {
                                 try {
                                     val failedDeletes = withContext(Dispatchers.IO) {
                                         var missed = 0
                                         for (id in targetIds) {
-                                            if (!DownloadActions.remove(this@MainActivity, id, alsoDeleteFiles)) {
+                                            if (!DownloadActions.remove(this@MainActivity, id, id in filesToDelete)) {
                                                 missed++
                                             }
                                         }
@@ -890,7 +940,7 @@ class MainActivity : ComponentActivity() {
                                         selectedCompleted = selectedCompleted - targetIds
                                         if (selectedCompleted.isEmpty()) completedSelectionMode = false
                                     }
-                                    if (alsoDeleteFiles && failedDeletes > 0) {
+                                    if (failedDeletes > 0) {
                                         message = "记录已移除，有 $failedDeletes 个本地文件未能删除或已不存在。"
                                         messageIsError = true
                                     }
@@ -1330,6 +1380,9 @@ class MainActivity : ComponentActivity() {
                                             else applyQueueBatch(action)
                                         },
                                         downloadMetrics = downloadMetrics,
+                                        completedFileStates = completedFileStates,
+                                        completedFileRevision = completedFileRevision,
+                                        onCheckCompletedFile = { checkCompletedFile(it) },
                                         listDensity = listDensity,
                                         selectionMode = isCompletedTab && completedSelectionMode,
                                         selectedIds = selectedCompleted,
@@ -1347,29 +1400,33 @@ class MainActivity : ComponentActivity() {
                                             selectedCompleted = emptySet()
                                         },
                                         onOpenFile = { entry ->
-                                            runCatching {
-                                                startActivity(
-                                                    Intent(Intent.ACTION_VIEW)
-                                                        .setDataAndType(Uri.parse(entry.uri), entry.mime)
-                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                                                )
-                                            }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
+                                            withCompletedFile(entry) {
+                                                runCatching {
+                                                    startActivity(
+                                                        Intent(Intent.ACTION_VIEW)
+                                                            .setDataAndType(Uri.parse(entry.uri), entry.mime)
+                                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                                    )
+                                                }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
+                                            }
                                         },
                                         onShare = { entry ->
-                                            try {
-                                                startActivity(
-                                                    Intent.createChooser(
-                                                        Intent(Intent.ACTION_SEND)
-                                                            .setType(entry.mime)
-                                                            .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri))
-                                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                            .apply { clipData = ClipData.newRawUri("file", Uri.parse(entry.uri)) },
-                                                        if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频",
-                                                    ),
-                                                )
-                                            } catch (_: Exception) {
-                                                message = "文件无法分享，请确认文件仍然存在。"
-                                                messageIsError = true
+                                            withCompletedFile(entry) {
+                                                try {
+                                                    startActivity(
+                                                        Intent.createChooser(
+                                                            Intent(Intent.ACTION_SEND)
+                                                                .setType(entry.mime)
+                                                                .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri))
+                                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                .apply { clipData = ClipData.newRawUri("file", Uri.parse(entry.uri)) },
+                                                            if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频",
+                                                        ),
+                                                    )
+                                                } catch (_: Exception) {
+                                                    message = "文件无法分享，请确认文件仍然存在。"
+                                                    messageIsError = true
+                                                }
                                             }
                                         },
                                         onReparseTrackChanged = { entry ->
@@ -1378,6 +1435,7 @@ class MainActivity : ComponentActivity() {
                                             parseLinks(true)
                                         },
                                         onRedownloadOther = { entry -> redownloadHostState.target = entry },
+                                        onRedownload = { redownloadCompleted(it) },
                                         onManageSession = { kind ->
                                             launchLogin(
                                                 when (kind) {
@@ -1391,7 +1449,7 @@ class MainActivity : ComponentActivity() {
                                         onRetryTask = { retryTask(it) },
                                         onPause = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id) } },
                                         onCancel = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id, true) } },
-                                        onRemove = { id -> askRemove(setOf(id)) },
+                                        onRemove = { id, recordOnly -> askRemove(setOf(id), recordOnly) },
                                         onGoHome = { navigateToTab(0) },
                                     )
                                 }
@@ -1646,9 +1704,10 @@ class MainActivity : ComponentActivity() {
                                     onToggleSelectAll = {
                                         selectedCompleted = if (allSelected) selectedCompleted - allIds else selectedCompleted + allIds
                                     },
-                                    onBatchShare = {
+                                    onBatchShare = { scope.launch {
                                         try {
-                                            val chosen = visibleCompleted.filter { it.id in selectedVisible && !it.uri.isNullOrBlank() }
+                                            val selectedRows = visibleCompleted.filter { it.id in selectedVisible }
+                                            val chosen = selectedRows.filter { checkCompletedFile(it) != CompletedFileState.Missing }
                                             val uris = ArrayList(chosen.map { Uri.parse(it.uri) })
                                             if (uris.size == 1) {
                                                 val single = chosen.first()
@@ -1679,11 +1738,18 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 startActivity(Intent.createChooser(shareIntent, "批量分享 (${uris.size})"))
                                             }
+                                            if (chosen.size < selectedRows.size) {
+                                                message = if (chosen.isEmpty()) MissingCompletedFileLabel
+                                                else "已跳过移动或删除的文件。"
+                                                messageIsError = false
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
                                         } catch (_: Exception) {
                                             message = "部分文件无法分享，请确认文件仍然存在。"
                                             messageIsError = true
                                         }
-                                    },
+                                    } },
                                     onBatchDelete = {
                                         if (selectedVisible.isNotEmpty()) askRemove(selectedVisible)
                                     },

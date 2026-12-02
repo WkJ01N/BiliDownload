@@ -120,6 +120,9 @@ internal fun QueueScreen(
     batchInProgress: Boolean,
     onBatchAction: (QueueBatchAction) -> Unit,
     downloadMetrics: State<Map<String, DownloadTelemetry>>?,
+    completedFileStates: Map<String?, CompletedFileState>,
+    completedFileRevision: Int,
+    onCheckCompletedFile: suspend (DownloadEntry) -> Unit,
     listDensity: String,
     selectionMode: Boolean,
     selectedIds: Set<String>,
@@ -131,13 +134,14 @@ internal fun QueueScreen(
     onOpenFile: (DownloadEntry) -> Unit,
     onShare: (DownloadEntry) -> Unit,
     onReparseTrackChanged: (DownloadEntry) -> Unit,
-    onRedownloadOther: (DownloadEntry) -> Unit = {},
+    onRedownloadOther: (DownloadEntry) -> Unit,
+    onRedownload: (DownloadEntry) -> Unit,
     onManageSession: (String?) -> Unit,
     onLogin: (String) -> Unit,
     onRetryTask: (DownloadEntry) -> Unit,
     onPause: (String) -> Unit,
     onCancel: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    onRemove: (String, Boolean) -> Unit,
     onGoHome: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -267,6 +271,10 @@ internal fun QueueScreen(
         }
 
         items(visible, key = { it.id }, contentType = { cardContentType }) { entry ->
+            val fileMissing = completedOnly && completedFileStates[entry.uri] == CompletedFileState.Missing
+            if (completedOnly) {
+                LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
+            }
             val (stateLabel, tone) = when (entry.state) {
                 "Downloading" -> "下载中" to BadgeTone.Info
                 "Merging" -> "合并中" to BadgeTone.Info
@@ -336,6 +344,7 @@ internal fun QueueScreen(
                     "Compact" -> CompactQueueCardContent(
                         entry = entry,
                         completedOnly = completedOnly,
+                        fileMissing = fileMissing,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
                         platformLabel = platformLabel,
@@ -350,16 +359,18 @@ internal fun QueueScreen(
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
                         onRedownloadOther = { onRedownloadOther(entry) },
+                        onRedownload = { onRedownload(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
                         onPause = { onPause(entry.id) },
-                        onRemove = { onRemove(entry.id) },
+                        onRemove = { onRemove(entry.id, fileMissing) },
                     )
 
                     "Comfortable" -> ComfortableQueueCardContent(
                         entry = entry,
                         completedOnly = completedOnly,
+                        fileMissing = fileMissing,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
                         platformLabel = platformLabel,
@@ -374,17 +385,19 @@ internal fun QueueScreen(
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
                         onRedownloadOther = { onRedownloadOther(entry) },
+                        onRedownload = { onRedownload(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
                         onPause = { onPause(entry.id) },
                         onCancel = { onCancel(entry.id) },
-                        onRemove = { onRemove(entry.id) },
+                        onRemove = { onRemove(entry.id, fileMissing) },
                     )
 
                     else -> StandardQueueCardContent(
                         entry = entry,
                         completedOnly = completedOnly,
+                        fileMissing = fileMissing,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
                         platformLabel = platformLabel,
@@ -399,12 +412,13 @@ internal fun QueueScreen(
                         onShare = { onShare(entry) },
                         onReparseTrackChanged = { onReparseTrackChanged(entry) },
                         onRedownloadOther = { onRedownloadOther(entry) },
+                        onRedownload = { onRedownload(entry) },
                         onManageSession = { onManageSession(entry.failureKind) },
                         onLogin = { onLogin(entry.id) },
                         onRetryTask = { onRetryTask(entry) },
                         onPause = { onPause(entry.id) },
                         onCancel = { onCancel(entry.id) },
-                        onRemove = { onRemove(entry.id) },
+                        onRemove = { onRemove(entry.id, fileMissing) },
                     )
                 }
             }
@@ -444,6 +458,7 @@ private fun QueueBatchMenu(completedOnly: Boolean, entries: List<DownloadEntry>,
 private fun CompactQueueCardContent(
     entry: DownloadEntry,
     completedOnly: Boolean,
+    fileMissing: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     platformLabel: String,
@@ -458,6 +473,7 @@ private fun CompactQueueCardContent(
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
     onRedownloadOther: () -> Unit,
+    onRedownload: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -526,6 +542,7 @@ private fun CompactQueueCardContent(
                         )
                     }
                 }
+                if (fileMissing) SaltStatusBadge(MissingCompletedFileLabel)
             }
             AnimatedVisibility(
                 visible = !(completedOnly && selectionMode),
@@ -536,7 +553,11 @@ private fun CompactQueueCardContent(
                     modifier = Modifier.padding(start = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (completedOnly) {
+                    if (fileMissing) {
+                        SaltIconButton(onClick = onRedownload, modifier = Modifier.size(34.dp)) {
+                            Icon(painterResource(R.drawable.ic_refresh), contentDescription = "重新下载", modifier = Modifier.size(17.dp))
+                        }
+                    } else if (completedOnly) {
                         if (entry.item.x != null || entry.audioOutput != null) {
                             Box(modifier = Modifier.padding(end = 2.dp)) {
                                 SaltIconButton(onClick = onOpenFile, modifier = Modifier.size(34.dp)) {
@@ -674,6 +695,7 @@ private fun CompactQueueCardContent(
 private fun StandardQueueCardContent(
     entry: DownloadEntry,
     completedOnly: Boolean,
+    fileMissing: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     platformLabel: String,
@@ -688,6 +710,7 @@ private fun StandardQueueCardContent(
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
     onRedownloadOther: () -> Unit,
+    onRedownload: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -733,7 +756,7 @@ private fun StandardQueueCardContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        SaltStatusBadge(stateLabel, tone)
+                        if (!fileMissing) SaltStatusBadge(stateLabel, tone)
                         if (!completedOnly && entry.state != "Completed") {
                             QueuePercentText(progressProvider)
                         }
@@ -756,6 +779,7 @@ private fun StandardQueueCardContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (fileMissing) SaltStatusBadge(MissingCompletedFileLabel)
             }
         }
 
@@ -803,7 +827,18 @@ private fun StandardQueueCardContent(
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (completedOnly) {
+                    if (fileMissing) {
+                        Box(modifier = Modifier.padding(end = 6.dp)) {
+                            SaltTonalButton(
+                                onClick = onRedownload,
+                                shape = CompactBtnShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text("重新下载", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else if (completedOnly) {
                         if (entry.item.x != null || entry.audioOutput != null) {
                             Box(modifier = Modifier.padding(end = 6.dp)) {
                                 SaltTonalButton(
@@ -972,6 +1007,7 @@ private fun StandardQueueCardContent(
 private fun ComfortableQueueCardContent(
     entry: DownloadEntry,
     completedOnly: Boolean,
+    fileMissing: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     platformLabel: String,
@@ -986,6 +1022,7 @@ private fun ComfortableQueueCardContent(
     onShare: () -> Unit,
     onReparseTrackChanged: () -> Unit,
     onRedownloadOther: () -> Unit,
+    onRedownload: () -> Unit,
     onManageSession: () -> Unit,
     onLogin: () -> Unit,
     onRetryTask: () -> Unit,
@@ -1031,7 +1068,7 @@ private fun ComfortableQueueCardContent(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        SaltStatusBadge(stateLabel, tone)
+                        if (!fileMissing) SaltStatusBadge(stateLabel, tone)
                         if (!completedOnly && entry.state != "Completed") {
                             QueuePercentText(progressProvider)
                         }
@@ -1061,6 +1098,7 @@ private fun ComfortableQueueCardContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (fileMissing) SaltStatusBadge(MissingCompletedFileLabel)
             }
         }
 
@@ -1107,7 +1145,17 @@ private fun ComfortableQueueCardContent(
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (completedOnly) {
+                    if (fileMissing) {
+                        Box(modifier = Modifier.padding(end = 8.dp)) {
+                            SaltTonalButton(
+                                onClick = onRedownload,
+                                shape = ComfortableBtnShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("重新下载")
+                            }
+                        }
+                    } else if (completedOnly) {
                         if (entry.item.x != null || entry.audioOutput != null) {
                             Box(modifier = Modifier.padding(end = 8.dp)) {
                                 SaltTonalButton(

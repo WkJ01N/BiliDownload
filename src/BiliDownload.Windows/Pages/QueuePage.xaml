@@ -99,7 +99,8 @@
       </StackPanel>
     </Border>
 
-    <ListView x:Name="Tasks" Grid.Row="4" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick" HorizontalContentAlignment="Stretch">
+    <ListView x:Name="Tasks" Grid.Row="4" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick"
+              ContainerContentChanging="TaskContainer_Changing" HorizontalContentAlignment="Stretch">
       <ListView.ItemContainerTransitions>
         <TransitionCollection>
           <AddDeleteThemeTransition/>
@@ -176,6 +177,11 @@
                              Style="{StaticResource SaltCaptionStyle}" MaxLines="1" TextTrimming="CharacterEllipsis"/>
                   <TextBlock Text="{x:Bind FileName, Mode=OneWay}" Visibility="{x:Bind FileNameVisibility, Mode=OneWay}"
                              Style="{StaticResource SaltCaptionStyle}" MaxLines="1" TextTrimming="CharacterEllipsis"/>
+                  <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" HorizontalAlignment="Left"
+                          Visibility="{x:Bind MissingFileVisibility, Mode=OneWay}">
+                    <TextBlock Text="文件已移动或删除" FontSize="11" TextWrapping="Wrap"
+                               Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
                 </StackPanel>
               </Grid>
 
@@ -196,6 +202,14 @@
               <!-- Responsive Salt Pill Action Bar (Zero Overflow Void) -->
               <controls:SaltWrapPanel AutomationProperties.AutomationId="TaskActionBar"
                                       HorizontalSpacing="8" VerticalSpacing="6">
+                <Button Tag="{x:Bind}" Visibility="{x:Bind MissingFileVisibility, Mode=OneWay}" Click="RedownloadMissing_Click"
+                        Style="{StaticResource SaltPillAccentCompactButtonStyle}" AutomationProperties.Name="重新下载">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE72C;" FontSize="11"/>
+                    <TextBlock Text="重新下载"/>
+                  </StackPanel>
+                </Button>
+
                 <Button Tag="{x:Bind}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" Click="Open_Click"
                         Style="{StaticResource SaltPillAccentCompactButtonStyle}"
                         AutomationProperties.Name="{x:Bind OpenLabel, Mode=OneWay}">

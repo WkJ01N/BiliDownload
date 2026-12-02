@@ -98,7 +98,8 @@ public sealed class DownloadQueue : IAsyncDisposable
             DownloadTaskData data;
             lock (sync)
             {
-                if (tasks.Values.Any(t => t.Item.X?.OutputExtension == item.X?.OutputExtension && (t.Item.YoutubeId ?? t.Item.Id) == (item.YoutubeId ?? item.Id) && t.Quality == quality && t.AudioOutput?.Track.Id == audio?.Track.Id && t.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps && (allowCompletedDuplicate ? t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging or DownloadState.Paused : t.State is not (DownloadState.Canceled or DownloadState.Failed)))) continue;
+                if (tasks.Values.Any(t => SameDownload(t, item, quality, audio) &&
+                    (IsActive(t) || !allowCompletedDuplicate && t.State == DownloadState.Completed))) continue;
                 data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, audio?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: audio);
                 tasks.Add(data.Id, data); revisions[data.Id] = 0; executionGates[data.Id] = new(1);
                 store.SaveAsync(data).GetAwaiter().GetResult();
@@ -108,6 +109,38 @@ public sealed class DownloadQueue : IAsyncDisposable
         Changed?.Invoke();
         await Task.CompletedTask;
     }
+
+    public Task<bool> RedownloadCompletedAsync(Guid id) => Task.Run(() =>
+    {
+        int revision;
+        lock (sync)
+        {
+            if (!tasks.TryGetValue(id, out var old) || old.State != DownloadState.Completed ||
+                tasks.Values.Any(t => IsActive(t) && SameDownload(t, old.Item, old.Quality, old.AudioOutput))) return false;
+            var data = InState(old, DownloadState.Queued) with
+            {
+                CreatedAt = DateTimeOffset.UtcNow,
+                Progress = 0,
+                FilePath = null,
+                OutputFileName = old.FinalFileName ?? old.OutputFileName,
+                FinalFileName = null,
+            };
+            store.SaveAsync(data).GetAwaiter().GetResult();
+            (revision, _) = ChangeStateLocked(data);
+        }
+        channel.Writer.TryWrite((id, revision));
+        Changed?.Invoke();
+        return true;
+    });
+
+    private static bool IsActive(DownloadTaskData task) =>
+        task.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging or DownloadState.Paused;
+
+    private static bool SameDownload(DownloadTaskData task, MediaItem item, int quality, AudioOutput? audio) =>
+        task.Item.X?.OutputExtension == item.X?.OutputExtension &&
+        (task.Item.YoutubeId ?? task.Item.Id) == (item.YoutubeId ?? item.Id) &&
+        task.Quality == quality && task.AudioOutput?.Track.Id == audio?.Track.Id && task.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps;
+
     public async Task SetStateAsync(Guid id, DownloadState state)
     {
         int revision;

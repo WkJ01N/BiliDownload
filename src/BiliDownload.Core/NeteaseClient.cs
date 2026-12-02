@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -61,9 +62,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private const string CookieDomain = ".music.163.com";
 
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(18);
-    private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan DownloadTimeout = TimeSpan.FromSeconds(60);
+    private const int DownloadRetries = 3;
 
     private readonly HttpClient _http;
+    private readonly HttpClient _mediaHttp;
     private readonly Func<NetworkSettings>? _network;
     private readonly Dictionary<string, SongInfo> _cache = new(StringComparer.Ordinal);
     private readonly object _cacheLock = new();
@@ -81,6 +84,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         _network = network;
         _http = new HttpClient(handler ?? NetworkSettings.CreateHandler(network,
             allowAutoRedirect: false, decompression: DecompressionMethods.All))
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        // Range offsets describe the transferred file bytes. Leave media responses untouched.
+        _mediaHttp = handler != null ? _http : new HttpClient(NetworkSettings.CreateHandler(network, allowAutoRedirect: false))
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
@@ -605,7 +613,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         Directory.CreateDirectory(workDirectory);
         var path = Path.Combine(workDirectory, "song" + extension);
         var url = result.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "https://" + result.Url[7..] : result.Url;
-        await DownloadAsync(url, path, progress, ct, transfer, result.Size);
+        var source = new DownloadSource(song.SongId, result.Level.Length > 0 ? result.Level : requested.Level,
+            extension, result.Br, result.Size, result.Md5);
+        await DownloadAsync(url, path, source, progress, ct, transfer);
         path = await DecodeEncryptedAsync(path, ct);
         var fileInfo = new FileInfo(path);
         var bytes = fileInfo.Length;
@@ -638,7 +648,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         Action<double>? progress, CancellationToken ct, DownloadTransfer transfer) =>
         FetchAsync(item, quality, workDirectory, progress, ct, transfer);
 
-    private sealed record UrlResult(string Url, long Size, int Br, string Type, string Level, int Code, bool Trial);
+    private sealed record UrlResult(string Url, long Size, int Br, string Type, string Level, int Code, bool Trial, string Md5);
 
     private async Task<UrlResult?> TryFetchUrlAsync(NeteaseSong song, NeteaseQualityLevel level, CancellationToken ct)
     {
@@ -687,6 +697,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         var node = data[0];
         if (node.ValueKind != JsonValueKind.Object) return null;
         var trial = node.TryGetProperty("freeTrialInfo", out var freeTrial) && freeTrial.ValueKind == JsonValueKind.Object;
+        var md5 = node.Str("md5");
         return new UrlResult(
             node.Str("url"),
             node.Num("size"),
@@ -694,7 +705,8 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             node.Str("type", node.Str("encodeType")),
             node.Str("level"),
             (int)node.Num("code"),
-            trial);
+            trial,
+            md5.Length == 32 && md5.All(char.IsAsciiHexDigit) ? md5.ToLowerInvariant() : "");
     }
 
     private static string ResolveExtension(UrlResult result, NeteaseQualityLevel requested)
@@ -706,93 +718,193 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         return NeteaseQuality.ExtensionFor(code);
     }
 
-    private async Task DownloadAsync(string url, string path, Action<double>? progress, CancellationToken ct,
-        DownloadTransfer? transfer, long estimatedSize)
+    private sealed record DownloadSource(string SongId, string Level, string Extension, int Bitrate, long Size, string Md5);
+    private sealed record DownloadCheckpoint(DownloadSource Source, string? ETag, DateTimeOffset? Modified, long? Total);
+    private enum DownloadPartResult { Complete, Continue, Reset }
+
+    private async Task DownloadAsync(string url, string path, DownloadSource source,
+        Action<double>? progress, CancellationToken ct, DownloadTransfer? transfer)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(DownloadTimeout);
-        var currentUrl = url;
-        HttpResponseMessage? response = null;
+        var partial = path + ".part";
+        var metadata = partial + ".json";
+        var reset = false;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                while (true)
+                {
+                    var part = await DownloadPartAsync(url, partial, metadata, source, progress, ct, transfer);
+                    if (part == DownloadPartResult.Complete) break;
+                    if (part == DownloadPartResult.Continue) continue;
+                    File.Delete(metadata);
+                    File.Delete(partial);
+                    if (reset) throw new BiliException("音频服务器返回了无效的断点位置。", BiliErrorKind.RequestRestricted);
+                    reset = true;
+                }
+                ct.ThrowIfCancellationRequested();
+                File.Move(partial, path, true);
+                File.Delete(metadata);
+                progress?.Invoke(1d);
+                return;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (attempt == DownloadRetries)
+                    throw new BiliException("音频下载超时，请稍后重试。", BiliErrorKind.RequestRestricted);
+            }
+            catch (HttpRequestException ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                var status = (int?)ex.StatusCode;
+                if (attempt == DownloadRetries || status is not (null or 408 or 429 or >= 500 and < 600))
+                    throw new BiliException(status.HasValue ? $"音频下载失败（HTTP {status.Value}），请稍后重试。" :
+                        "音频下载失败，请检查网络后重试。", BiliErrorKind.RequestRestricted, status);
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(500 << attempt), ct);
+        }
+    }
+
+    private async Task<DownloadPartResult> DownloadPartAsync(string url, string partial, string metadata, DownloadSource key,
+        Action<double>? progress, CancellationToken ct, DownloadTransfer? transfer)
+    {
+        DownloadCheckpoint? checkpoint = null;
+        var offset = 0L;
+        if (File.Exists(partial) && File.Exists(metadata))
+        {
+            try
+            {
+                checkpoint = JsonSerializer.Deserialize<DownloadCheckpoint>(await File.ReadAllTextAsync(metadata, ct));
+                if (checkpoint?.Source == key)
+                {
+                    offset = new FileInfo(partial).Length;
+                    if (checkpoint.Total is { } knownTotal && offset > knownTotal) offset = 0;
+                }
+            }
+            catch (JsonException) { /* An interrupted write left no usable checkpoint. */ }
+        }
+        if (offset == 0) checkpoint = null;
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(DownloadTimeout);
+        using var response = await OpenMediaAsync(url, offset, checkpoint, deadline.Token);
+        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && offset > 0)
+            return DownloadPartResult.Reset;
+        response.EnsureSuccessStatusCode();
+        var headers = response.Content.Headers;
+        if (headers.ContentEncoding.Any(encoding => !string.Equals(encoding, "identity", StringComparison.OrdinalIgnoreCase)))
+            throw new BiliException("音频下载格式异常，请稍后重试。", BiliErrorKind.RequestRestricted);
+
+        var tag = response.Headers.ETag is { IsWeak: false, Tag: not "*" } strong ? strong.ToString() : null;
+        var modified = headers.LastModified;
+        var length = headers.ContentLength;
+        var total = length;
+        if (response.StatusCode == HttpStatusCode.PartialContent)
+        {
+            var range = headers.ContentRange;
+            if (range is not { From: { } start, To: { } end, Length: { } fullSize } ||
+                !string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase) ||
+                start != offset || end < start || end >= fullSize ||
+                length.HasValue && length != end - start + 1)
+                return DownloadPartResult.Reset;
+            if (checkpoint?.Total is { } previousTotal && previousTotal != fullSize ||
+                checkpoint?.ETag is { } previousTag && tag != null && previousTag != tag ||
+                checkpoint?.ETag == null && checkpoint?.Modified is { } previousDate && modified != null && previousDate != modified)
+                return DownloadPartResult.Reset;
+            length = end - start + 1;
+            total = fullSize;
+            tag ??= checkpoint?.ETag;
+            modified ??= checkpoint?.Modified;
+        }
+        else
+        {
+            offset = 0;
+        }
+
+        using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+        deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+        if (offset == 0) File.Delete(metadata);
+        await using var output = new FileStream(partial, offset == 0 ? FileMode.Create : FileMode.Append,
+            FileAccess.Write, FileShare.Read, bufferSize: 81920, useAsync: true);
+        var updated = new DownloadCheckpoint(key, tag, modified, total);
+        if (offset == 0 || updated != checkpoint) await SaveDownloadCheckpointAsync(metadata, updated, ct);
+        var buffer = new byte[81920];
+        var etaSize = total ?? key.Size;
+        var received = 0L;
+        var reported = -1;
+        while (true)
+        {
+            deadline.CancelAfter(DownloadTimeout);
+            var read = await ReadMediaAsync(input,
+                buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), deadline.Token);
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (read == 0) break;
+            received += read;
+            if (length.HasValue && received > length.Value)
+                throw new HttpRequestException("收到的音频长度与服务器声明不符。");
+            var copied = offset + received;
+            if (transfer != null)
+                await transfer.ReadAsync(read, etaSize > 0 && etaSize >= copied ? etaSize - copied : null, ct);
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            if (total is > 0 && copied < total.Value)
+            {
+                var percent = (int)(copied / (double)total.Value * 100);
+                if (percent != reported)
+                {
+                    reported = percent;
+                    progress?.Invoke(copied / (double)total.Value);
+                }
+            }
+        }
+        if (length.HasValue && received != length.Value) throw new HttpRequestException("音频下载意外中断。");
+        if (received == 0) throw new BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted);
+        return offset + received < total ? DownloadPartResult.Continue : DownloadPartResult.Complete;
+    }
+
+    private static async Task SaveDownloadCheckpointAsync(string path, DownloadCheckpoint checkpoint, CancellationToken ct)
+    {
+        var temporary = path + ".tmp";
         try
         {
-            for (var hop = 0; hop < 5; hop++)
-            {
-                using var request = NewRequest(HttpMethod.Get, currentUrl);
-                try
-                {
-                    response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    throw new BiliException("音频下载超时，请稍后重试。", BiliErrorKind.RequestRestricted);
-                }
-                catch (HttpRequestException)
-                {
-                    throw new BiliException("音频下载失败，请检查网络后重试。", BiliErrorKind.RequestRestricted);
-                }
-                var status = (int)response.StatusCode;
-                if (status is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
-                {
-                    var next = location.IsAbsoluteUri ? location : new Uri(new Uri(currentUrl), location);
-                    response.Dispose();
-                    response = null;
-                    if (next.Scheme is not ("http" or "https"))
-                        throw new BiliException("音频下载跳转到不支持的地址。", BiliErrorKind.RequestRestricted);
-                    currentUrl = next.Scheme == "http" ? "https://" + next.AbsoluteUri[7..] : next.AbsoluteUri;
-                    continue;
-                }
-                break;
-            }
-            if (response == null)
-                throw new BiliException("音频下载重定向次数过多，请稍后重试。", BiliErrorKind.RequestRestricted);
-            using (response)
-            {
-                if (NeteaseSession.IsNeteaseDomain(new Uri(currentUrl).Host)) CaptureCookies(response);
-                if (!response.IsSuccessStatusCode)
-                    throw new BiliException($"音频下载失败（HTTP {(int)response.StatusCode}），请稍后重试。", BiliErrorKind.RequestRestricted);
-                var total = response.Content.Headers.ContentLength ?? 0;
-                var etaSize = total > 0 ? total : estimatedSize;
-                try
-                {
-                    await using var source = await response.Content.ReadAsStreamAsync(cts.Token);
-                    await using var destination = File.Create(path);
-                    var buffer = new byte[81920];
-                    long copied = 0;
-                    var reported = -1;
-                    while (true)
-                    {
-                        cts.CancelAfter(DownloadTimeout);
-                        var read = await source.ReadAsync(buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), cts.Token);
-                        cts.CancelAfter(Timeout.InfiniteTimeSpan);
-                        if (read == 0) break;
-                        copied += read;
-                        if (transfer != null)
-                            await transfer.ReadAsync(read, etaSize > 0 && etaSize >= copied ? etaSize - copied : null, ct);
-                        await destination.WriteAsync(buffer.AsMemory(0, read), ct);
-                        if (total > 0)
-                        {
-                            var percent = (int)Math.Min(100, copied / (double)total * 100);
-                            if (percent != reported)
-                            {
-                                reported = percent;
-                                progress?.Invoke(Math.Min(1d, copied / (double)total));
-                            }
-                        }
-                    }
-                    if (copied == 0) throw new BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted);
-                    progress?.Invoke(1d);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    throw new BiliException("音频下载超时，请稍后重试。", BiliErrorKind.RequestRestricted);
-                }
-            }
+            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(checkpoint), ct);
+            File.Move(temporary, path, true);
         }
-        catch
+        finally { File.Delete(temporary); }
+    }
+
+    private static async ValueTask<int> ReadMediaAsync(Stream input, Memory<byte> buffer, CancellationToken ct)
+    {
+        try { return await input.ReadAsync(buffer, ct); }
+        catch (IOException ex) { throw new HttpRequestException("音频下载意外中断。", ex); }
+    }
+
+    private async Task<HttpResponseMessage> OpenMediaAsync(string url, long offset, DownloadCheckpoint? checkpoint, CancellationToken ct)
+    {
+        for (var hop = 0; hop < 5; hop++)
         {
-            response?.Dispose();
-            throw;
+            using var request = NewRequest(HttpMethod.Get, url);
+            request.Headers.AcceptEncoding.ParseAdd("identity");
+            if (offset > 0)
+            {
+                request.Headers.Range = new RangeHeaderValue(offset, null);
+                if (EntityTagHeaderValue.TryParse(checkpoint?.ETag, out var tag) && tag is { IsWeak: false, Tag: not "*" })
+                    request.Headers.IfRange = new RangeConditionHeaderValue(tag);
+                else if (checkpoint?.Modified is { } modified)
+                    request.Headers.IfRange = new RangeConditionHeaderValue(modified);
+            }
+            var response = await _mediaHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } location)
+            {
+                if (NeteaseSession.IsNeteaseDomain(request.RequestUri!.Host)) CaptureCookies(response);
+                return response;
+            }
+            response.Dispose();
+            var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
+            if (next.Scheme is not ("http" or "https"))
+                throw new BiliException("音频下载跳转到不支持的地址。", BiliErrorKind.RequestRestricted);
+            url = next.Scheme == "http" ? "https://" + next.AbsoluteUri[7..] : next.AbsoluteUri;
         }
+        throw new BiliException("音频下载重定向次数过多，请稍后重试。", BiliErrorKind.RequestRestricted);
     }
 
     private static async Task<string> DecodeEncryptedAsync(string path, CancellationToken ct)
@@ -1005,5 +1117,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private sealed record SongInfo(string Id, string Name, string Artist, string Album, string CoverUrl,
         int DurationMs, int MaxBitrate, int Fee, bool Available);
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        if (_mediaHttp != _http) _mediaHttp.Dispose();
+        _http.Dispose();
+    }
 }

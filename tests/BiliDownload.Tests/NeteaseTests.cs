@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -886,6 +887,136 @@ public sealed class NeteaseTests
             Assert.Equal(mp3Bytes.Length, new FileInfo(download.Path).Length);
         }
         finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+    }
+
+    [Fact]
+    public async Task NeteaseClientRetriesThreeTransientFailuresAndAppendsPartialResponse()
+    {
+        var temp = Directory.CreateTempSubdirectory("netease-range-").FullName;
+        try
+        {
+            const int offset = 170;
+            const string etag = "\"audio-revision\"";
+            var bytes = MinimalMp3();
+            var ranges = new List<string?>();
+            var progress = new List<double>();
+            using var client = new NeteaseClient(new DelegateHandler(request =>
+            {
+                if (request.RequestUri!.Host == "music.163.com")
+                    return PlayerDownloadResponse("https://m701.music.126.net/audio.mp3", bytes.Length);
+
+                ranges.Add(request.Headers.Range?.ToString());
+                Assert.Equal("identity", request.Headers.AcceptEncoding.ToString());
+                Assert.False(request.Headers.Contains("Cookie"));
+                Assert.Equal(ranges.Count > 1 ? etag : null, request.Headers.IfRange?.ToString());
+                if (ranges.Count == 1)
+                {
+                    var content = new StreamContent(new InterruptedDownloadStream(bytes[..offset]));
+                    content.Headers.ContentLength = bytes.Length;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content, Headers = { ETag = new(etag) } };
+                }
+                if (ranges.Count < 4) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                return PartialAudio(bytes, offset, etag);
+            }));
+
+            var download = await client.FetchAsync(SongItem(), 320, temp, progress.Add);
+
+            Assert.Equal(new[] { null, $"bytes={offset}-", $"bytes={offset}-", $"bytes={offset}-" }, ranges);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(download.Path));
+            Assert.Equal(1d, progress[^1]);
+            Assert.Single(Directory.GetFiles(temp));
+        }
+        finally { Directory.Delete(temp, true); }
+    }
+
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("416")]
+    [InlineData("wrong-offset")]
+    [InlineData("ignored-range")]
+    [InlineData("new-checksum")]
+    public async Task NeteaseClientResumesAcrossSignedUrlsAndResetsUnusableRanges(string scenario)
+    {
+        var temp = Directory.CreateTempSubdirectory("netease-range-").FullName;
+        try
+        {
+            const int offset = 170;
+            var bytes = MinimalMp3();
+            var replacement = bytes.ToArray();
+            replacement[20] = 0x34;
+            var ranges = new List<string?>();
+            var resolutions = 0;
+            using var pause = new CancellationTokenSource();
+            using var client = new NeteaseClient(new DelegateHandler(request =>
+            {
+                if (request.RequestUri!.Host == "music.163.com")
+                {
+                    var checksum = scenario == "new-checksum" && resolutions == 1 ? new string('b', 32) : new string('a', 32);
+                    return PlayerDownloadResponse($"https://m701.music.126.net/audio.mp3?token=signed-{++resolutions}", bytes.Length, checksum);
+                }
+
+                ranges.Add(request.Headers.Range?.ToString());
+                Assert.Null(request.Headers.IfRange);
+                Assert.Equal($"?token=signed-{resolutions}", request.RequestUri.Query);
+                if (ranges.Count == 1)
+                {
+                    var content = new ByteArrayContent(bytes[..offset]);
+                    content.Headers.ContentLength = bytes.Length;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                }
+                if (ranges.Count == 2)
+                {
+                    if (scenario == "resume") return PartialAudio(bytes, offset);
+                    if (scenario == "416") return new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable);
+                    if (scenario == "wrong-offset") return PartialAudio(replacement, offset + 1);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(replacement) };
+            }));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                client.FetchAsync(SongItem(), 320, temp, _ => pause.Cancel(), pause.Token));
+            var partial = Path.Combine(temp, "song.mp3.part");
+            Assert.Equal(offset, new FileInfo(partial).Length);
+            Assert.False(File.Exists(Path.Combine(temp, "song.mp3")));
+            Assert.DoesNotContain("signed-1", await File.ReadAllTextAsync(partial + ".json"));
+
+            var download = await client.FetchAsync(SongItem(), 320, temp);
+
+            Assert.Equal(2, resolutions);
+            var expected = scenario switch
+            {
+                "416" or "wrong-offset" => new[] { null, $"bytes={offset}-", null },
+                "new-checksum" => new string?[] { null, null },
+                _ => new[] { null, $"bytes={offset}-" }
+            };
+            Assert.Equal(expected, ranges);
+            Assert.Equal(scenario == "resume" ? bytes : replacement, await File.ReadAllBytesAsync(download.Path));
+            Assert.Single(Directory.GetFiles(temp));
+        }
+        finally { Directory.Delete(temp, true); }
+    }
+
+    private static HttpResponseMessage PlayerDownloadResponse(string url, int size, string? md5 = null) =>
+        JsonResponse(JsonSerializer.Serialize(new
+        {
+            code = 200,
+            data = new[] { new { url, size, md5, br = 320000, type = "mp3", level = "exhigh", code = 200 } }
+        }));
+
+    private static HttpResponseMessage PartialAudio(byte[] bytes, int offset, string? etag = null)
+    {
+        var content = new ByteArrayContent(bytes[offset..]);
+        content.Headers.ContentRange = new ContentRangeHeaderValue(offset, bytes.Length - 1, bytes.Length);
+        var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content };
+        if (etag != null) response.Headers.ETag = new EntityTagHeaderValue(etag);
+        return response;
+    }
+
+    private sealed class InterruptedDownloadStream(byte[] firstBytes) : MemoryStream(firstBytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Position == Length ? ValueTask.FromException<int>(new IOException("Mock connection failure")) :
+                base.ReadAsync(buffer, cancellationToken);
     }
 
     [Fact]

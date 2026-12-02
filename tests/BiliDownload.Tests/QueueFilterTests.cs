@@ -133,6 +133,57 @@ public sealed class QueueFilterTests
         }
     }
 
+    [Fact]
+    public async Task RedownloadCompletedReusesRecordAndDestinationWithoutAddingAnActiveDuplicate()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-redownload-");
+        try
+        {
+            var store = new TaskStore(Path.Combine(root.FullName, "data"));
+            var output = Path.Combine(root.FullName, "歌单");
+            var song = MakeSong(1) with { CollectionTitle = "歌单" };
+            var original = MakeTask(song, output, DownloadState.Completed) with
+            {
+                Progress = 100,
+                FilePath = Path.Combine(output, "歌曲.flac"),
+                FinalFileName = "歌曲.flac",
+                FormatId = "original-format",
+                AudioOutput = new(NeteaseQuality.TrackFor(song, 320)),
+            };
+            var duplicate = original with { Id = Guid.NewGuid() };
+            await store.SaveAsync(original);
+            await store.SaveAsync(duplicate);
+
+            using var media = new BiliClient();
+            var fake = new GatedNetease();
+            await using var queue = new DownloadQueue(media, store, Path.Combine(root.FullName, "cache"), () => "",
+                fake, () => new AppSettings(root.FullName, AutoCollectionDirectory: true));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            Assert.True(await queue.RedownloadCompletedAsync(original.Id));
+            Assert.Equal(song.Id, await fake.Started.Reader.ReadAsync(timeout.Token));
+            Assert.False(await queue.RedownloadCompletedAsync(original.Id));
+            Assert.False(await queue.RedownloadCompletedAsync(duplicate.Id));
+
+            var restarted = store.Load().Single(task => task.Id == original.Id);
+            Assert.Equal(DownloadState.Downloading, restarted.State);
+            Assert.Equal(original.Directory, restarted.Directory);
+            Assert.Equal(original.Quality, restarted.Quality);
+            Assert.Equal(original.AudioOutput, restarted.AudioOutput);
+            Assert.Equal(original.FormatId, restarted.FormatId);
+            Assert.Equal(original.FinalFileName, restarted.OutputFileName);
+            Assert.Equal(0, restarted.Progress);
+            Assert.Null(restarted.FilePath);
+            Assert.Null(restarted.FinalFileName);
+            Assert.Equal(2, queue.Snapshot().Count);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(true);
+        }
+    }
+
     private static MediaItem MakeSong(int id) => new($"ne:{id}", "标题", "", "", MediaKind.Video, 0, "", 0, 0, 1, "",
         Netease: new(id.ToString(), "周杰伦", "", "", 0, 0, 0));
 

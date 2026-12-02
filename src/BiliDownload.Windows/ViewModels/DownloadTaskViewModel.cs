@@ -202,11 +202,15 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     public bool CanPause => Data.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging;
     public bool CanResume => Data.State is DownloadState.Paused or DownloadState.Failed;
     public bool CanCancel => Data.State is not (DownloadState.Completed or DownloadState.Canceled);
-    public bool CanUseFile => Data.State == DownloadState.Completed;
+    public CompletedFileStatus FileStatus { get; private set; }
+    public bool CanUseFile => Data.State == DownloadState.Completed && FileStatus != CompletedFileStatus.Missing;
     public Visibility PauseVisibility => CanPause ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ResumeVisibility => CanResume ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CancelVisibility => CanCancel ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FileVisibility => CanUseFile ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility MissingFileVisibility => Data.State == DownloadState.Completed && FileStatus == CompletedFileStatus.Missing
+        ? Visibility.Visible
+        : Visibility.Collapsed;
     public string OpenLabel => Item.X?.Kind is "image" or "markdown" || Item.X?.ExportGif == true ? "打开文件" : "播放";
     public string ReparseLabel => Item.X == null || Data.AudioOutput != null ? "重选音轨" : "重新解析";
     public string EngineSettingsLabel => Data.FailureKind == BiliErrorKind.XSession ? "登录 X" : Data.FailureKind == BiliErrorKind.YoutubeSession ? "登录 YouTube" : Data.FailureKind == BiliErrorKind.XComponent ? "下载组件" : "YouTube 设置";
@@ -223,6 +227,8 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         var previous = Data;
         if (previous == value) return;
         Data = value;
+        if (previous.State != value.State || previous.FilePath != value.FilePath)
+            FileStatus = CompletedFileStatus.Unknown;
         if ((previous with { Progress = value.Progress, Transfer = value.Transfer }) != value)
         {
             PropertyChanged?.Invoke(this, new(null));
@@ -238,6 +244,14 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
             PropertyChanged?.Invoke(this, new(nameof(TransferText)));
             PropertyChanged?.Invoke(this, new(nameof(TransferVisibility)));
         }
+    }
+
+    public void UpdateFileStatus(string? path, CompletedFileStatus status)
+    {
+        if (Data.State != DownloadState.Completed || Data.FilePath != path || FileStatus == status) return;
+        FileStatus = status;
+        PropertyChanged?.Invoke(this, new(nameof(FileVisibility)));
+        PropertyChanged?.Invoke(this, new(nameof(MissingFileVisibility)));
     }
 
     public void RefreshTheme() => PropertyChanged?.Invoke(this, new(null));
