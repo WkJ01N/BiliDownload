@@ -1,10 +1,11 @@
 # BiliDownload
 
-跨平台媒体下载工具，支持 **B 站**、**YouTube / YouTube Music**、**网易云音乐** 与 **X（Twitter）**。Windows 端基于 C# / .NET 10 / WinUI 3，Android 端基于 Kotlin / Jetpack Compose，无遥测、无开机自启。
+跨平台媒体下载工具，支持 **B 站**、**YouTube / YouTube Music**、**网易云音乐**、**X（Twitter）**、**SoundCloud**、**抖音**和**小红书**。Windows 端基于 C# / .NET 10 / WinUI 3，Android 端基于 Kotlin / Jetpack Compose，无遥测、无开机自启。
 
 ## 核心功能
 
 - **多平台解析**：支持 B 站投稿、多 P、番剧、课程与 `b23.tv` 短链；YouTube 视频、Shorts、直播回放（`youtube.com/live/...`）、播放列表与 YouTube Music；网易云音乐歌曲、专辑、歌单、歌手页与 `163cn.tv` 短链（含需 VIP 的音质档位）；X 帖子图文、视频及动图（可选 MP4 / 循环 GIF，正文保存为 Markdown）。
+- **SoundCloud、抖音和小红书**复用下载组件，支持分享短链。SoundCloud 曲目默认下载音频并写入可用的标题、歌手和封面。抖音视频和含视频的小红书笔记可下载视频或导出音频。
 - **视频与音频下载**：优先提供兼容的 H.264 + AAC（MP4）组合，支持最高画质上限选择；仅音频模式下支持原音导出（M4A / Ogg Opus / FLAC）及 MP3 转码，并自动写入音乐标签与封面。网易云音乐支持标准 / 高品 / 极高 / 无损 / Hi-Res / 母带档位，会按账号权限与曲目版权自动降级。
 - **本地加密音频解锁**：支持 `.ncm`、网易云 `.uc` 缓存、QMCv1 和带内嵌密钥的 QMCv2（如 `.mflac`、`.mgg`）、`.tkm`、`.bkc*`、`.kwm`、`.xm`，以及酷狗 v3（密钥槽 1）的 `.kgm`、`.kgma`、`.vpr`。在解析页选择文件，解锁后的音频保存到下载目录。NCM 可还原封面和标题、歌手、专辑标签。
 - **内置账号登录**：B 站、YouTube、网易云音乐、X 均支持应用内登录（本地加密存储），同时保留 `cookies.txt` 导入作为备选。
@@ -18,8 +19,8 @@
 
 ## 运行说明
 
-- **Windows 10 22H2 / Windows 11 x64**：支持安装器与便携包，数据保存在 `%LOCALAPPDATA%/BiliDownload`。首次使用 YouTube / X 或完整音频转码时，可在设置中一键下载校验对应扩展组件。
-- **Android 10+**：主流机型优先安装 `arm64-v8a` Release APK；视频默认保存至 `Movies/BiliDownload`，音频默认保存至 `Music/BiliDownload`。首次解析 YouTube / X 时按提示在应用内下载约 2.93 MiB 的解析组件即可使用。
+- **Windows 10 22H2 / Windows 11 x64** 支持安装器与便携包，数据保存在 `%LOCALAPPDATA%/BiliDownload`。首次使用基于 yt-dlp 的平台或完整音频转码时，可在设置中下载对应组件。
+- **Android 10+** 优先安装 `arm64-v8a` Release APK。视频默认保存至 `Movies/BiliDownload`，音频默认保存至 `Music/BiliDownload`。首次解析基于 yt-dlp 的平台时，按应用内提示下载解析组件。
 
 ## 构建与测试
 

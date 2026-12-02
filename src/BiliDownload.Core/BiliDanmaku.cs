@@ -190,7 +190,7 @@ public sealed partial class BiliClient
     public async Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default)
     {
         if (format is not (BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass) || item.Cid <= 0 ||
-            item.YoutubeId != null || item.Netease != null || item.X != null) return null;
+            item.UsesBridge || item.Netease != null || item.X != null) return null;
         var url = FormattableString.Invariant($"https://comment.bilibili.com/{item.Cid}.xml");
         try
         {

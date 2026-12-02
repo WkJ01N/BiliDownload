@@ -57,7 +57,7 @@ internal object PortableBackup {
         } catch (_: CharacterCodingException) {
             throw IllegalArgumentException("链接文件编码无效，请使用 UTF-8 或带 BOM 的 UTF-16。")
         }
-        val links = linkedSetOf<String>()
+        val links = linkedMapOf<String, String>()
         for (line in text.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
@@ -65,11 +65,13 @@ internal object PortableBackup {
                 else Links.videoIdCandidates(trimmed)
             for (candidate in candidates) {
                 val url = candidate.trimEnd('.', ',', ';', ')', ']', '!', '?')
-                PortableLinks.canonical(url)?.let(links::add)
+                val bridge = BridgeLink.parse(url)
+                val canonical = bridge?.url ?: PortableLinks.canonical(url) ?: continue
+                if (bridge?.accessToken != null || canonical !in links) links[canonical] = bridge?.requestUrl ?: canonical
                 require(links.size <= textLinks) { "链接文件最多可导入 100 条不同的链接。" }
             }
         }
-        return links.toList()
+        return links.values.toList()
     }
 
     fun create(settings: PortableSettings, entries: List<DownloadEntry>): PortableBackupData {

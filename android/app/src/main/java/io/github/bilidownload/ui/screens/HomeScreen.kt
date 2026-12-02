@@ -158,13 +158,14 @@ internal fun HomeScreen(
                             SaltPlatformChip(name = "YouTube / Music", active = true) {}
                             SaltPlatformChip(name = "X", active = true) {}
                             SaltPlatformChip(name = "网易云", active = true) {}
+                            BridgePlatform.entries.forEach { platform -> SaltPlatformChip(name = platform.label, active = true) {} }
                         }
                     }
 
                     SaltTextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = if (search.active) "输入歌曲、专辑或歌单关键词" else "粘贴 B 站、YouTube、X 或网易云链接，多条可换行",
+                        placeholder = if (search.active) "输入歌曲、专辑或歌单关键词" else "粘贴分享链接，多条可换行",
                         minLines = if (search.active) 1 else 3,
                         maxLines = if (search.active) 1 else 6,
                         showClear = true,
@@ -571,6 +572,7 @@ internal fun HomeScreen(
                 val platformLabel = when {
                     item.netease != null -> "网易云音乐"
                     item.x != null -> "X"
+                    item.externalPlatform != null -> item.externalPlatform.label
                     item.music -> "YT Music"
                     item.youtubeId != null -> "YouTube"
                     else -> "Bilibili"
@@ -582,7 +584,7 @@ internal fun HomeScreen(
                     "video" -> "视频"
                     else -> when {
                         item.music -> "音乐"
-                        item.youtubeId != null -> "视频"
+                        item.usesBridge -> "视频"
                         item.kind == "bangumi" -> "番剧"
                         item.kind == "course" -> "课程"
                         else -> "投稿"

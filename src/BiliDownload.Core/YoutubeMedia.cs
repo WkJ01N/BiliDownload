@@ -44,19 +44,29 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         Action<double>? progress = null, DownloadTransfer? transfer = null)
     {
         var payload = JsonSerializer.SerializeToNode(request)!.AsObject();
-        bool x = (string?)payload["platform"] == "x";
-        var python = executable() ?? throw (x ? XFailure("Engine") : new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent));
+        var platform = (string?)payload["platform"];
+        var x = platform == "x";
+        var external = ExternalMediaLink.FromWire(platform);
+        var link = external == null ? null : ExternalMediaLink.Parse((string?)payload["url"]);
+        if (external != null && link?.Platform != external) throw ExternalFailure(external.Value, "InvalidLink");
+        BiliException BridgeFailure(string? code) => external is { } source ? ExternalFailure(source, code) : x ? XFailure(code) : Failure(code);
+        var python = executable() ?? throw (external != null || x ? BridgeFailure("Engine") : new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent));
         var directory = Path.GetDirectoryName(python)!;
         var start = new ProcessStartInfo(python) { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = work ?? directory };
         foreach (string arg in new[] { "-I", "-B", "-X", "utf8", script, Path.Combine(directory, "yt-dlp"), Path.Combine(directory, "qjs.exe") })
             start.ArgumentList.Add(arg);
-        payload["cookies"] = x ? xCookies?.Invoke() : cookies();
+        if (link != null)
+        {
+            payload["url"] = link.RequestUrl;
+            payload.Remove("cookies");
+        }
+        else payload["cookies"] = x ? xCookies?.Invoke() : cookies();
         if (proxy != null)
         {
-            var target = new Uri(x ? "https://x.com" : (bool?)payload["music"] == true
-                ? "https://music.youtube.com" : "https://www.youtube.com");
+            var target = new Uri(link?.Canonical ?? (x ? "https://x.com" : (bool?)payload["music"] == true
+                ? "https://music.youtube.com" : "https://www.youtube.com"));
             var proxyAddress = await Task.Run(() => proxy(target), ct);
             if (proxyAddress != null) payload["proxy"] = proxyAddress;
         }
@@ -67,7 +77,8 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             payload["taskSpeedLimitKbPerSecond"] = limit;
             await File.WriteAllTextAsync(rateFile, limit.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
         }
-        using var process = Process.Start(start) ?? throw new BiliException("YouTube 组件无法启动。", BiliErrorKind.YoutubeComponent);
+        using var process = Process.Start(start) ?? throw (external != null ? BridgeFailure("Engine") :
+            new BiliException("YouTube 组件无法启动。", BiliErrorKind.YoutubeComponent));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (work == null) deadline.CancelAfter(TimeSpan.FromMinutes(2));
         using var registration = deadline.Token.Register(() => { try { process.Kill(true); } catch (InvalidOperationException) { } });
@@ -83,7 +94,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             {
                 using var doc = JsonDocument.Parse(line);
                 var data = doc.RootElement;
-                if (data.TryGetProperty("error", out var failure)) throw (x ? XFailure(failure.GetString()) : Failure(failure.GetString()));
+                if (data.TryGetProperty("error", out var failure)) throw BridgeFailure(failure.GetString());
                 if (data.TryGetProperty("progress", out var fraction)) progress?.Invoke(Math.Clamp(fraction.GetDouble(), 0, 1));
                 if (transfer != null && data.TryGetProperty("transferBytes", out var bytes) && bytes.TryGetInt64(out var count))
                 {
@@ -95,9 +106,12 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             }
             await process.WaitForExitAsync(deadline.Token); await errors;
             deadline.Token.ThrowIfCancellationRequested();
-            return result ?? throw (x ? XFailure("Engine") : Failure("Engine"));
+            return result ?? throw BridgeFailure("Engine");
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new BiliException((x ? "X" : "YouTube") + " 响应超时，请稍后重试。"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new BiliException((external is { } source ? ExternalMediaLink.Label(source) : x ? "X" : "YouTube") + " 响应超时，请稍后重试。");
+        }
         finally
         {
             try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { }
@@ -156,19 +170,69 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "Engine" => new("YouTube 下载组件无法运行，请在设置中检查组件。", BiliErrorKind.YoutubeComponent),
         _ => new("YouTube 视频或播放列表不可用。")
     };
+
+    internal static BiliException ExternalFailure(BridgePlatform platform, string? code)
+    {
+        var label = ExternalMediaLink.Label(platform);
+        return code switch
+        {
+            "PlatformLogin" => new($"{label} 要求登录或验证，请在原平台确认内容可以公开播放后重试。"),
+            "PlatformRestricted" => new($"{label} 风控暂时限制了请求，请稍后重试。"),
+            "Network" => new($"无法连接 {label}，请检查网络后重试。"),
+            "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
+            "InvalidLink" => new($"请提供有效的 {label} 分享链接。"),
+            "TrackChanged" => new("所选格式已不可用，请重新解析。", BiliErrorKind.TrackChanged),
+            "NoAudio" => new($"此 {label} 内容没有可下载的音轨。"),
+            "NoFormat" => new($"此 {label} 内容没有兼容的视频格式。"),
+            "Protected" => new($"此 {label} 内容受 DRM 保护。"),
+            "Engine" => new($"请在设置中安装或更新媒体下载组件，以解析 {label} 链接。", BiliErrorKind.YoutubeComponent),
+            _ => new($"此 {label} 内容暂时不可用，请检查原链接。")
+        };
+    }
 }
 
-public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand,
-    NeteaseClient? netease = null, Func<NetworkSettings>? network = null)
-    : IMediaService, IAudioPlanSource, INeteaseService
+public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseService
 {
+    internal delegate Task<JsonElement> RunBridge(object request, CancellationToken ct, string? work = null,
+        Action<double>? progress = null, DownloadTransfer? transfer = null);
+
+    private readonly BiliClient bili;
+    private readonly RunBridge runBridge;
+    private readonly Func<bool> expand;
+    private readonly NeteaseClient? netease;
+    private readonly Func<NetworkSettings>? network;
+
+    public MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand,
+        NeteaseClient? netease = null, Func<NetworkSettings>? network = null)
+        : this(bili, expand, youtube.RunAsync, netease, network)
+    {
+    }
+
+    internal MediaRouter(BiliClient bili, Func<bool> expand, RunBridge runBridge,
+        NeteaseClient? netease = null, Func<NetworkSettings>? network = null)
+    {
+        this.bili = bili;
+        this.expand = expand;
+        this.runBridge = runBridge;
+        this.netease = netease;
+        this.network = network;
+    }
+
     public async Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default)
     {
         var links = LinkParser.ExtractSupported(input);
-        if (links.Count == 0) throw new BiliException("请粘贴 B 站、YouTube、X 或网易云音乐链接。");
+        if (links.Count == 0) throw new BiliException("请粘贴支持的媒体链接。");
         var results = new List<MediaCatalog>();
         foreach (var uri in links)
         {
+            if (ExternalMediaLink.Parse(uri) is { } external)
+            {
+                var info = await runBridge(ExternalRequest(external, "inspect", external.AudioOnly), ct);
+                var item = ExternalItem(info, external);
+                results.Add(new(item.Title, [item], item.Id, InitialVariants: external.AudioOnly ? null : Variants(info),
+                    InitialAudio: external.AudioOnly ? AudioMedia.YoutubeTracks(info) : null));
+                continue;
+            }
             if (NeteaseLink.IsShort(uri) || NeteaseLink.Parse(uri) != null)
             {
                 if (netease == null) throw new InvalidOperationException("网易云音乐组件尚未初始化。");
@@ -182,7 +246,7 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
                 post = await XLink.ExpandAsync(uri, ct, http);
             }
             if (post != null) {
-                var info = await youtube.RunAsync(new { platform = "x", op = "inspect", id = post.PostId }, ct);
+                var info = await runBridge(new { platform = "x", op = "inspect", id = post.PostId }, ct);
                 results.Add(XPost.Read(info, post)); continue;
             }
             if (YoutubeLink.Parse(uri) is not { } link) { results.AddRange(await bili.ResolveAsync(uri.AbsoluteUri, ct)); continue; }
@@ -217,7 +281,7 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     public async Task<MediaCatalog> PageAsync(PlaylistCursor cursor, CancellationToken ct)
     {
         if (cursor.BiliCollection != null) return await bili.PageAsync(cursor, ct);
-        var info = await youtube.RunAsync(new { op = "playlist", id = cursor.Id, start = cursor.Start, music = cursor.Music }, ct);
+        var info = await runBridge(new { op = "playlist", id = cursor.Id, start = cursor.Start, music = cursor.Music }, ct);
         var next = (int)info.Num("next");
         // Keep the title stable for later pages, including responses without a collection title.
         var title = string.IsNullOrWhiteSpace(cursor.CollectionTitle) ? info.Str("title") : cursor.CollectionTitle;
@@ -234,16 +298,63 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
         return new((music ? "ytm:" : "yt:") + id, title, title, row.Str("cover"), MediaKind.Video, 0, "", 0, 0, (int)row.Num("index"),
             new YoutubeLink(id, null, music).Canonical, 1, id, playlist, music, CollectionTitle: collectionTitle, SourceTags: tags);
     }
-    private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music = false) => youtube.RunAsync(new { op = "inspect", id, music, mode = music ? "audio" : "video" }, ct);
+
+    internal static MediaItem ExternalItem(JsonElement row, ExternalMediaLink source)
+    {
+        var id = row.Str("id");
+        if (string.IsNullOrWhiteSpace(id) || id.Length > 128 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-')))
+            throw YoutubeEngine.ExternalFailure(source.Platform, "PlatformUnavailable");
+        var title = row.Str("title") is { Length: > 0 } value ? value : id;
+        var cover = row.Str("cover", row.Str("thumbnail"));
+        if (!Uri.TryCreate(cover, UriKind.Absolute, out var artwork) || artwork.Scheme != "https" || artwork.UserInfo.Length != 0)
+            cover = "";
+        var tags = new MusicTags(row.Str("trackTitle", title) is { Length: > 0 } trackTitle ? trackTitle : title,
+            row.Str("artist"), row.Str("album"), cover);
+        var resolved = ExternalMediaLink.Parse(row.Str("url"));
+        var canonical = resolved?.Platform == source.Platform && !resolved.IsShort ? resolved.Canonical : source.Canonical;
+        var requestUrl = source.Platform == BridgePlatform.Xiaohongshu && (source.IsShort || source.SourceUrl != null) ? source.RequestUrl : null;
+        return new(source.WirePlatform + ":" + id, title, tags.Artist, cover, MediaKind.Video, 0, "", 0, 0, 1,
+            canonical, Music: source.AudioOnly, SourceTags: tags, ExternalPlatform: source.Platform, ExternalSourceUrl: requestUrl);
+    }
+
+    private static ExternalMediaLink ExternalSource(MediaItem item)
+    {
+        var platform = item.ExternalPlatform!.Value;
+        var link = ExternalMediaLink.Parse(item.ExternalSourceUrl) ?? ExternalMediaLink.Parse(item.PageUrl);
+        return link?.Platform == platform ? link : throw YoutubeEngine.ExternalFailure(platform, "InvalidLink");
+    }
+
+    private static string? ExternalId(MediaItem item, ExternalMediaLink link)
+    {
+        var prefix = link.WirePlatform + ":";
+        return item.Id.StartsWith(prefix, StringComparison.Ordinal) ? item.Id[prefix.Length..] : null;
+    }
+
+    private static object ExternalRequest(ExternalMediaLink link, string op, bool audio = false, string? format = null,
+        int? height = null, bool? mixed = null, string? id = null) => new
+    {
+        platform = link.WirePlatform, url = link.RequestUrl, id, op, mode = audio ? "audio" : "video", format, height, mixed
+    };
+
+    private static object ExternalRequest(MediaItem item, string op, bool audio = false, string? format = null,
+        int? height = null, bool? mixed = null)
+    {
+        var link = ExternalSource(item);
+        return ExternalRequest(link, op, audio, format, height, mixed, ExternalId(item, link));
+    }
+
+    private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music = false) => runBridge(new { op = "inspect", id, music, mode = music ? "audio" : "video" }, ct);
     public async Task<IReadOnlyList<AudioTrack>> AudioAsync(MediaItem item, CancellationToken ct = default) =>
         item.Netease != null ? [] :
         item.X is {} x ? x.HasAudio && x.Kind == "video" && x.Variants?.OrderBy(v => v.Height).FirstOrDefault() is {} source
             ? [new AudioTrack(source.FormatId!, "AAC", 0, "", 0, x.Duration, true, source.EstimatedBytes, null, Container:"mp4")] : [] :
+        item.ExternalPlatform != null ? AudioMedia.YoutubeTracks(await runBridge(ExternalRequest(item, "inspect", true), ct)) :
         item.YoutubeId == null ? (await bili.AudioAsync(item, ct)).Select(pair => pair.Track).ToArray() :
-        AudioMedia.YoutubeTracks(await youtube.RunAsync(new { op = "inspect", id = item.YoutubeId, music = item.Music, mode = "audio" }, ct));
+        AudioMedia.YoutubeTracks(await runBridge(new { op = "inspect", id = item.YoutubeId, music = item.Music, mode = "audio" }, ct));
     public async Task<DownloadPlan> AudioPlanAsync(MediaItem item, AudioOutput output, CancellationToken ct)
     {
         if (item.Netease != null) throw new InvalidOperationException("网易云音乐使用音频直链下载。");
+        if (item.ExternalPlatform != null) throw new InvalidOperationException("该平台使用媒体下载组件获取音轨。");
         var choice = (await bili.AudioAsync(item, ct)).FirstOrDefault(p => p.Track.Id == output.Track.Id && p.Track.Mixed == output.Track.Mixed);
         if (choice.Track == null) throw YoutubeEngine.Failure("TrackChanged");
         return new(new(0, choice.Track.Codec, 0, choice.Track.Codec), choice.Parts, null);
@@ -253,19 +364,23 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
             v.Num("bytes") is > 0 and var bytes ? bytes : null, v.Str("format"))).ToArray();
     public async Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default) =>
         item.Netease != null ? NeteaseQuality.Variants(item) :
+        item.ExternalPlatform == BridgePlatform.SoundCloud ? [] :
+        item.ExternalPlatform != null ? Variants(await runBridge(ExternalRequest(item, "inspect"), ct)) :
         item.X is {} x ? x.Variants ?? [] : item.YoutubeId != null ? Variants(await Inspect(item.YoutubeId, ct)) : await bili.GetVariantsAsync(item, ct);
     public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
         item.Netease != null ? throw new InvalidOperationException("网易云音乐使用音频直链下载。") :
-        item.YoutubeId == null ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("YouTube uses the component transfer engine.");
+        !item.UsesBridge ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("该平台使用媒体下载组件获取视频。");
     public async Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default)
     {
-        if (item.X != null || item.Netease != null) return null;
-        if (item.YoutubeId is not { } id) return await bili.GetSubtitlesAsync(item, ct);
+        if (item.X != null || item.Netease != null || item.ExternalPlatform == BridgePlatform.SoundCloud) return null;
+        if (!item.UsesBridge) return await bili.GetSubtitlesAsync(item, ct);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
-            var captions = await youtube.RunAsync(new { op = "subtitles", id, music = item.Music }, budget.Token);
+            var request = item.ExternalPlatform != null ? ExternalRequest(item, "subtitles") :
+                new { op = "subtitles", id = item.YoutubeId, music = item.Music };
+            var captions = await runBridge(request, budget.Token);
             return VideoSubtitles.ToSrt(captions);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
@@ -287,7 +402,7 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
         DownloadTransfer? transfer = null)
     {
         var x = task.Item.X!;
-        var result = await youtube.RunAsync(new { platform = "x", op = "fetch", id = x.PostId, attachment = x.Key,
+        var result = await runBridge(new { platform = "x", op = "fetch", id = x.PostId, attachment = x.Key,
             format = task.FormatId, height = task.AudioOutput != null ? null : (int?)task.Quality }, ct, work, progress, transfer);
         if (result.Str("extension") != x.Extension) throw YoutubeEngine.XFailure("TrackChanged");
         return Path.Combine(work, "x.track");
@@ -295,12 +410,17 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     public async Task<DownloadedTracks> FetchAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct,
         DownloadTransfer? transfer = null)
     {
+        var external = task.Item.ExternalPlatform != null;
         if (task.AudioOutput is { } audio)
         {
-            await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, mode = "audio", format = audio.Track.Id, mixed = audio.Track.Mixed }, ct, work, progress, transfer);
+            var request = external ? ExternalRequest(task.Item, "fetch", true, audio.Track.Id, mixed: audio.Track.Mixed) :
+                new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, mode = "audio", format = audio.Track.Id, mixed = audio.Track.Mixed };
+            await runBridge(request, ct, work, progress, transfer);
             return new([Path.Combine(work, "audio.track")], null, 0, audio.Track.Id);
         }
-        var result = await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, height = task.Quality, format = task.FormatId }, ct, work, progress, transfer);
+        var videoRequest = external ? ExternalRequest(task.Item, "fetch", format: task.FormatId, height: task.Quality) :
+            new { op = "fetch", id = task.Item.YoutubeId, height = task.Quality, format = task.FormatId };
+        var result = await runBridge(videoRequest, ct, work, progress, transfer);
         return new([Path.Combine(work, "video.track")], result.GetProperty("audio").GetBoolean() ? Path.Combine(work, "audio.track") : null,
             (int)result.Num("height"), result.Str("format"));
     }

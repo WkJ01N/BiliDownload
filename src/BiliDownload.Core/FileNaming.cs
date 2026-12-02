@@ -27,6 +27,11 @@ public static class FileNaming
             name = string.IsNullOrWhiteSpace(song.Artist) ? item.Title : $"{song.Artist} - {item.Title}";
             if (item.PlaylistId != null) name = $"{item.Index:D2} {name}";
         }
+        else if (item.ExternalPlatform == BridgePlatform.SoundCloud &&
+            PreferTag(audio?.Track.Tags?.Artist, null, item.SourceTags?.Artist) is { Length: > 0 } artist)
+        {
+            name = $"{artist} - {item.Title}";
+        }
         else
         {
             var numberedPlaylist = item.PlaylistId is { } playlist && !playlist.StartsWith("bili:", StringComparison.Ordinal);
@@ -40,7 +45,8 @@ public static class FileNaming
             ["id"] = item.Netease == null ? item.YoutubeId ?? item.Id : item.Id,
             ["artist"] = PreferTag(tags?.Artist, item.Netease?.Artist, item.SourceTags?.Artist),
             ["album"] = PreferTag(tags?.Album, item.Netease?.Album, item.SourceTags?.Album),
-            ["platform"] = item switch { { Netease: not null } => "网易云", { X: not null } => "X", { YoutubeId: not null } or { Music: true } => "YouTube", _ => "B 站" },
+            ["platform"] = item switch { { Netease: not null } => "网易云", { X: not null } => "X", { ExternalPlatform: { } platform } => ExternalMediaLink.Label(platform),
+                { YoutubeId: not null } or { Music: true } => "YouTube", _ => "B 站" },
             ["quality"] = QualityLabel(item, quality, audio) };
         return Normalize(Regex.Replace(template, @"\{([^{}]+)\}", m => values[m.Groups[1].Value]), extension);
     }
@@ -55,7 +61,7 @@ public static class FileNaming
         if (audio is { Track: var track }) return track.Bitrate > 0
             ? FormattableString.Invariant($"{track.Codec} {track.Bitrate}k") : track.Codec;
         if (quality is not > 0) return "";
-        return item.YoutubeId != null || item.Music || item.X != null
+        return item.UsesBridge || item.Music || item.X != null
             ? quality.Value.ToString(CultureInfo.InvariantCulture) + "p" : BiliClient.QualityLabel(quality.Value);
     }
 
@@ -75,7 +81,7 @@ public static class FileNaming
             title = item switch
             {
                 { Netease: { } song, PlaylistId: { } id } when id.StartsWith("ne:album:", StringComparison.Ordinal) => song.Album,
-                { Netease: null, YoutubeId: null, X: null, Music: false, Kind: MediaKind.Video, PartCount: > 1 } => item.Title,
+                { Netease: null, UsesBridge: false, X: null, Music: false, Kind: MediaKind.Video, PartCount: > 1 } => item.Title,
                 _ => null
             };
         if (title == null) return null;

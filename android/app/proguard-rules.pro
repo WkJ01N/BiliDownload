@@ -12,8 +12,10 @@
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 # MediaItem.collectionTitle, MediaItem.sourceTags and DownloadEntry.collectionDirectory are optional for old tasks.
+# MediaItem.externalPlatform and MediaItem.externalSourceUrl are optional for old tasks.
 # PlaylistPage.collectionTitle carries the resolved collection name across pages.
 -keep class io.github.bilidownload.MediaItem { *; }
+-keep class io.github.bilidownload.BridgePlatform { *; }
 -keep class io.github.bilidownload.Variant { *; }
 -keep class io.github.bilidownload.StreamPart { *; }
 -keep class io.github.bilidownload.DownloadPlan { *; }

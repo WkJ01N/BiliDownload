@@ -576,7 +576,8 @@ public sealed partial class QueuePage : Page
     private async void Reparse_Click(object sender, RoutedEventArgs e)
     {
         var task = Item(sender);
-        await App.Main.ReparseAsync(task.Item.CanonicalPageUrl(), task.Item.X == null || task.AudioOutput != null);
+        var audio = task.AudioOutput != null || task.Item.X == null && task.Item.ExternalPlatform == null;
+        await App.Main.ReparseAsync(task.Item.ExternalSourceUrl ?? task.Item.CanonicalPageUrl(), audio);
     }
 
     private async void RedownloadOther_Click(object sender, RoutedEventArgs e)
@@ -584,7 +585,7 @@ public sealed partial class QueuePage : Page
         var task = Item(sender);
         var item = task.Item;
         var isGif = item.X?.Kind == "gif";
-        var canVideo = item.Netease == null && (item.X == null || item.X.Kind == "video");
+        var canVideo = item.Netease == null && item.ExternalPlatform != BridgePlatform.SoundCloud && (item.X == null || item.X.Kind == "video");
         var canAudio = item.Netease != null || item.X == null || (item.X.Kind == "video" && item.X.HasAudio);
 
         var modeItems = new List<(string Key, string Label)>();
@@ -1012,7 +1013,7 @@ public sealed partial class QueuePage : Page
 
         if (result == ContentDialogResult.Secondary)
         {
-            var url = item.CanonicalPageUrl();
+            var url = item.ExternalSourceUrl ?? item.CanonicalPageUrl();
             if (string.IsNullOrWhiteSpace(url))
             {
                 Show("此记录缺少可解析的原始链接。", InfoBarSeverity.Warning);

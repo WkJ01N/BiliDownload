@@ -5,15 +5,24 @@ namespace BiliDownload.Core;
 
 public static partial class LinkParser
 {
-    [GeneratedRegex(@"https?://(?:[a-z0-9-]+\.)*(?:bilibili\.com|b23\.tv|youtube\.com|youtu\.be|x\.com|twitter\.com|t\.co|163\.com|163cn\.tv)(?::\d+)?(?=[/?#\s<>""，。；！？、）】]|$)(?:[/?#][^\s<>""，。；！？、）】]*)?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"https?://(?:[a-z0-9-]+\.)*(?:bilibili\.com|b23\.tv|youtube\.com|youtu\.be|x\.com|twitter\.com|t\.co|163\.com|163cn\.tv|soundcloud\.com|douyin\.com|xiaohongshu\.com|xhslink\.com)(?::\d+)?(?=[/?#\s<>""，。；！？、）】]|$)(?:[/?#][^\s<>""，。；！？、）】]*)?", RegexOptions.IgnoreCase)]
     private static partial Regex Links();
     [GeneratedRegex(@"(?<![a-zA-Z0-9])(?:BV[0-9a-zA-Z]{10}|av\d+)(?![a-zA-Z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex VideoIds();
 
     public static IReadOnlyList<Uri> Extract(string input) => ExtractSupported(input).Where(IsAllowed).ToArray();
 
-    public static IReadOnlyList<Uri> ExtractSupported(string input) =>
-        EnumerateSupported(input).DistinctBy(uri => uri.AbsoluteUri).ToArray();
+    public static IReadOnlyList<Uri> ExtractSupported(string input)
+    {
+        var result = new Dictionary<string, Uri>(StringComparer.Ordinal);
+        foreach (var uri in EnumerateSupported(input))
+        {
+            var external = ExternalMediaLink.Parse(uri);
+            var key = external?.Canonical ?? uri.AbsoluteUri;
+            if (!result.TryAdd(key, uri) && external?.SourceUrl != null) result[key] = uri;
+        }
+        return result.Values.ToArray();
+    }
 
     internal static IEnumerable<Uri> EnumerateSupported(string input)
     {
@@ -22,6 +31,12 @@ public static partial class LinkParser
         {
             var value = match.Value.TrimEnd('.', ',', ';', ')', ']', '!', '?');
             if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) continue;
+            if (ExternalMediaLink.Parse(uri) is { } external)
+            {
+                found = true;
+                yield return new Uri(external.RequestUrl);
+                continue;
+            }
             if (!IsAllowed(uri) && YoutubeLink.Parse(uri) == null && XLink.Parse(uri) == null && !XLink.IsShort(uri) &&
                 NeteaseLink.Parse(uri) == null && !NeteaseLink.IsShort(uri)) continue;
             found = true;

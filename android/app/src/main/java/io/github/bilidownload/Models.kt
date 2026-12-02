@@ -17,7 +17,10 @@ data class NeteaseSong(
 @Immutable
 data class MediaItem(val id: String, val title: String, val partTitle: String, val kind: String,
     val aid: Long, val bvid: String, val cid: Long, val episodeId: Long, val index: Int, val cover: String = "", val partCount: Int = 1, val youtubeId: String? = null, val playlistId: String? = null, val music: Boolean = false, val x: XContent? = null, val sourceUrl: String? = null, val netease: NeteaseSong? = null,
-    val collectionTitle: String? = null, val sourceTags: MusicTags? = null) {
+    val collectionTitle: String? = null, val sourceTags: MusicTags? = null,
+    val externalPlatform: BridgePlatform? = null, val externalSourceUrl: String? = null) {
+    internal val usesBridge: Boolean get() = youtubeId != null || externalPlatform != null || x != null
+    internal val requiresMediaComponent: Boolean get() = usesBridge && x?.document == null
     fun canonicalUrl(): String =
         sourceUrl?.takeIf { it.isNotBlank() }
             ?: x?.let { XLink(it.postId).url }
@@ -59,7 +62,7 @@ object AuthRecovery {
 }
 
 object Links {
-    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
+    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])")
     internal fun urlCandidates(text: String): Sequence<String> =
         pattern.findAll(text).map { it.value.trimEnd('.', ',', ')', ']') }
@@ -78,8 +81,16 @@ object Links {
     fun extract(text: String): List<String> = supported(text).filter(::allowed)
     internal fun biliCollection(url: String): BiliCollectionLink? = BiliCollectionLink.parse(url)
     fun supported(text: String): List<String> {
-        val links = urlCandidates(text).filter { allowed(it) || YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || NeteaseLink.isAllowed(it) }.distinct().toList()
-        if (links.isNotEmpty() || text.contains("://")) return links
+        val links = linkedMapOf<String, String>()
+        for (url in urlCandidates(text)) {
+            val bridge = BridgeLink.parse(url)
+            if (bridge != null) {
+                if (bridge.accessToken != null || bridge.url !in links) links[bridge.url] = bridge.requestUrl
+            } else if (allowed(url) || YoutubeLink.parse(url) != null || XLink.parse(url) != null || XLink.short(url) || NeteaseLink.isAllowed(url)) {
+                links[url] = url
+            }
+        }
+        if (links.isNotEmpty() || text.contains("://")) return links.values.toList()
         return videoIdCandidates(text).distinct().toList()
     }
     fun safeName(name: String) = name.replace(Regex("[\\p{Cntrl}<>:\"/\\\\|?*]"), "_").trim().trimEnd('.').take(100).ifBlank { "video" }
@@ -97,7 +108,7 @@ fun preferredQuality(variants: List<Variant>, previous: Int?): Int =
     variants.minOfOrNull { it.quality } ?: 80
 
 fun atMost(variants: List<Variant>, limit: Variant, item: MediaItem): Variant? {
-    if ((item.youtubeId != null || item.x != null) == (limit.formatId != null))
+    if (item.usesBridge == (limit.formatId != null))
         return variants.filter { it.quality <= limit.quality }.maxByOrNull { it.quality }
     fun height(v: Variant) = if (v.formatId != null) v.quality else when (v.quality) {
         in 0..6 -> 240

@@ -288,6 +288,7 @@ internal fun QueueScreen(
             val platformLabel = when {
                 entry.item.netease != null -> "网易云音乐"
                 entry.item.x != null -> "X"
+                entry.item.externalPlatform != null -> entry.item.externalPlatform.label
                 entry.item.music -> "YT Music"
                 entry.item.youtubeId != null -> "YouTube"
                 else -> "Bilibili"
@@ -312,7 +313,7 @@ internal fun QueueScreen(
             val statusMessage = if (entry.state == "Failed" && entry.message.contains("扩展")) {
                 when (entry.failureKind) {
                     "YoutubeComponent", "YoutubeConnect", "XComponent" ->
-                        if (componentReady) "组件已就绪，可重试。" else "需要下载 YouTube / X 解析组件。"
+                        if (componentReady) "组件已就绪，可重试。" else "需要下载媒体解析组件。"
                     "GifComponent", "AudioComponent", "AudioConnect" -> "处理组件已内置，可重试。"
                     else -> entry.message
                 }

@@ -24,7 +24,7 @@ public static partial class PortableLinkImport
         }
 
         using var reader = new StringReader(decoded);
-        var unique = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new Dictionary<string, int>(StringComparer.Ordinal);
         var links = new List<string>();
         while (reader.ReadLine() is { } line)
         {
@@ -34,9 +34,15 @@ public static partial class PortableLinkImport
             foreach (var uri in LinkParser.EnumerateSupported(trimmed))
             {
                 ct.ThrowIfCancellationRequested();
-                if (Normalize(uri, allowShort: true) is not { } link || !unique.Add(link)) continue;
+                if (Normalize(uri, allowShort: true) is not { } link) continue;
+                var source = ExternalMediaLink.Parse(uri)?.SourceUrl;
+                if (!unique.TryAdd(link, links.Count))
+                {
+                    if (source != null) links[unique[link]] = source;
+                    continue;
+                }
                 if (links.Count == MaxTextLinks) throw new InvalidDataException("链接文件最多可导入 100 条不同的链接。");
-                links.Add(link);
+                links.Add(source ?? link);
             }
         }
         return links.AsReadOnly();
@@ -74,6 +80,7 @@ public static partial class PortableLinkImport
             !uri.IsDefaultPort || uri.UserInfo.Length != 0) return null;
 
         if (YoutubeLink.Parse(uri) is { } youtube) return youtube.Canonical;
+        if (ExternalMediaLink.Parse(uri) is { } external) return !external.IsShort || allowShort ? external.Canonical : null;
         if (XLink.Parse(uri) is { } post) return post.Canonical;
         if (NeteaseLink.Parse(uri) is { Short: false } netease)
         {

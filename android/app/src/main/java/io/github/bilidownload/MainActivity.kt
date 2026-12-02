@@ -282,8 +282,7 @@ class MainActivity : ComponentActivity() {
             val sizeCache = remember { mutableStateMapOf<String, List<Variant>>() }
 
             fun audioMode(item: MediaItem) = when {
-                // NetEase songs are always audio-only.
-                item.netease != null -> true
+                item.netease != null || item.externalPlatform?.audioOnly == true -> true
                 else -> (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
             }
             fun videoMode(item: MediaItem) = item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
@@ -502,8 +501,7 @@ class MainActivity : ComponentActivity() {
 
             fun retryTask(entry: DownloadEntry) {
                 if (queueBatchInProgress) return
-                val needsParser = entry.item.youtubeId != null || entry.item.x?.let { it.document == null } == true
-                if (needsParser && !components.state.value.ready) requestComponent("task", entry.id)
+                if (entry.item.requiresMediaComponent && !components.state.value.ready) requestComponent("task", entry.id)
                 else runCatching { DownloadActions.schedule(this@MainActivity, entry) }.onFailure {
                     message = "无法开始任务，请重试。"
                     messageIsError = true
@@ -513,8 +511,7 @@ class MainActivity : ComponentActivity() {
             fun redownloadCompleted(entry: DownloadEntry) {
                 val store = BiliApplication.store
                 val saved = store.get(entry.id)?.takeIf { it.state == "Completed" && it.uri == entry.uri } ?: return
-                val needsParser = saved.item.youtubeId != null || saved.item.x?.let { it.document == null } == true
-                if (needsParser && !components.state.value.ready) {
+                if (saved.item.requiresMediaComponent && !components.state.value.ready) {
                     requestComponent("redownload", saved.id)
                     return
                 }
@@ -540,9 +537,7 @@ class MainActivity : ComponentActivity() {
                 if (targets.isEmpty()) return
                 val targetIds = targets.mapTo(HashSet()) { it.id }
                 val restarts = action == QueueBatchAction.Continue || action == QueueBatchAction.Retry
-                if (restarts && !components.state.value.ready && targets.any {
-                        it.item.youtubeId != null || it.item.x?.let { x -> x.document == null } == true
-                    }) {
+                if (restarts && !components.state.value.ready && targets.any { it.item.requiresMediaComponent }) {
                     pendingComponent = Bundle().apply {
                         putString("operation", "queue_batch")
                         putString("action", action.name)
@@ -781,7 +776,9 @@ class MainActivity : ComponentActivity() {
                 var currentJob: Job? = null
                 currentJob = scope.launch {
                     try {
-                        val needsComponent = links.any { YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) }
+                        val needsComponent = links.any {
+                            YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || BridgeLink.parse(it) != null
+                        }
                         if (needsComponent && !components.state.first { !it.checking }.ready) {
                             if (canonicalParseKey(input, expand) == requestKey) requestComponent("parse", preferAudio = preferAudio)
                             return@launch
@@ -793,6 +790,7 @@ class MainActivity : ComponentActivity() {
                             sizeCache.clear(); audioCache.clear()
                         }
                         suspend fun resolveLink(url: String): YoutubeCatalog {
+                            BridgeLink.parse(url)?.let { return youtube.resolve(it) }
                             return if (NeteaseLink.isAllowed(url)) {
                                 val catalog = BiliApplication.netease.resolve(url)
                                 YoutubeCatalog(catalog.items, catalog.target, variants = catalog.variants, audio = catalog.audio)
@@ -1286,8 +1284,8 @@ class MainActivity : ComponentActivity() {
                     if (item.netease != null) {
                         NeteaseQuality.variants(item)
                     } else {
-                        if (item.youtubeId != null || item.x != null) {
-                            if (!components.state.value.ready) throw BiliException("请先在设置中下载 YouTube / X 解析组件。", BiliErrorKind.YoutubeComponent)
+                        if (item.usesBridge) {
+                            if (!components.state.value.ready) throw BiliException("请先在设置中下载媒体解析组件。", BiliErrorKind.YoutubeComponent)
                         }
                         youtube.variants(item)
                     }
@@ -1296,14 +1294,14 @@ class MainActivity : ComponentActivity() {
                     if (item.netease != null) {
                         BiliApplication.netease.audio(item)
                     } else {
-                        if (item.youtubeId != null || item.x != null) {
-                            if (!components.state.value.ready) throw BiliException("请先在设置中下载 YouTube / X 解析组件。", BiliErrorKind.YoutubeComponent)
+                        if (item.usesBridge) {
+                            if (!components.state.value.ready) throw BiliException("请先在设置中下载媒体解析组件。", BiliErrorKind.YoutubeComponent)
                         }
                         youtube.audio(item)
                     }
                 },
                 onOpenInParse = { targetEntry, preferAudio ->
-                    input = targetEntry.item.canonicalUrl()
+                    input = targetEntry.item.externalSourceUrl ?: targetEntry.item.canonicalUrl()
                     navigateToTab(0)
                     parseLinks(preferAudio = preferAudio)
                 },
@@ -1624,7 +1622,7 @@ class MainActivity : ComponentActivity() {
                                                     val cap = if (item.netease != null) {
                                                         neteaseCode(item)
                                                     } else if (audio != null || !videoMode(item)) 0
-                                                    else if (item.x == null && item.youtubeId == null && variants.firstOrNull()?.formatId == null) quality
+                                                    else if (!item.usesBridge && variants.firstOrNull()?.formatId == null) quality
                                                     else requireNotNull(actual).quality
                                                     val x = item.x
                                                     val destination = x?.let {

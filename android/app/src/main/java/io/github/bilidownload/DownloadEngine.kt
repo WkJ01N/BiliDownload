@@ -60,7 +60,7 @@ class DownloadEngine(private val context: Context) {
 
     internal suspend fun discardCanceledCache(entry: DownloadEntry) {
         File(context.cacheDir, "downloads/${entry.id}").deleteRecursively()
-        if (entry.item.youtubeId != null || entry.item.x != null) BiliApplication.youtube.clean(entry.id)
+        if (entry.item.usesBridge) BiliApplication.youtube.clean(entry.id)
     }
     suspend fun run(id: String, notify: (DownloadEntry) -> Unit) {
         try { runEntry(id, notify) }
@@ -117,6 +117,8 @@ class DownloadEngine(private val context: Context) {
             try {
                 currentCoroutineContext().ensureActive(); update(message = "获取媒体源")
                 val selection = entry.audioOutput
+                if (entry.item.externalPlatform?.audioOnly == true && selection == null)
+                    throw BiliException("请选择 SoundCloud 音轨后再下载。")
                 if (selection?.needsProcessor == true) BiliApplication.audio.requireInstalled()
                 if(entry.item.x != null) {
                     val x = entry.item.x
@@ -191,8 +193,11 @@ class DownloadEngine(private val context: Context) {
                     return@coroutineScope
                 }
                 var videos = emptyList<File>(); var audio: File? = null
-                if (entry.item.youtubeId != null) {
-                    val tracks = BiliApplication.youtube.fetch(entry, directory, transfer) { fraction -> update(progress = fraction * .95f, message = if(selection != null) "正在下载音轨" else "正在下载 YouTube 视频") }
+                if (entry.item.usesBridge) {
+                    val platform = entry.item.externalPlatform?.label ?: "YouTube"
+                    val tracks = BiliApplication.youtube.fetch(entry, directory, transfer) { fraction ->
+                        update(progress = fraction * .95f, message = if (selection != null) "正在下载音轨" else "正在下载 $platform 视频")
+                    }
                     videos = listOf(tracks.first); audio = tracks.second
                 } else for (attempt in 0..2) {
                     try {
@@ -213,7 +218,9 @@ class DownloadEngine(private val context: Context) {
                     } catch (e: IOException) { if(attempt == 2) throw e; update(message = "连接中断，刷新地址后重试"); delay(2000L shl attempt) }
                 }
                 transfer.finish()
-                val filename = entry.outputFileName ?: (Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4")
+                val filename = entry.outputFileName ?: if (entry.item.externalPlatform != null)
+                    FileNaming.render(entry.item, extension = selection?.extension ?: ".mp4", quality = entry.quality, audio = selection)
+                else Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4"
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
                     val sidecars = videoSidecars(entry.item)
@@ -246,7 +253,7 @@ class DownloadEngine(private val context: Context) {
                 transfer.finish()
                 if (published || BiliApplication.store.get(id)?.state == "Completed") {
                     directory.deleteRecursively()
-                    if (entry.item.youtubeId != null) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
+                    if (entry.item.usesBridge) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
                 }
             }
         }
@@ -266,12 +273,12 @@ class DownloadEngine(private val context: Context) {
     private suspend fun videoSidecars(item: MediaItem): List<MediaSidecar> = coroutineScope {
         val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) async {
             optionalText {
-                if (item.youtubeId != null) BiliApplication.youtube.getSubtitles(item)
+                if (item.usesBridge) BiliApplication.youtube.getSubtitles(item)
                 else BiliApplication.api.getSubtitles(item)
             }?.let { MediaSidecar(SidecarFormat.Subtitles, it) }
         } else null
         val format = BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
-        val danmaku = if (format != BiliDanmakuFormat.Off && item.youtubeId == null) async {
+        val danmaku = if (format != BiliDanmakuFormat.Off && !item.usesBridge) async {
             optional { withTimeoutOrNull(15_000) { BiliApplication.api.getDanmaku(item, format) } }
         } else null
         listOfNotNull(subtitles?.await(), danmaku?.await())
@@ -296,6 +303,11 @@ class DownloadEngine(private val context: Context) {
         if (selection.mp3Kbps == 0) {
             val source = videos.singleOrNull()?.takeUnless { selection.track.mixed }
             val unchanged = source != null && when (selection.extension) {
+                ".mp3" -> {
+                    val head = ByteArray(8)
+                    val size = source.inputStream().use { it.read(head) }
+                    size > 0 && AudioSniff.knownExtension(head.copyOf(size)) == ".mp3"
+                }
                 ".flac", ".opus" -> {
                     val head = ByteArray(4)
                     source.inputStream().use { it.read(head) }
@@ -321,7 +333,8 @@ class DownloadEngine(private val context: Context) {
             }
         }
         if(!finished) BiliApplication.audio.convert(videos,output,selection)
-        AudioTags.write(output,selection.track.tags ?: MusicTags(if(item.partCount > 1) item.partTitle else item.title,cover = item.cover))
+        AudioTags.write(output, selection.track.tags ?: item.sourceTags
+            ?: MusicTags(if (item.partCount > 1) item.partTitle else item.title, cover = item.cover))
     }
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,

@@ -5,12 +5,16 @@ import java.text.Normalizer
 import java.util.Locale
 
 internal enum class QueuePlatform(val label: String) {
-    All("全部"), Bilibili("B 站"), YouTube("YouTube"), Netease("网易云"), X("X");
+    All("全部"), Bilibili("B 站"), YouTube("YouTube"), Netease("网易云"), X("X"),
+    SoundCloud("SoundCloud"), Douyin("抖音"), Xiaohongshu("小红书");
 
     companion object {
         fun of(item: MediaItem) = when {
             item.netease != null -> Netease
             item.x != null -> X
+            item.externalPlatform == BridgePlatform.SoundCloud -> SoundCloud
+            item.externalPlatform == BridgePlatform.Douyin -> Douyin
+            item.externalPlatform == BridgePlatform.Xiaohongshu -> Xiaohongshu
             item.youtubeId != null || item.music -> YouTube
             else -> Bilibili
         }

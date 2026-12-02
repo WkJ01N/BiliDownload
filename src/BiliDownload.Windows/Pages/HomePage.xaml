@@ -42,7 +42,6 @@
                           Style="{StaticResource HomeModeChipStyle}"/>
           </controls:SaltWrapPanel>
           <StackPanel x:Name="LinkModePanel" Spacing="14">
-          <!-- Active 4-Platform Chips -->
           <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6">
             <Border Style="{StaticResource SaltAccentPillBadgeStyle}">
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -68,10 +67,19 @@
                 <TextBlock Text="X" FontSize="12" FontWeight="Medium"/>
               </StackPanel>
             </Border>
+            <Border Style="{StaticResource SaltPillBadgeStyle}">
+              <TextBlock Text="SoundCloud" FontSize="12" FontWeight="Medium"/>
+            </Border>
+            <Border Style="{StaticResource SaltPillBadgeStyle}">
+              <TextBlock Text="抖音" FontSize="12" FontWeight="Medium"/>
+            </Border>
+            <Border Style="{StaticResource SaltPillBadgeStyle}">
+              <TextBlock Text="小红书" FontSize="12" FontWeight="Medium"/>
+            </Border>
           </controls:SaltWrapPanel>
 
           <TextBox x:Name="LinkInput"
-                   PlaceholderText="粘贴 B 站、YouTube、YouTube Music、X 或网易云音乐链接，多条可换行"
+                   PlaceholderText="粘贴分享链接，多条可换行"
                    AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96" MaxHeight="170"
                    CornerRadius="10"
                    TextChanged="LinkInput_TextChanged"/>
@@ -165,7 +173,7 @@
               <Border Style="{StaticResource SaltAccentPillBadgeStyle}" HorizontalAlignment="Left">
                 <TextBlock Text="01 多平台解析" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
               </Border>
-              <TextBlock Text="支持 B 站视频/番剧/课程、YouTube 视频/音乐/列表、X 帖子与网易云音乐歌曲/歌单/专辑" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+              <TextBlock Text="可解析视频、音乐、合集链接。小红书支持含视频的笔记。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
           <Border x:Name="GuideStep1" Grid.Column="1" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">

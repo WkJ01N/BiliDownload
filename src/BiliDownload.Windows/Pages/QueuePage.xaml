@@ -68,6 +68,9 @@
         <ToggleButton Content="YouTube" Tag="YouTube" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
         <ToggleButton Content="网易云" Tag="Netease" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
         <ToggleButton Content="X" Tag="X" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="SoundCloud" Tag="SoundCloud" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="抖音" Tag="Douyin" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="小红书" Tag="Xiaohongshu" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
       </controls:SaltWrapPanel>
     </StackPanel>
 

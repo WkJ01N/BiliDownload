@@ -94,14 +94,22 @@ public sealed class DownloadQueue : IAsyncDisposable
         var groupCollections = settings?.Invoke()?.AutoCollectionDirectory == true;
         foreach (var item in items)
         {
+            var output = audio;
+            if (output == null && item.ExternalPlatform == BridgePlatform.SoundCloud)
+            {
+                if (media is not MediaRouter router) throw YoutubeEngine.ExternalFailure(BridgePlatform.SoundCloud, "Engine");
+                var track = (await router.AudioAsync(item)).FirstOrDefault() ??
+                    throw YoutubeEngine.ExternalFailure(BridgePlatform.SoundCloud, "NoAudio");
+                output = new(track);
+            }
             var child = groupCollections ? FileNaming.CollectionDirectoryName(item) : null;
             var destination = child == null ? directory : Path.Combine(directory, child);
             DownloadTaskData data;
             lock (sync)
             {
-                if (tasks.Values.Any(t => SameDownload(t, item, quality, audio) &&
+                if (tasks.Values.Any(t => SameDownload(t, item, quality, output) &&
                     (IsActive(t) || !allowCompletedDuplicate && t.State == DownloadState.Completed))) continue;
-                data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, audio?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: audio);
+                data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, output?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: output);
                 tasks.Add(data.Id, data); revisions[data.Id] = 0; executionGates[data.Id] = new(1);
                 store.SaveAsync(data).GetAwaiter().GetResult();
             }
@@ -353,11 +361,14 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 } else temporary = file;
                             }
                         }
-                        else if (item.Item.YoutubeId != null)
+                        else if (item.Item.UsesBridge)
                         {
-                            if (media is not MediaRouter router) throw new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent);
+                            if (media is not MediaRouter router)
+                                throw (item.Item.ExternalPlatform is { } source ? YoutubeEngine.ExternalFailure(source, "Engine") :
+                                    new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent));
+                            var label = item.Item.ExternalPlatform is { } platform ? ExternalMediaLink.Label(platform) : "YouTube";
                             var tracks = await router.FetchAsync(item, work, fraction => UpdateAsync(id, revision, t => t with {
-                                Progress = fraction * 95, Message = item.AudioOutput == null ? "正在下载 YouTube 视频" : "正在下载音轨" }, false).GetAwaiter().GetResult(), ct, transfer);
+                                Progress = fraction * 95, Message = item.AudioOutput == null ? $"正在下载 {label} 视频" : "正在下载音轨" }, false).GetAwaiter().GetResult(), ct, transfer);
                             videoFiles = tracks.Video; audioFile = tracks.Audio; actualQuality = tracks.Quality;
                             await UpdateAsync(id, revision, t => t with { FormatId = tracks.Format });
                         }
@@ -423,7 +434,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                                     ? preset
                                     : Path.ChangeExtension(preset, neteaseExtension))
                                 : FileNaming.Render(item.Item, extension: neteaseExtension))
-                            : item.OutputFileName ?? (item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
+                            : item.OutputFileName ?? (item.Item.ExternalPlatform != null ? FileNaming.Render(item.Item,
+                                downloadSettings?.FileNameTemplate ?? FileNaming.DefaultTemplate, extension: item.AudioOutput?.Extension ?? ".mp4",
+                                quality: actualQuality, audio: item.AudioOutput)
+                                : item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
                                 $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
                         var (lyrics, sidecars) = await GetDownloadExtrasAsync(item, downloadSettings, ct);
                         var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp" +
@@ -506,7 +520,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             ? FetchOptionalTextAsync(token => media.GetSubtitlesAsync(item.Item, token), ct)
             : Task.FromResult<string?>(null);
         var format = preferences.BiliDanmaku;
-        var danmaku = item.Item.YoutubeId == null && format is BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass
+        var danmaku = !item.Item.UsesBridge && format is BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass
             ? FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, format, token), ct)
             : Task.FromResult<byte[]?>(null);
         await Task.WhenAll(subtitles, danmaku);

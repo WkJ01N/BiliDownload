@@ -22,8 +22,8 @@ import io.github.bilidownload.ui.components.SaltTonalButton
 internal fun MediaComponentSetting(state: ComponentState, open: () -> Unit) {
     SaltItemRow(
         iconRes = R.drawable.ic_download,
-        title = "YouTube / X 解析组件",
-        subtitle = if (state.ready) "本地解析组件已启用" else "用于解析 YouTube 与 X 内容",
+        title = "媒体解析组件",
+        subtitle = if (state.ready) "本地解析组件已启用" else null,
         trailing = {
             when {
                 state.ready -> SaltStatusBadge("已就绪", BadgeTone.Success)
@@ -56,7 +56,7 @@ internal fun MediaComponentDialog(state: ComponentState, downloadBytes: Long, on
         shape = RoundedCornerShape(20.dp),
         containerColor = saltColors().card,
         properties = DialogProperties(dismissOnClickOutside = !state.downloading, dismissOnBackPress = !state.downloading),
-        title = { Text("YouTube / X 解析组件") },
+        title = { Text("媒体解析组件") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {

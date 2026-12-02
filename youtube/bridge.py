@@ -12,7 +12,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 class EngineError(Exception):
@@ -24,6 +24,10 @@ PLAYLIST = re.compile(r"[\w-]{2,128}", re.ASCII)
 PAGE_SIZE = 40
 RATE_CONTROL_FILE = ".bilidownload-rate"
 PROXY_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+PLATFORMS = ("soundcloud", "douyin", "xiaohongshu")
+SHORT_HOSTS = {"soundcloud": "on.soundcloud.com", "douyin": "v.douyin.com", "xiaohongshu": "xhslink.com"}
+SHARE_CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+XHS_SHARE_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,512}={0,2}")
 
 
 class TransferControl:
@@ -163,18 +167,24 @@ def byte_size(fmt, duration):
     return math.ceil(estimate) if 0 < estimate < 2**60 else None
 
 
-def compatible(info):
+def watermarked(fmt):
+    notes = (fmt.get("format_note") or "").lower().split(",")
+    return fmt.get("has_watermark") or any(note.strip() == "watermarked" for note in notes)
+
+
+def compatible(info, platform=None):
     """One shareable AVC/AAC combination per resolution (short edge for Shorts)."""
     formats = [f for f in info.get("formats", []) if not f.get("has_drm") and f.get("url")
-               and f.get("protocol") in ("https", "http_dash_segments", "m3u8_native", "m3u8")]
-    tracks = [f for f in formats if f.get("vcodec") == "none" and (f.get("acodec") or "").startswith("mp4a")]
+               and media_protocol(f, platform)]
+    aac = ("mp4a", "aac") if platform else ("mp4a",)
+    tracks = [f for f in formats if f.get("vcodec") == "none" and (f.get("acodec") or "").startswith(aac)]
     audio = max(tracks, key=lambda f: (f.get("language_preference") or 0, f.get("abr") or f.get("tbr") or 0), default=None)
     by_height = {}
     for video in formats:
         if video.get("ext") != "mp4" or not (video.get("vcodec") or "").startswith(("avc", "h264")):
             continue
         separate = video.get("acodec") == "none"
-        if separate and not audio or not separate and not (video.get("acodec") or "").startswith("mp4a"):
+        if separate and not audio or not separate and not (video.get("acodec") or "").startswith(aac):
             continue
         height = int(min(video.get("height") or 0, video.get("width") or video.get("height") or 0))
         if height <= 0:
@@ -183,17 +193,28 @@ def compatible(info):
         sizes = [byte_size(f, info.get("duration")) for f in parts]
         choice = {"height": height, "bytes": sum(sizes) if all(sizes) else None,
                   "format": "+".join(f["format_id"] for f in parts)}
-        score = (video.get("protocol") == "https", video.get("fps") or 0, video.get("tbr") or 0)
+        score = (not watermarked(video) if platform else True, video.get("protocol") == "https", video.get("fps") or 0, video.get("tbr") or 0)
         if height not in by_height or score > by_height[height][0]:
             by_height[height] = (score, choice, parts)
-    return [(by_height[h][1], by_height[h][2]) for h in sorted(by_height)]
+    choices = [by_height[h] for h in sorted(by_height)]
+    if platform and any(score[0] for score, _, _ in choices):
+        choices = [candidate for candidate in choices if candidate[0][0]]
+    return [(choice, parts) for _, choice, parts in choices]
 
 
-def audio_choices(info):
+def media_protocol(fmt, platform):
+    protocol = fmt.get("protocol")
+    return protocol in ("https", "http_dash_segments", "m3u8", "m3u8_native") or (
+        platform is not None and protocol == "http" and fmt["url"].startswith("https://"))
+
+
+def audio_choices(info, platform=None):
     """Return selectable source tracks, best first, with no private URLs in metadata."""
     rows = []
     for order, fmt in enumerate(info.get("formats") or []):
-        if fmt.get("has_drm") or not fmt.get("url") or fmt.get("protocol") not in ("https", "http_dash_segments", "m3u8", "m3u8_native"):
+        if fmt.get("has_drm") or not fmt.get("url") or not media_protocol(fmt, platform):
+            continue
+        if platform == "soundcloud" and (fmt.get("format_id") or "").endswith("_preview"):
             continue
         name = (fmt.get("acodec") or "").lower()
         codec = next((label for prefix, label in (("mp4a", "AAC"), ("aac", "AAC"), ("opus", "Opus"),
@@ -213,6 +234,8 @@ def audio_choices(info):
         grade = 0 if mixed else (fmt.get("quality") or 0)
         rank = (fmt.get("language_preference") or 0, codec == "FLAC", grade, not drc, order)
         rows.append((rank, row, [fmt]))
+    if platform and any(not watermarked(r[2][0]) for r in rows):
+        rows = [r for r in rows if not watermarked(r[2][0])]
     independent = [r for r in rows if not r[1]["mixed"]]
     available = independent or rows
     # Compare bitrates inside a codec. Across codecs follow the extractor's quality order.
@@ -256,7 +279,7 @@ def checkpoint(info, fmt):
     return [info["id"], fmt["format_id"], str(modified), str(size)]
 
 
-def fetch_tracks(ydl, info, choices, request, work, report):
+def fetch_tracks(ydl, info, choices, request, work, report, tags=None):
     audio_only = request.get("mode") == "audio"
     if audio_only:
         selected = next((c for c in choices if c[0]["format"] == request.get("format")
@@ -326,7 +349,8 @@ def fetch_tracks(ydl, info, choices, request, work, report):
         ok, _ = downloader.download(str(track), data)
         if not ok or not track.is_file() or not track.stat().st_size:
             raise EngineError("Network")
-    return {"audio": audio_only or len(formats) == 2, "format": choice["format"], "height": choice.get("height", 0), "tags": entry(info)}
+    return {"audio": audio_only or len(formats) == 2, "format": choice["format"], "height": choice.get("height", 0),
+            "tags": tags if tags is not None else entry(info)}
 
 
 def subtitle_candidates(info):
@@ -422,6 +446,169 @@ def proxy_option(request):
     return f"{uri.scheme}://{endpoint}:{port}"
 
 
+def platform_url(platform, value, from_share=False):
+    """Return a public address, a request address, and whether it is a short link."""
+    if not isinstance(value, str) or len(value) > 2048 or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value):
+        return None
+    try:
+        uri = urlsplit(value)
+        host = uri.hostname
+        if uri.scheme not in ("http", "https") or uri.username is not None or not host:
+            return None
+        if uri.port not in (None, 80 if uri.scheme == "http" else 443) or uri.netloc.endswith(":"):
+            return None
+    except ValueError:
+        return None
+    path = uri.path.removesuffix("/")
+    if host == SHORT_HOSTS[platform]:
+        token = path.removeprefix("/a/") if platform == "xiaohongshu" and path.startswith("/a/") else path[1:]
+        if SHARE_CODE.fullmatch(token):
+            public = f"https://{host}{path}"
+            return public, public, True
+        return None
+    if platform == "soundcloud" and host in ("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"):
+        if re.fullmatch(r"/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}", path):
+            public = "https://soundcloud.com" + path
+            return public, public, False
+    if platform == "douyin":
+        route = "/video/" if host in ("douyin.com", "www.douyin.com") else None
+        if from_share and host in ("iesdouyin.com", "www.iesdouyin.com"):
+            route = "/share/video/"
+        if route and (match := re.fullmatch(route + r"([1-9][0-9]{0,19})", path)):
+            public = "https://www.douyin.com/video/" + match[1]
+            return public, public, False
+    if platform == "xiaohongshu" and host == "www.xiaohongshu.com":
+        if match := re.fullmatch(r"(/(?:explore|discovery/item)/)([A-Fa-f0-9]{24})", path):
+            note_id = match[2].lower()
+            public = "https://www.xiaohongshu.com/explore/" + note_id
+            tokens = parse_qs(uri.query, keep_blank_values=True).get("xsec_token", [])
+            source = "https://www.xiaohongshu.com" + match[1] + note_id
+            if len(tokens) == 1 and XHS_SHARE_TOKEN.fullmatch(tokens[0]):
+                source += "?" + urlencode({"xsec_token": tokens[0]}, safe="=")
+            return public, source, False
+    return None
+
+
+def platform_source(ydl, platform, source):
+    if not source[2]:
+        return source
+    def redirected_url(method):
+        request = ydl_module.networking.Request(source[1], method=method)
+        with ydl.urlopen(request) as response:
+            return response.url
+
+    # Consume only the final response URL. Media extraction only starts after checking its platform and route.
+    try:
+        target = redirected_url("HEAD")
+    except ydl_module.networking.exceptions.HTTPError as exc:
+        if exc.status not in (405, 501):
+            raise
+        target = source[1]
+    if platform_url(platform, target, from_share=True) == source:
+        target = redirected_url("GET")
+    resolved = platform_url(platform, target, from_share=True)
+    if resolved is None or resolved[2]:
+        if isinstance(target, str) and any(term in target.lower() for term in ("/login", "/website-login")):
+            raise EngineError("PlatformLogin")
+        raise EngineError("PlatformUnavailable")
+    return resolved
+
+
+def platform_cover(platform, value):
+    domains = {"soundcloud": ("sndcdn.com",), "douyin": ("douyinpic.com", "douyincdn.com", "byteimg.com", "amemv.com"),
+               "xiaohongshu": ("xhscdn.com", "xiaohongshu.com")}
+    if not isinstance(value, str) or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value):
+        return ""
+    try:
+        uri = urlsplit(value)
+        host = uri.hostname or ""
+        if uri.scheme in ("http", "https") and uri.username is None and uri.port in (None, 80, 443) and uri.path and any(
+                host == parent or host.endswith("." + parent) for parent in domains[platform]):
+            return "https://" + host + uri.path
+    except ValueError:
+        pass
+    return ""
+
+
+def platform_entry(info, platform, public):
+    artists = info.get("artists") or []
+    names = ", ".join(artist for artist in artists if isinstance(artist, str) and artist) if isinstance(artists, list) else ""
+    artist = info.get("artist") or names or info.get("uploader") or info.get("channel") or ""
+    cover = platform_cover(platform, info.get("thumbnail"))
+    if not cover:
+        cover = next((url for thumbnail in reversed(info.get("thumbnails") or [])
+                      if (url := platform_cover(platform, thumbnail.get("url")))), "")
+    identifier = str(info.get("id") or "")
+    if not SHARE_CODE.fullmatch(identifier):
+        raise EngineError("PlatformUnavailable")
+    return {"id": identifier, "title": info.get("title") or identifier, "index": 1, "artist": artist,
+            "album": info.get("album") or "", "trackTitle": info.get("track") or "", "cover": cover,
+            "thumbnail": cover, "url": public}
+
+
+def platform_error(exc):
+    if isinstance(exc, EngineError):
+        return str(exc)
+    cause = getattr(exc, "cause", None) or exc
+    status = getattr(cause, "status", None) or getattr(cause, "code", None)
+    message = str(exc).lower()
+    match = re.search(r"\b(?:http error|http|status(?: code)?)\s*:?\s*(\d{3})\b", message)
+    if status is None and match:
+        status = int(match[1])
+    if status in (403, 412, 429) or any(word in message for word in (
+            "too many requests", "rate limit", "rate-limit", "fresh cookies", "captcha", "not a bot", "risk control", "ip address is blocked",
+            "风控", "频繁", "验证码")):
+        return "PlatformRestricted"
+    if status == 401 or any(word in message for word in (
+            "authenticat", "login", "log in", "sign in", "private video", "need cookies", "登录")):
+        return "PlatformLogin"
+    kind = classify(message, False)
+    return kind if kind in ("Protected", "Network") else "PlatformUnavailable"
+
+
+def execute_platform(request, work, proxy):
+    platform = request["platform"]
+    operation = request.get("op")
+    source = platform_url(platform, request.get("url"))
+    if operation not in ("inspect", "fetch", "subtitles") or source is None:
+        raise EngineError("InvalidLink")
+    audio_only = request.get("mode", "audio" if platform == "soundcloud" else "video") == "audio"
+    opts = {"quiet": True, "no_warnings": True, "logger": QuietLogger(), "noplaylist": True, "extract_flat": "in_playlist",
+            "cachedir": request.get("cacheDir") or os.environ.get("YT_DLP_CACHE_DIR") or False,
+            "socket_timeout": 12, "retries": 2, "extractor_retries": 0, "fragment_retries": 2,
+            "skip_unavailable_fragments": False, "fixup": "never", "hls_prefer_native": True}
+    if proxy is not None:
+        opts["proxy"] = proxy
+    if operation == "subtitles":
+        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
+    try:
+        with ydl_module.YoutubeDL(opts) as ydl:
+            public, url, _ = platform_source(ydl, platform, source)
+            info = ydl.extract_info(url, download=False)
+            if not info or info.get("_type") in ("playlist", "multi_video"):
+                raise EngineError("PlatformUnavailable")
+            item = platform_entry(info, platform, public)
+            if request.get("id") is not None and request["id"] != item["id"]:
+                raise EngineError("TrackChanged")
+            if operation == "subtitles":
+                return {"body": fetch_subtitles(ydl, info)}
+            videos = compatible(info, platform)
+            audio = audio_choices(info, platform)
+            choices = audio if audio_only else videos
+            if operation == "inspect" and (videos or audio):
+                extra = {"videoVariants": [row for row, _ in videos]} if audio_only else {"audioVariants": [row for row, _ in audio]}
+                return dict(item, variants=[row for row, _ in choices], **extra)
+            if not choices:
+                if info.get("availability") in ("subscriber_only", "needs_auth", "private", "premium_only"):
+                    raise EngineError("PlatformLogin")
+                if any(fmt.get("has_drm") for fmt in info.get("formats", [])):
+                    raise EngineError("Protected")
+                raise EngineError("NoAudio" if audio_only else "NoFormat")
+            return fetch_tracks(ydl, info, choices, dict(request, mode="audio" if audio_only else "video"), work, emit, tags=item)
+    except Exception as exc:
+        raise EngineError(platform_error(exc)) from None
+
+
 def execute(request, qjs, work, state=None):
     proxy = proxy_option(request)
     if not proxy or not proxy.startswith("http://"):
@@ -440,6 +627,8 @@ def execute(request, qjs, work, state=None):
 
 
 def execute_request(request, qjs, work, state, proxy):
+    if request.get("platform") in PLATFORMS:
+        return execute_platform(request, work, proxy)
     if request.get("platform") == "x":
         # Isolated Windows Python omits the installed script directory from sys.path.
         script_dir = str(Path(__file__).resolve().parent)

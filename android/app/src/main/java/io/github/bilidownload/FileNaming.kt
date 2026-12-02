@@ -19,8 +19,10 @@ object FileNaming {
         if (item.netease != null) return renderNetease(item, template, custom, extension, quality, audio)
         if(custom != null) return normalize(custom, extension)
         val part = item.partTitle.trim()
+        val artist = item.sourceTags?.artist.orEmpty()
         val name = when {
             item.x != null -> "${item.x.handle}-${item.x.postId}" + if (item.x.document == null) "-${item.index}" else ""
+            item.externalPlatform == BridgePlatform.SoundCloud && artist.isNotBlank() -> "$artist - ${item.title}"
             item.playlistId != null && item.youtubeId != null -> item.index.toString().padStart(2, '0') + " " + item.title
             item.partCount > 1 || item.kind != "video" -> {
                 val suffix = if (part.isBlank() || part == item.title.trim()) "" else " $part"
@@ -71,14 +73,14 @@ object FileNaming {
                 .joinToString(" ")
         }
         if (cap == null) return ""
-        return if (item.youtubeId != null || item.music || item.x != null) "${cap}p" else BiliApi.label(cap)
+        return if (item.usesBridge || item.music) "${cap}p" else BiliApi.label(cap)
     }
 
     fun collectionDirectoryName(item: MediaItem): String? {
         if (item.x != null || item.playlistId?.startsWith("ne:artist:") == true) return null
         val title = item.collectionTitle?.takeIf { it.isNotBlank() } ?: when {
             item.netease != null && item.playlistId?.startsWith("ne:album:") == true -> item.netease.album
-            item.netease == null && item.youtubeId == null && !item.music && item.kind == "video" && item.partCount > 1 -> item.title
+            item.netease == null && !item.usesBridge && !item.music && item.kind == "video" && item.partCount > 1 -> item.title
             else -> return null
         }
         return safeDirectoryName(title)

@@ -2,7 +2,7 @@ using System.Text;
 
 namespace BiliDownload.Core;
 
-public enum QueuePlatform { All, Bilibili, YouTube, Netease, X }
+public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douyin, Xiaohongshu }
 
 public sealed class QueueFilter(string? query, QueuePlatform platform)
 {
@@ -27,6 +27,9 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
     {
         { Netease: not null } => QueuePlatform.Netease,
         { X: not null } => QueuePlatform.X,
+        { ExternalPlatform: BridgePlatform.SoundCloud } => QueuePlatform.SoundCloud,
+        { ExternalPlatform: BridgePlatform.Douyin } => QueuePlatform.Douyin,
+        { ExternalPlatform: BridgePlatform.Xiaohongshu } => QueuePlatform.Xiaohongshu,
         { YoutubeId: not null } or { Music: true } => QueuePlatform.YouTube,
         _ => QueuePlatform.Bilibili
     };

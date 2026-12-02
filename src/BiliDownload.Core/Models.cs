@@ -10,8 +10,12 @@ public sealed record NeteaseSong(string SongId, string Artist, string Album, str
 public record MediaItem(string Id, string Title, string PartTitle, string Cover, MediaKind Kind,
     long Aid, string Bvid, long Cid, long EpisodeId, int Index, string PageUrl, int PartCount = 1,
     string? YoutubeId = null, string? PlaylistId = null, bool Music = false, XAttachment? X = null,
-    NeteaseSong? Netease = null, string? CollectionTitle = null, MusicTags? SourceTags = null)
+    NeteaseSong? Netease = null, string? CollectionTitle = null, MusicTags? SourceTags = null,
+    BridgePlatform? ExternalPlatform = null, string? ExternalSourceUrl = null)
 {
+    [JsonIgnore]
+    public bool UsesBridge => YoutubeId != null || ExternalPlatform != null;
+
     public string CanonicalPageUrl()
     {
         if (!string.IsNullOrWhiteSpace(PageUrl)) return PageUrl;

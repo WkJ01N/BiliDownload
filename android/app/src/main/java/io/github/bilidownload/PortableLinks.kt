@@ -50,6 +50,7 @@ internal object PortableLinks {
             else -> return null
         }
         if (uri.rawUserInfo != null || (uri.port != -1 && uri.port != defaultPort)) return null
+        BridgeLink.parse(value)?.let { return it.url.takeIf { _ -> allowShort || !it.short } }
         val path = uri.rawPath.removeSuffix("/")
         val url = buildString {
             append("https://").append(if (host == "m.x.com") "x.com" else host).append(uri.rawPath)

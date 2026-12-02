@@ -59,6 +59,7 @@ class YoutubeClient(private val context: Context, val session: Session) {
     private fun proxyFor(request: JSONObject): String {
         val target = when {
             request.optString("platform") == "x" -> "https://x.com"
+            BridgePlatform.fromWire(request.optString("platform")) != null -> request.getString("url")
             request.optBoolean("music") -> "https://music.youtube.com"
             else -> "https://www.youtube.com"
         }
@@ -68,11 +69,18 @@ class YoutubeClient(private val context: Context, val session: Session) {
     private suspend fun execute(request: JSONObject, directory: File? = null, progress: (Float) -> Unit = {},
                                 transfer: DownloadTransfer? = null,
                                 proxy: String? = null): JSONObject = withContext(Dispatchers.IO) {
-        val x = request.optString("platform") == "x"
-        val cookies = if (x) xSession.get() else session.get()
+        val platform = request.optString("platform")
+        val external = BridgePlatform.fromWire(platform)
+        val cookies = when (platform) {
+            "x" -> xSession.get()
+            "", "youtube" -> session.get()
+            else -> ""
+        }
         if (cookies.isNotEmpty()) request.put("cookies", cookies)
         request.put("proxy", proxy ?: proxyFor(request))
-        engine.run(request, directory, progress, transfer) { code -> if (x) xError(code) else error(code) }
+        engine.run(request, directory, progress, transfer) { code ->
+            if (external != null) bridgeError(external, code) else if (platform == "x") xError(code) else error(code)
+        }
     }
     private fun xError(code: String) = when(code) {
         "SessionRequired","SessionExpired","VerifyAccount" -> BiliException("X 需要验证账号，请导入或更新自己的 X 会话后重试。", BiliErrorKind.XSession)
@@ -91,9 +99,13 @@ class YoutubeClient(private val context: Context, val session: Session) {
         return XContent.catalog(info,link)
     }
     private suspend fun metadata(request: JSONObject): JSONObject {
-        val account = if (request.optString("platform") == "x") xSession else session
+        val generation = when (request.optString("platform")) {
+            "x" -> xSession.generation
+            "", "youtube" -> session.generation
+            else -> 0L
+        }
         val proxy = withContext(Dispatchers.IO) { proxyFor(request) }
-        val key = MetadataKey(request.toString(), account.generation, proxy)
+        val key = MetadataKey(request.toString(), generation, proxy)
         return previews.load(key) {
             withTimeoutOrNull(40_000) { execute(request, proxy = proxy) }
                 ?: throw BiliException("解析超时，请检查网络后重试。")
@@ -111,23 +123,46 @@ class YoutubeClient(private val context: Context, val session: Session) {
         return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), cover, 1, id, playlist, music, sourceUrl = url, sourceTags = tags)
     }
     private suspend fun inspect(id: String, music: Boolean = false, audio: Boolean = music) = metadata(JSONObject().put("op", "inspect").put("id", id).put("music", music).put("mode", if(audio) "audio" else "video"))
+    private suspend fun inspect(link: BridgeLink, audio: Boolean) = metadata(link.request("inspect").put("mode", if (audio) "audio" else "video"))
+    private fun mediaRequest(item: MediaItem, operation: String): JSONObject =
+        if (item.externalPlatform != null) BridgeLink.requestFor(item, operation)
+        else JSONObject().put("op", operation).put("id", item.youtubeId).put("music", item.music)
+
+    private suspend fun inspectExternal(item: MediaItem, audio: Boolean): JSONObject =
+        metadata(mediaRequest(item, "inspect").put("mode", if (audio) "audio" else "video"))
+
     suspend fun getSubtitles(item: MediaItem): String? {
-        val id = item.youtubeId ?: return null
+        if (item.youtubeId == null && item.externalPlatform == null) return null
         return withTimeoutOrNull(25_000) {
-            VideoSubtitles.toSrt(execute(JSONObject().put("op", "subtitles").put("id", id).put("music", item.music)))
+            VideoSubtitles.toSrt(execute(mediaRequest(item, "subtitles")))
         }
     }
     suspend fun audio(item: MediaItem): List<AudioTrack> = if(item.x != null) {
         val source = item.x
         val v = source.variants.maxByOrNull { it.quality }
         if(source.audio && v != null) listOf(AudioTrack(requireNotNull(v.formatId),"AAC",0,"",0,source.duration,true,v.estimatedBytes,null,MusicTags(item.title,source.handle),container="mp4")) else emptyList()
-    } else if(item.youtubeId == null) BiliApplication.api.previewAudio(item) else AudioMedia.youtube(inspect(item.youtubeId, item.music, true))
+    } else if (item.externalPlatform != null) AudioMedia.youtube(inspectExternal(item, audio = true))
+    else if (item.youtubeId == null) BiliApplication.api.previewAudio(item) else AudioMedia.youtube(inspect(item.youtubeId, item.music, true))
     suspend fun warmUp() = engine.warmUp()
 
     private fun choices(info: JSONObject, key: String = "variants") = info.optJSONArray(key).objects().map {
         Variant(it.getInt("height"), "${it.getInt("height")}p", it.optLong("bytes").takeIf { bytes -> bytes > 0 }, it.getString("format"))
     }
-    suspend fun variants(item: MediaItem) = item.x?.variants ?: if (item.youtubeId == null) BiliApplication.api.previewVariants(item) else choices(inspect(item.youtubeId, item.music, false))
+    suspend fun variants(item: MediaItem): List<Variant> = when {
+        item.x != null -> item.x.variants
+        item.externalPlatform != null -> choices(inspectExternal(item, audio = false))
+        item.youtubeId != null -> choices(inspect(item.youtubeId, item.music, false))
+        else -> BiliApplication.api.previewVariants(item)
+    }
+
+    internal suspend fun resolve(link: BridgeLink): YoutubeCatalog {
+        val audioOnly = link.platform.audioOnly
+        val info = inspect(link, audio = audioOnly)
+        val item = bridgeItem(info, link)
+        val video = choices(info, if (audioOnly) "videoVariants" else "variants").takeIf { it.isNotEmpty() }
+        val audio = AudioMedia.youtube(info, if (audioOnly) "variants" else "audioVariants").takeIf { it.isNotEmpty() }
+        return YoutubeCatalog(listOf(item), item.id, variants = video, audio = audio)
+    }
     suspend fun page(cursor: PlaylistPage): YoutubeCatalog {
         val info = metadata(JSONObject().put("op", "playlist").put("id", cursor.id).put("start", cursor.start).put("music", cursor.music))
         val title = cursor.collectionTitle ?: (info.opt("title") as? String)?.takeIf { it.isNotBlank() }
@@ -161,9 +196,9 @@ class YoutubeClient(private val context: Context, val session: Session) {
         val x = entry.item.x
         val request = if(x != null) JSONObject().put("platform","x").put("op","fetch").put("id",x.postId)
             .put("attachment",x.attachment).put("height",if(entry.audioOutput != null) x.variants.maxOfOrNull { it.quality } ?: throw xError("NoFormat") else entry.quality)
-            .put("format",entry.audioOutput?.track?.id ?: entry.formatId) else JSONObject().put("op", "fetch").put("id", entry.item.youtubeId)
+            .put("format",entry.audioOutput?.track?.id ?: entry.formatId) else mediaRequest(entry.item, "fetch")
             .put("height", entry.quality).put("format", entry.audioOutput?.track?.id ?: entry.formatId)
-            .put("mode", if(entry.audioOutput != null) "audio" else "video").put("music", entry.item.music)
+            .put("mode", if(entry.audioOutput != null) "audio" else "video")
             .put("mixed", entry.audioOutput?.track?.mixed ?: false)
         val result = execute(request, dir, progress, transfer)
         fun track(name: String): File = File(dir, name).takeIf { it.isFile && it.length() > 0 }

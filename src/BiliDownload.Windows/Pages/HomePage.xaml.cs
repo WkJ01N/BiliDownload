@@ -114,7 +114,8 @@ public sealed partial class HomePage : Page
     private readonly Dictionary<string, IReadOnlyList<MediaVariant>> estimates = new();
     private readonly Dictionary<string, IReadOnlyList<AudioTrack>> audioTracks = new();
     private readonly Dictionary<string, string> trackIds = new();
-    private bool AudioMode(MediaItem item) => item.Netease != null ||
+    private static bool AudioOnly(MediaItem item) => item.Netease != null || item.ExternalPlatform == BridgePlatform.SoundCloud;
+    private bool AudioMode(MediaItem item) => AudioOnly(item) ||
         (item.X == null || item.X.HasAudio && item.X.Kind == "video") &&
         (ModeBox.SelectedIndex == 2 || ModeBox.SelectedIndex <= 0 && item.Music);
     private bool VideoQuality(MediaItem item) => !AudioMode(item) && (item.X == null || item.X.Kind == "video");
@@ -233,7 +234,8 @@ public sealed partial class HomePage : Page
         public Visibility CoverVisibility => string.IsNullOrEmpty(Item.Cover) ? Visibility.Collapsed : Visibility.Visible;
         public string PartTitle => Item.X is { Kind: "markdown", Truncated: true } ? "正文（部分内容）" : Item.PartTitle == Item.Title ? "" : Item.PartTitle;
         public Visibility PartTitleVisibility => string.IsNullOrWhiteSpace(PartTitle) ? Visibility.Collapsed : Visibility.Visible;
-        public string PlatformLabel => Item.Netease != null ? "网易云" : Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
+        public string PlatformLabel => Item.ExternalPlatform is { } platform ? ExternalMediaLink.Label(platform) :
+            Item.Netease != null ? "网易云" : Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
         public string KindLabel => Item.Netease != null
             ? (Item.PlaylistId?.StartsWith("ne:playlist:", StringComparison.Ordinal) == true ? "歌单"
                 : Item.PlaylistId?.StartsWith("ne:album:", StringComparison.Ordinal) == true ? "专辑"
@@ -246,7 +248,7 @@ public sealed partial class HomePage : Page
             "gif" => "动图",
             "video" => "视频",
             _ when Item.Music => "音乐",
-            _ when Item.YoutubeId != null => "视频",
+            _ when Item.UsesBridge => "视频",
             _ => Item.Kind switch
             {
                 MediaKind.Bangumi => "番剧",
@@ -546,7 +548,7 @@ public sealed partial class HomePage : Page
             var targets = catalogs.Where(c => c.TargetItemId != null).Select(c => c.TargetItemId).ToHashSet();
             var selected = catalogs.SelectMany(c => c.Items.Where(i => i.X != null && c.TargetItemId == null && i.X.Kind != "markdown")).Select(i => i.Id).ToHashSet();
             var defaultIds = items.Where(i => i.X?.Available != false && (targets.Contains(i.Id) || selected.Contains(i.Id))).Select(i => i.Id).ToList();
-            if (!fromClipboard && defaultIds.Count == 0 && items[0].YoutubeId == null && items[0].X == null) defaultIds.Add(items[0].Id);
+            if (!fromClipboard && defaultIds.Count == 0 && !items[0].UsesBridge && items[0].X == null) defaultIds.Add(items[0].Id);
             var effectiveSelection = previousIds is { Count: > 0 } ? previousIds : defaultIds.ToHashSet();
             foreach (var row in rows.Where(r => r.Item.X?.Available != false && effectiveSelection.Contains(r.Id)))
                 Results.SelectedItems.Add(row);
@@ -708,7 +710,7 @@ public sealed partial class HomePage : Page
                     if (QualityBox.SelectedItem is not MediaVariant quality) throw new BiliException("请选择可用画质，或切换到音频。");
                     if (!estimates.TryGetValue(item.Id, out var variants)) variants = await App.Services.Media.GetVariantsAsync(item);
                     var actual = AtMost(variants, quality, item) ?? throw new BiliException("所选画质下没有兼容格式：" + item.Title);
-                    pending.Add((item, item.X == null && item.YoutubeId == null && quality.FormatId == null ? quality.Quality : actual.Quality,
+                    pending.Add((item, item.X == null && !item.UsesBridge && quality.FormatId == null ? quality.Quality : actual.Quality,
                         actual.FormatId, null, actual.Quality));
                 }
             }
@@ -772,7 +774,7 @@ public sealed partial class HomePage : Page
         var anyAudio = resolvedItems.Any(AudioMode);
         UiMotion.SetVisibilityAnimated(ExportBox, anyAudio, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(RateBox, anyAudio && ExportBox.SelectedIndex == 1, offsetY: -4, revealMs: 180, hideMs: 120);
-        UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => i.Netease == null && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
+        UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(QualityBox, selected.Any(r => VideoQuality(r.Item) || NeteaseQualityVisible(r.Item)), offsetY: -4, revealMs: 180, hideMs: 120);
         foreach (var row in Results.Items.Cast<ResultRow>())
         {
@@ -833,7 +835,7 @@ public sealed partial class HomePage : Page
 
     private static MediaVariant? AtMost(IReadOnlyList<MediaVariant> variants, MediaVariant limit, MediaItem item)
     {
-        if ((item.YoutubeId != null || item.X != null) == (limit.FormatId != null)) return variants.Where(v => v.Quality <= limit.Quality).MaxBy(v => v.Quality);
+        if ((item.UsesBridge || item.X != null) == (limit.FormatId != null)) return variants.Where(v => v.Quality <= limit.Quality).MaxBy(v => v.Quality);
         int Height(MediaVariant v) => v.FormatId != null ? v.Height : v.Quality switch
         {
             <= 6 => 240, <= 16 => 360, <= 32 => 480, <= 74 => 720, <= 116 => 1080, <= 126 => 2160, _ => 4320
