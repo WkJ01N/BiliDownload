@@ -217,6 +217,73 @@ def fetch_tracks(ydl, info, choices, request, work, report):
     return {"audio": audio_only or len(formats) == 2, "format": choice["format"], "height": choice.get("height", 0), "tags": entry(info)}
 
 
+def subtitle_candidates(info):
+    def base(tag):
+        return tag.lower().replace('_', '-').split('-', 1)[0]
+
+    original = base(info.get("language") or "")
+    candidates = []
+    for automatic, field in enumerate(("subtitles", "automatic_captions")):
+        for language, formats in (info.get(field) or {}).items():
+            for track in formats:
+                if track.get("ext") != "json3" or not (track.get("url") or track.get("data")):
+                    continue
+                code = base(language)
+                translated = "tlang" in parse_qs(urlsplit(track.get("url", "")).query)
+                if code in ("zh", "cmn", "yue"):
+                    preference = 0
+                elif code == "en":
+                    preference = 1
+                elif language.endswith("-orig") or (code == original and not translated):
+                    preference = 2
+                elif not translated:
+                    preference = 3
+                else:
+                    continue
+                candidates.append(((preference, translated, automatic), track))
+    return [track for _, track in sorted(candidates, key=lambda candidate: candidate[0])]
+
+
+def subtitle_cues(data):
+    body = []
+    for event in data.get("events") or []:
+        if not isinstance(event, dict):
+            continue
+        start = event.get("tStartMs")
+        duration = event.get("dDurationMs")
+        if type(start) is not int or type(duration) is not int or start < 0 or duration <= 0:
+            continue
+        text = ''.join(segment["utf8"] for segment in event.get("segs") or []
+                       if isinstance(segment, dict) and isinstance(segment.get("utf8"), str))
+        if text.strip():
+            body.append({"from": start / 1000, "to": (start + duration) / 1000, "content": text})
+    return body
+
+
+def fetch_subtitles(ydl, info):
+    limit = 4 * 1024 * 1024
+    attempted = set()
+    for track in subtitle_candidates(info):
+        url = track.get("url")
+        if url and url in attempted:
+            continue
+        attempted.add(url)
+        try:
+            data = track.get("data")
+            if not data:
+                request = ydl_module.networking.Request(url, headers=track.get("http_headers"))
+                with ydl.urlopen(request) as response:
+                    data = response.read(limit + 1)
+            if len(data) > limit:
+                continue
+            body = subtitle_cues(json.loads(data))
+            if body:
+                return body
+        except (ValueError, TypeError, AttributeError, OSError, ydl_module.networking.exceptions.RequestError):
+            continue
+    return []
+
+
 def execute(request, qjs, work, state=None):
     if request.get("platform") == "x":
         # Isolated Windows Python omits the installed script directory from sys.path.
@@ -231,7 +298,7 @@ def execute(request, qjs, work, state=None):
     operation = request["op"]
     identifier = request["id"]
     listing = operation == "playlist"
-    if operation not in ("playlist", "inspect", "fetch") or not (PLAYLIST if listing else VIDEO).fullmatch(identifier):
+    if operation not in ("playlist", "inspect", "fetch", "subtitles") or not (PLAYLIST if listing else VIDEO).fullmatch(identifier):
         raise EngineError("InvalidLink")
     url = ("https://www.youtube.com/playlist?list=" if listing else "https://www.youtube.com/watch?v=") + identifier
     if request.get("music"):
@@ -245,6 +312,8 @@ def execute(request, qjs, work, state=None):
             "js_runtimes": {"quickjs": {"path": qjs}}, "remote_components": set(),
             "extract_flat": "in_playlist", "playlist_items": f"{start}:{start + PAGE_SIZE}",
             "noplaylist": not listing}
+    if operation == "subtitles":
+        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
     cookies = request.get("cookies")
     cookie_key = hash(cookies) if cookies else None
     if state is not None and state.get("cookie_key") != cookie_key:
@@ -266,6 +335,11 @@ def execute(request, qjs, work, state=None):
                     raise EngineError("ReplayProcessing")
                 if info.get("live_status") in ("is_live", "is_upcoming"):
                     raise EngineError("Live")
+                if operation == "subtitles":
+                    body = fetch_subtitles(ydl, info)
+                    if not body and cookies and not authenticated:
+                        continue
+                    return {"body": body}
                 choices = audio_choices(info) if audio_only else compatible(info)
                 if operation == "inspect" and not audio_only and not choices:
                     audio_list = audio_choices(info)

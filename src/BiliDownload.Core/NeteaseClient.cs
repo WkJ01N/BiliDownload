@@ -9,6 +9,8 @@ public interface INeteaseService
 {
     Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct = default);
+
+    Task<string?> GetLyricsAsync(string songId, CancellationToken ct = default) => Task.FromResult<string?>(null);
 }
 
 public sealed record NeteaseDownload(string Path, AudioTrack Track);
@@ -522,6 +524,24 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             song.DurationMs, song.MaxBitrate, song.Fee));
 
     // ---------- 下载 ----------
+
+    /// <summary>获取原文歌词和翻译，返回可直接保存的 LRC。</summary>
+    public async Task<string?> GetLyricsAsync(string songId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(songId) || songId.Any(value => value is < '0' or > '9')) return null;
+
+        using var document = await GetJsonAsync(MusicUrl + "/api/song/lyric?id=" + songId + "&lv=1&tv=-1", ct);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var code = root.Num("code");
+        if (code is not (0 or 200)) throw new BiliException($"网易云音乐请求失败（code {code}），请稍后重试。");
+        if (root.Num("nolyric") != 0 || root.Num("uncollected") != 0) return null;
+
+        var original = root.TryGetProperty("lrc", out var lrc) ? lrc.Str("lyric") : null;
+        if (string.IsNullOrWhiteSpace(original)) return null;
+        var translation = root.TryGetProperty("tlyric", out var tlyric) ? tlyric.Str("lyric") : null;
+        return NeteaseLyrics.Merge(original, translation);
+    }
 
     public async Task<NeteaseDownload> FetchAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress = null, CancellationToken ct = default)

@@ -46,12 +46,15 @@ public static class FileNaming
         if (Regex.IsMatch(value.Split('.')[0], @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", RegexOptions.IgnoreCase)) value = "_" + value;
         return value + extension;
     }
-    public static string MoveUnique(string staging, string directory, string filename)
+    public static string MoveUnique(string staging, string directory, string filename) => MoveUnique(staging, directory, filename, null);
+
+    internal static string MoveUnique(string staging, string directory, string filename, string? sidecarExtension)
     {
         var stem = Path.GetFileNameWithoutExtension(filename);
         for (var n = 0; ; n++)
         {
             var path = Path.Combine(directory, n == 0 ? filename : $"{stem} ({n}){Path.GetExtension(filename)}");
+            if (sidecarExtension != null && Path.Exists(Path.ChangeExtension(path, sidecarExtension))) continue;
             try { File.Move(staging, path, false); return path; }
             catch (IOException) when (File.Exists(path)) { }
         }

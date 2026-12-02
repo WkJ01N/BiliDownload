@@ -13,11 +13,14 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
+import kotlinx.coroutines.withTimeoutOrNull
 
 class BiliApi(private val session: Session) {
     private data class PreviewKey(val item: String, val generation: Long)
@@ -146,9 +149,7 @@ class BiliApi(private val session: Session) {
         val url: String
         if (item.kind == "video") {
             values["bvid"] = item.bvid
-            val wbi = signingKeys()
-            fun key(name: String) = URI(wbi.getString(name)).path.substringAfterLast('/').substringBefore('.')
-            url = "https://api.bilibili.com/x/player/wbi/playurl?" + sign(values, key("img_url"), key("sub_url"), System.currentTimeMillis() / 1000)
+            url = signedPlayerUrl("playurl", values)
         } else {
             values["ep_id"] = item.episodeId.toString(); if(item.kind == "bangumi") values["avid"] = item.aid.toString()
             url = "https://api.bilibili.com/${if(item.kind == "course") "pugv/player/web/playurl" else "pgc/player/web/playurl"}?" + values.entries.joinToString("&") { "${it.key}=${encode(it.value)}" }
@@ -157,6 +158,52 @@ class BiliApi(private val session: Session) {
         if (data.optInt("is_drm") != 0 || data.optInt("drm_tech_type") != 0) throw BiliException("视频源受保护，无法导出为普通文件。")
         if (data.optBoolean("is_preview") || data.optInt("is_preview") != 0) throw BiliException("当前只能获取试看内容，请登录有完整观看权限的账号。")
         return data
+    }
+
+    private suspend fun signedPlayerUrl(endpoint: String, values: Map<String, String>): String {
+        val wbi = signingKeys()
+        fun key(name: String) = URI(wbi.getString(name)).path.substringAfterLast('/').substringBefore('.')
+        return "https://api.bilibili.com/x/player/wbi/$endpoint?" +
+            sign(values, key("img_url"), key("sub_url"), System.currentTimeMillis() / 1000)
+    }
+
+    suspend fun getSubtitles(item: MediaItem): String? = withTimeoutOrNull(15_000) {
+        if (item.cid <= 0 || item.aid <= 0 && item.bvid.isBlank()) return@withTimeoutOrNull null
+        val values = mutableMapOf("cid" to item.cid.toString())
+        if (item.bvid.isNotBlank()) values["bvid"] = item.bvid else values["aid"] = item.aid.toString()
+        if (item.episodeId > 0) values["ep_id"] = item.episodeId.toString()
+        val subtitle = api(signedPlayerUrl("v2", values)).optJSONObject("subtitle") ?: return@withTimeoutOrNull null
+        val tracks = subtitle.optJSONArray("subtitles") ?: return@withTimeoutOrNull null
+        val original = subtitle.optString("lan")
+        val candidates = (0 until tracks.length()).mapNotNull(tracks::optJSONObject).sortedBy { track ->
+            val language = track.optString("lan")
+            VideoSubtitles.languageRank(language, original, track.optInt("ai_type") != 0 || language.startsWith("ai-", true))
+        }.mapNotNull { VideoSubtitles.biliCaptionUri(it.optString("subtitle_url")) }.distinct()
+        for (candidate in candidates) {
+            val srt = readCaption(candidate)
+            if (srt != null) return@withTimeoutOrNull srt
+        }
+        null
+    }
+
+    private suspend fun readCaption(url: URI): String? = withContext(Dispatchers.IO) {
+        val conn = connection(url.toString()).apply { connectTimeout = 6_000; readTimeout = 6_000 }
+        val monitor = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { conn.disconnect() }
+        }
+        try {
+            if (conn.responseCode != 200) return@withContext null
+            val json = conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+            VideoSubtitles.toSrt(json)
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: JSONException) {
+            null
+        } finally {
+            monitor.cancel()
+            conn.disconnect()
+        }
     }
     private fun variants(data: JSONObject): List<Variant> {
         val dash = data.optJSONObject("dash")

@@ -186,10 +186,25 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
     public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
         item.Netease != null ? throw new InvalidOperationException("网易云音乐使用音频直链下载。") :
         item.YoutubeId == null ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("YouTube uses the component transfer engine.");
+    public async Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default)
+    {
+        if (item.X != null || item.Netease != null) return null;
+        if (item.YoutubeId is not { } id) return await bili.GetSubtitlesAsync(item, ct);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(25));
+        try
+        {
+            var captions = await youtube.RunAsync(new { op = "subtitles", id, music = item.Music }, budget.Token);
+            return VideoSubtitles.ToSrt(captions);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+    }
     async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct) =>
         await (netease ?? throw new InvalidOperationException("网易云音乐组件尚未初始化。"))
             .FetchAsync(item, quality, workDirectory, progress, ct);
+    Task<string?> INeteaseService.GetLyricsAsync(string songId, CancellationToken ct) =>
+        netease?.GetLyricsAsync(songId, ct) ?? Task.FromResult<string?>(null);
     public async Task<string> FetchXAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct)
     {
         var x = task.Item.X!;

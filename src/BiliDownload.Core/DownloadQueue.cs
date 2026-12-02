@@ -8,6 +8,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly TaskStore store;
     private readonly Func<string> ffmpeg;
     private readonly INeteaseService? netease;
+    private readonly Func<AppSettings>? settings;
     private readonly MediaDownloader downloader = new();
     private readonly string cache;
     private readonly object sync = new();
@@ -21,9 +22,11 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly Task[] workers;
     public event Action? Changed;
 
-    public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null)
+    public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null,
+        Func<AppSettings>? settings = null)
     {
         this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
+        this.settings = settings;
         foreach (var item in store.Load())
         {
             tasks[item.Id] = item.State is DownloadState.Completed or DownloadState.Canceled or DownloadState.Failed ? item :
@@ -135,6 +138,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                     try
                     {
                         var ct = token.Token;
+                        var downloadSettings = settings?.Invoke();
                         var related = item.Item.X?.Related ?? [];
                         var executable = item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif ? "" : ffmpeg();
                         if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
@@ -240,19 +244,34 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 : FileNaming.Render(item.Item, extension: neteaseExtension))
                             : item.OutputFileName ?? (item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
                                 $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
-                        var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp");
+                        var (lyrics, sidecar, sidecarExtension) = await GetDownloadExtrasAsync(item, downloadSettings, ct);
+                        var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp" +
+                            (lyrics == null ? "" : Path.GetExtension(temporary)));
+                        var sidecarStaging = sidecarExtension == null ? null : staging + sidecarExtension;
                         try
                         {
-                            await using (var source = File.OpenRead(temporary))
-                            await using (var target = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
-                                await source.CopyToAsync(target, ct);
+                            await StageOutputAsync(temporary, staging, ct);
+                            // Restore the untouched export if the optional tag write leaves an incomplete staging file.
+                            if (lyrics != null && !AudioExporter.TryEmbedLyrics(staging, lyrics, ct))
+                                await StageOutputAsync(temporary, staging, ct);
+                            var sidecarReady = sidecarStaging != null && sidecar != null &&
+                                await TryStageSidecarAsync(sidecarStaging, sidecar, ct);
                             await UpdateAsync(id, revision, t => {
                                 ct.ThrowIfCancellationRequested();
-                                var destination = FileNaming.MoveUnique(staging, item.Directory, filename);
+                                var destination = FileNaming.MoveUnique(staging, item.Directory, filename, sidecarReady ? sidecarExtension : null);
+                                if (sidecarReady)
+                                {
+                                    try { File.Move(sidecarStaging!, Path.ChangeExtension(destination, sidecarExtension)); }
+                                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                                }
                                 return t with { State = DownloadState.Completed, Progress = 100, Message = "下载完成", FilePath = destination, FinalFileName = Path.GetFileName(destination) };
                             });
                         }
-                        finally { if (File.Exists(staging)) File.Delete(staging); }
+                        finally
+                        {
+                            if (sidecarStaging != null) DeleteOptionalStaging(sidecarStaging);
+                            if (File.Exists(staging)) File.Delete(staging);
+                        }
                         ct.ThrowIfCancellationRequested();
                         // Only this task's generated cache is removed; user output is never deleted.
                         try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -272,6 +291,69 @@ public sealed class DownloadQueue : IAsyncDisposable
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
     }
+
+    private async Task<(string? Lyrics, string? Sidecar, string? SidecarExtension)> GetDownloadExtrasAsync(
+        DownloadTaskData item, AppSettings? preferences, CancellationToken ct)
+    {
+        if (preferences == null) return default;
+        if (item.Item.Netease is { } song && netease != null && (preferences.SaveNeteaseLyrics || preferences.EmbedNeteaseLyrics))
+        {
+            var lyrics = await FetchOptionalTextAsync(token => netease.GetLyricsAsync(song.SongId, token), ct);
+            return (preferences.EmbedNeteaseLyrics ? lyrics : null, preferences.SaveNeteaseLyrics ? lyrics : null,
+                preferences.SaveNeteaseLyrics && lyrics != null ? ".lrc" : null);
+        }
+        if (preferences.DownloadVideoSubtitles && item.AudioOutput == null && item.Item.Netease == null && item.Item.X == null)
+        {
+            var subtitles = await FetchOptionalTextAsync(token => media.GetSubtitlesAsync(item.Item, token), ct);
+            return (null, subtitles, subtitles == null ? null : ".srt");
+        }
+        return default;
+    }
+
+    private static async Task<string?> FetchOptionalTextAsync(Func<CancellationToken, Task<string?>> fetch, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var text = await fetch(timeout.Token);
+            ct.ThrowIfCancellationRequested();
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private static async Task StageOutputAsync(string output, string staging, CancellationToken ct)
+    {
+        await using var source = File.OpenRead(output);
+        await using var target = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true);
+        await source.CopyToAsync(target, ct);
+    }
+
+    private static async Task<bool> TryStageSidecarAsync(string file, string text, CancellationToken ct)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(file, text, ct);
+            return true;
+        }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
+    private static void DeleteOptionalStaging(string file)
+    {
+        try { File.Delete(file); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     public Task RemoveAsync(Guid id) => RemoveAsync(id, false);
     public async Task RemoveAsync(Guid id, bool deleteFile) {
         SemaphoreSlim execution;

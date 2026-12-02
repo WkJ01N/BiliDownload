@@ -35,7 +35,8 @@ public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Dire
     string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null);
 public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg",
     bool DetectOnActivate = false, bool MonitorClipboard = true, string Theme = "Default",
-    bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true)
+    bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true,
+    bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false)
 {
     public string EffectiveListDensity => NormalizeListDensity(ListDensity);
     public static string NormalizeListDensity(string? value) => value switch
@@ -122,4 +123,5 @@ public interface IMediaService
     Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default);
     Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default);
     Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default);
+    Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default) => Task.FromResult<string?>(null);
 }

@@ -82,6 +82,12 @@ class YoutubeClient(private val context: Context, val session: Session) {
         return MediaItem(if(music) "ytm:$id" else "yt:$id", title, title, "video", 0, "", 0, 0, json.getInt("index"), json.getString("cover"), 1, id, playlist, music, sourceUrl = url)
     }
     private suspend fun inspect(id: String, music: Boolean = false, audio: Boolean = music) = metadata(JSONObject().put("op", "inspect").put("id", id).put("music", music).put("mode", if(audio) "audio" else "video"))
+    suspend fun getSubtitles(item: MediaItem): String? {
+        val id = item.youtubeId ?: return null
+        return withTimeoutOrNull(25_000) {
+            VideoSubtitles.toSrt(execute(JSONObject().put("op", "subtitles").put("id", id).put("music", item.music)))
+        }
+    }
     suspend fun audio(item: MediaItem): List<AudioTrack> = if(item.x != null) {
         val source = item.x
         val v = source.variants.maxByOrNull { it.quality }

@@ -1,4 +1,5 @@
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,30 @@ class EngineTests(unittest.TestCase):
     def test_public_stays_anonymous(self):
         _, client = self.call([self.info])
         client.cookiejar.load.assert_not_called()
+
+    def test_caption_order_prefers_chinese_english_then_original(self):
+        def caption(language):
+            return [{"ext": "json3", "url": f"https://www.youtube.com/api/timedtext?lang=ja&tlang={language}"}]
+
+        native = [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=ja"}]
+        info = dict(automatic_captions={"fr": caption("fr"), "ja-orig": native,
+                                       "en-US": caption("en-US"), "zh-Hans": caption("zh-Hans")})
+        self.assertEqual(bridge.subtitle_candidates(info), caption("zh-Hans") + caption("en-US") + native)
+
+    def test_subtitles_request_downloads_and_normalizes_captions(self):
+        module = MagicMock()
+        client = module.YoutubeDL.return_value.__enter__.return_value
+        url = "https://www.youtube.com/api/timedtext?lang=zh-Hans"
+        client.extract_info.return_value = dict(self.info, subtitles={"zh-Hans": [{"ext": "json3", "url": url}]})
+        caption = {"events": [{"tStartMs": 55, "dDurationMs": 1945,
+                               "segs": [{"utf8": "中文"}, {"utf8": "字幕"}]},
+                              {"tStartMs": 2000, "segs": [{"utf8": "discard"}]}]}
+        client.urlopen.return_value.__enter__.return_value = io.BytesIO(json.dumps(caption).encode())
+        with patch.object(bridge, "ydl_module", module, create=True):
+            result = bridge.execute(dict(op="subtitles", id=self.info["id"]), "qjs", Path.cwd())
+        self.assertEqual(result, {"body": [{"from": 0.055, "to": 2.0, "content": "中文字幕"}]})
+        module.networking.Request.assert_called_once_with(url, headers=None)
+
     def test_membership_retries_once_with_session(self):
         result, client = self.call([Exception("Join this channel to get access"), self.info])
         self.assertEqual(result["variants"][0]["format"], "137+140")

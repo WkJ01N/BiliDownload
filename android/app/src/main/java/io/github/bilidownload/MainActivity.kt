@@ -199,6 +199,9 @@ class MainActivity : ComponentActivity() {
             val netease = BiliApplication.netease
             val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
             var neteaseQuality by rememberSaveable { mutableIntStateOf(0) }
+            var saveNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, false)) }
+            var embedNeteaseLyrics by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)) }
+            var downloadVideoSubtitles by remember { mutableStateOf(prefs.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
             var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet<String>()) }
             val components = BiliApplication.components
@@ -1328,6 +1331,9 @@ class MainActivity : ComponentActivity() {
                                     expandRelated = expand,
                                     detectClipboard = detect,
                                     xGrouped = xGrouped,
+                                    saveNeteaseLyrics = saveNeteaseLyrics,
+                                    embedNeteaseLyrics = embedNeteaseLyrics,
+                                    downloadVideoSubtitles = downloadVideoSubtitles,
                                     directory = directory,
                                     namingDraft = namingDraft,
                                     onLogin = { launchLogin(LoginPlatform.Bilibili) },
@@ -1407,6 +1413,18 @@ class MainActivity : ComponentActivity() {
                                     onExpandChange = { checked -> expand = checked; prefs.edit().putBoolean("expandRelated", checked).apply() },
                                     onDetectChange = { checked -> detect = checked; prefs.edit().putBoolean("detect", checked).apply() },
                                     onXGroupedChange = { checked -> xGrouped = checked; prefs.edit().putBoolean("xGrouped", checked).apply() },
+                                    onSaveNeteaseLyricsChange = { enabled ->
+                                        saveNeteaseLyrics = enabled
+                                        prefs.edit().putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, enabled).apply()
+                                    },
+                                    onEmbedNeteaseLyricsChange = { enabled ->
+                                        embedNeteaseLyrics = enabled
+                                        prefs.edit().putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, enabled).apply()
+                                    },
+                                    onDownloadVideoSubtitlesChange = { enabled ->
+                                        downloadVideoSubtitles = enabled
+                                        prefs.edit().putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, enabled).apply()
+                                    },
                                     onPickDirectory = { picker.launch(null) },
                                     onResetDirectory = { directory = null; prefs.edit().remove("directory").apply() },
                                     onNamingDraftChange = { namingDraft = it },

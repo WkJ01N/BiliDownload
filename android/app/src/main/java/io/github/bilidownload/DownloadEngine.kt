@@ -14,8 +14,15 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.util.concurrent.ConcurrentHashMap
 
+internal object DownloadExtraPreferences {
+    const val SAVE_NETEASE_LYRICS = "saveNeteaseLyrics"
+    const val EMBED_NETEASE_LYRICS = "embedNeteaseLyrics"
+    const val DOWNLOAD_VIDEO_SUBTITLES = "downloadVideoSubtitles"
+}
+
 class DownloadEngine(private val context: Context) {
     private val publisher = MediaPublisher(context)
+    private val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val limit = Semaphore(2)
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val running = ConcurrentHashMap<String, Job>()
@@ -54,6 +61,14 @@ class DownloadEngine(private val context: Context) {
             val entry = BiliApplication.store.get(id) ?: return@withLock
             if (entry.state != "Queued") { running.remove(id, job); return@withLock }
             val directory = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
+            fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
+                val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
+                BiliApplication.store.update(id) {
+                    it.copy(state = "Completed", progress = 1f, message = "下载完成", uri = uri.toString(),
+                        audioOutput = output, finalFileName = finalName)
+                }
+                BiliApplication.store.get(id)?.let(notify)
+            }
             try {
                 currentCoroutineContext().ensureActive(); update(message = "获取媒体源")
                 val selection = entry.audioOutput
@@ -79,13 +94,13 @@ class DownloadEngine(private val context: Context) {
                     }
                     currentCoroutineContext().ensureActive()
                     val uri = publish(file,name,entry.mime,entry.xDestination,x)
-                    BiliApplication.store.update(id) { it.copy(state="Completed", progress=1f, message="下载完成", uri=uri.toString(), finalFileName=runCatching { resolverName(uri) }.getOrNull() ?: name) }
-                    BiliApplication.store.get(id)?.let(notify)
+                    complete(uri, name)
                     directory.deleteRecursively()
                     if(document == null) BiliApplication.youtube.clean(id)
                     return@withLock
                 }
-                if(entry.item.netease != null) {
+                val song = entry.item.netease
+                if(song != null) {
                     val download = BiliApplication.netease.fetchSong(entry, entry.quality, directory) { fraction, message ->
                         update(progress = fraction * .92f, message = message)
                     }
@@ -101,7 +116,7 @@ class DownloadEngine(private val context: Context) {
                         extension = selection.extension
                         mime = selection.mime
                     } else {
-                        runCatching {
+                        optional {
                             AudioTags.write(
                                 file,
                                 selection?.track?.tags ?: download.output.track.tags
@@ -113,12 +128,18 @@ class DownloadEngine(private val context: Context) {
                     // The response may have downgraded the level, so trust the real container over the requested one.
                     val filename = if (preferredName.endsWith(extension, ignoreCase = true)) preferredName
                     else preferredName.substringBeforeLast('.', preferredName) + extension
+                    val saveLyrics = preferences.getBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, false)
+                    val embedLyrics = preferences.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)
+                    val lyrics = if (saveLyrics || embedLyrics) {
+                        optionalText { BiliApplication.netease.getLyrics(song.songId.toString()) }
+                    } else null
+                    if (embedLyrics && lyrics != null) file = withEmbeddedLyrics(file, directory, lyrics)
+                    val sidecar = lyrics?.takeIf { saveLyrics }?.let { MediaSidecar(SidecarFormat.Lyrics, it) }
                     update("Merging", .99f, "保存音频")
-                    val uri = publish(file, filename, mime)
                     val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
-                    BiliApplication.store.update(id) { it.copy(state="Completed", progress=1f, message="下载完成", uri=uri.toString(), audioOutput=resolvedOutput, finalFileName=runCatching { resolverName(uri) }.getOrNull() ?: filename) }
-                    BiliApplication.store.get(id)?.let(notify)
-                    directory.deleteRecursively()
+                    publisher.publish(file, filename, mime, null, null, sidecar = sidecar) { uri ->
+                        complete(uri, filename, resolvedOutput)
+                    }
                     return@withLock
                 }
                 var videos = emptyList<File>(); var audio: File? = null
@@ -141,20 +162,23 @@ class DownloadEngine(private val context: Context) {
                 }
                 val filename = entry.outputFileName ?: (Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4")
                 currentCoroutineContext().ensureActive()
-                val uri = if (selection == null) {
-                    finishVideo(videos, audio, directory, filename) { message -> update("Merging", .96f, message) }
+                if (selection == null) {
+                    val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) {
+                        optionalText {
+                            if (entry.item.youtubeId != null) BiliApplication.youtube.getSubtitles(entry.item)
+                            else BiliApplication.api.getSubtitles(entry.item)
+                        }
+                    } else null
+                    finishVideo(videos, audio, directory, filename,
+                        sidecar = subtitles?.let { MediaSidecar(SidecarFormat.Subtitles, it) },
+                        onSaved = { complete(it, filename) }) { message -> update("Merging", .96f, message) }
                 } else {
                     update("Merging", .96f, "处理音频")
                     val output = File(directory, "merged" + selection.extension)
                     exportAudio(videos, output, selection, entry.item)
                     update("Merging", .99f, "保存音频")
-                    publish(output, filename, selection.mime)
+                    complete(publish(output, filename, selection.mime), filename)
                 }
-                // Publication is a short atomic step from the user's perspective. Keep its URI even if cancellation arrives now.
-                BiliApplication.store.update(id) { it.copy(state = "Completed", progress = 1f, message = "下载完成", uri = uri.toString(), finalFileName = runCatching { resolverName(uri) }.getOrNull() ?: filename) }
-                BiliApplication.store.get(id)?.let(notify)
-                directory.deleteRecursively()
-                if (entry.item.youtubeId != null) BiliApplication.youtube.clean(id)
             } catch (e: CancellationException) {
                 if (BiliApplication.store.get(id)?.state != "Completed") update("Paused", message = "已暂停，可继续")
                 throw e
@@ -165,7 +189,42 @@ class DownloadEngine(private val context: Context) {
                 update("Failed", message = if(e is BiliException) e.message.orEmpty() else if(e is IOException) "网络或文件写入失败，请检查网络、空间和目录权限。" else "媒体处理失败，请重试或更换画质。")
                 BiliApplication.store.update(id) { it.copy(failureKind = (e as? BiliException)?.kind?.name) }
             }
-            finally { running.remove(id, job) }
+            finally {
+                try {
+                    if (BiliApplication.store.get(id)?.state == "Completed") {
+                        directory.deleteRecursively()
+                        if (entry.item.youtubeId != null) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
+                    }
+                } finally {
+                    running.remove(id, job)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> optional(action: suspend () -> T): T? = try {
+        action()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun optionalText(fetch: suspend () -> String?): String? =
+        optional { withTimeoutOrNull(30_000) { fetch() } }?.takeIf { it.isNotBlank() }
+
+    private suspend fun withEmbeddedLyrics(audio: File, directory: File, lyrics: String): File {
+        val tagged = File(directory, "lyrics-tagged." + audio.extension)
+        var saved = false
+        try {
+            saved = optional {
+                tagged.outputStream().use { copyMediaFile(audio, it) }
+                AudioTags.writeLyrics(tagged, lyrics)
+                true
+            } ?: false
+            return if (saved) tagged else audio
+        } finally {
+            if (!saved) tagged.delete()
         }
     }
     internal suspend fun exportAudio(videos: List<File>, output: File, selection: AudioOutput, item: MediaItem) {
@@ -202,12 +261,13 @@ class DownloadEngine(private val context: Context) {
     }
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,
+                                     sidecar: MediaSidecar? = null, onSaved: (Uri) -> Unit = {},
                                      status: (String) -> Unit = {}): Uri {
         val tree = publisher.selectedTree()
         val direct = videos.singleOrNull()?.takeIf { audio == null && canSaveMp4Directly(it) }
         if (direct != null) {
             status("保存视频")
-            return publisher.publish(direct, filename, "video/mp4", null, null, tree)
+            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecar, onSaved)
         }
         status("合并音视频")
         val staging = File(work, "merged.mp4")
@@ -220,7 +280,7 @@ class DownloadEngine(private val context: Context) {
         } else false
         if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
         status("保存视频")
-        return publisher.publish(staging, filename, "video/mp4", null, null, tree)
+        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecar, onSaved)
     }
 
     private class MediaHttpException(val status: Int) : IOException("HTTP $status")
@@ -273,10 +333,6 @@ class DownloadEngine(private val context: Context) {
         } finally { cancelMonitor.cancel(); conn.disconnect() }
     }
     private fun File.outputStreamFor(append: Boolean) = java.io.FileOutputStream(this, append)
-
-    private fun resolverName(uri: Uri): String? = context.contentResolver
-        .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { if (it.moveToFirst()) it.getString(0) else null }
 
     internal suspend fun publish(file: File, requested: String, audioMime: String? = null,
                                  destination: XDestination? = null, x: XContent? = null): Uri =

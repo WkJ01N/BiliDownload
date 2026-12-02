@@ -33,6 +33,23 @@ public static class AudioExporter
     }
     private static string Muxer(string ext) => ext switch { ".m4a" => "mp4", ".opus" => "opus", ".flac" => "flac", ".mp3" => "mp3", ".wav" => "wav", _ => throw NeedTool() };
 
+    internal static bool TryEmbedLyrics(string staging, string lyrics, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var tagged = TagLib.File.Create(staging, TagLib.ReadStyle.None);
+            tagged.Tag.Lyrics = lyrics;
+            tagged.Save();
+            return true;
+        }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
     public static async Task ExportAsync(string executable, IReadOnlyList<string> inputs, AudioOutput output, MediaItem item, string path, CancellationToken ct)
     {
         var head = new byte[12];

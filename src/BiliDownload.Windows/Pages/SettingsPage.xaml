@@ -503,6 +503,46 @@
               </StackPanel>
             </Border>
           </StackPanel>
+          <Border Style="{StaticResource SaltGroupCardStyle}">
+            <Grid Padding="18,14" ColumnSpacing="14">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="同时下载外挂字幕（.srt）" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              <ToggleSwitch x:Name="DownloadVideoSubtitlesSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                            AutomationProperties.AutomationId="DownloadVideoSubtitlesSwitch" AutomationProperties.Name="同时下载外挂字幕（.srt）"
+                            Toggled="DownloadExtras_Changed"/>
+            </Grid>
+          </Border>
+          <StackPanel>
+            <TextBlock Text="网易云音乐歌词" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel>
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="同时保存 .lrc 歌词文件" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <ToggleSwitch x:Name="SaveNeteaseLyricsSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="SaveNeteaseLyricsSwitch" AutomationProperties.Name="同时保存 .lrc 歌词文件"
+                                Toggled="DownloadExtras_Changed"/>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="将歌词写入音频标签（TagLib LYRICS）" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <ToggleSwitch x:Name="EmbedNeteaseLyricsSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="EmbedNeteaseLyricsSwitch" AutomationProperties.Name="将歌词写入音频标签（TagLib LYRICS）"
+                                Toggled="DownloadExtras_Changed"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
         </StackPanel>
 
         <!-- TAB 4: Components & About -->

@@ -99,6 +99,15 @@ class AudioProcessor(private val context: Context) {
 }
 
 object AudioTags {
+    suspend fun writeLyrics(file: File, lyrics: String) = withContext(Dispatchers.IO) {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
+            val props = TagLib.getMetadata(fd.dup().detachFd(), false)?.propertyMap
+                ?: throw BiliException("无法读取音频标签。")
+            props["LYRICS"] = arrayOf(lyrics)
+            if (!TagLib.savePropertyMap(fd.dup().detachFd(), props)) throw BiliException("无法写入歌词标签。")
+        }
+    }
+
     suspend fun write(file: File, tags: MusicTags, coverBytes: ByteArray? = null) = withContext(Dispatchers.IO) {
         val cover = if (coverBytes != null && coverBytes.size > 8) {
             coverBytes

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BiliDownload.Core;
 using Xunit;
 
@@ -939,15 +940,38 @@ public sealed class NeteaseTests
     }
 
     [Fact]
-    public async Task DownloadQueueNeteaseDowngradeUpdatesExtensionWithoutFfmpeg()
+    public void LegacySettingsDisableOptionalDownloadExtras()
+    {
+        var settings = JsonSerializer.Deserialize<AppSettings>("""{"DownloadDirectory":"D:/Music"}""")!;
+        Assert.False(settings.SaveNeteaseLyrics);
+        Assert.False(settings.EmbedNeteaseLyrics);
+        Assert.False(settings.DownloadVideoSubtitles);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task DownloadQueueNeteaseDowngradePublishesOptionalLyricsWithActualAudioName(
+        bool saveLyrics, bool embedLyrics, bool failLyrics)
     {
         var root = Path.Combine(Path.GetTempPath(), "netease-queue-" + Guid.NewGuid().ToString("N"));
         var outputDir = Path.Combine(root, "out");
         Directory.CreateDirectory(root);
         try
         {
+            const string lyrics = "[00:01.23]晴天\n[00:01.23]晴朗的一天\n";
             var item = SongItem(999000);
             var mp3Bytes = MinimalMp3();
+            var existingSidecar = Path.Combine(outputDir, "周杰伦 - 晴天.lrc");
+            if (saveLyrics)
+            {
+                Directory.CreateDirectory(outputDir);
+                File.WriteAllText(existingSidecar, "已有歌词");
+            }
+            var lyricRequests = 0;
             var stubNetease = new StubNeteaseService(work =>
             {
                 var file = Path.Combine(work, "song.mp3");
@@ -955,11 +979,16 @@ public sealed class NeteaseTests
                 var track = new AudioTrack("ne:186016-exhigh", "MP3", 320, "zh", 2, 1, false, mp3Bytes.Length, mp3Bytes.Length,
                     new MusicTags("晴天", "周杰伦", "叶惠美", ""), "mp3", false);
                 return new NeteaseDownload(file, track);
+            }, songId =>
+            {
+                Interlocked.Increment(ref lyricRequests);
+                return failLyrics ? throw new HttpRequestException("lyric request failed") : lyrics;
             });
             using var bili = new BiliClient(new StubHandler());
             var router = new MediaRouter(bili, new YoutubeEngine(() => null, "bridge.py", () => null), () => false);
             await using var queue = new DownloadQueue(router, new TaskStore(root), Path.Combine(root, "cache"),
-                () => Path.Combine(root, "missing-ffmpeg.exe"), stubNetease);
+                () => Path.Combine(root, "missing-ffmpeg.exe"), stubNetease,
+                () => new AppSettings(outputDir, SaveNeteaseLyrics: saveLyrics, EmbedNeteaseLyrics: embedLyrics));
             var flacOutput = new AudioOutput(NeteaseQuality.TrackFor(item, 999), 0);
             await queue.AddAsync([item], 999, outputDir,
                 new Dictionary<string, string> { [item.Id] = "周杰伦 - 晴天.flac" },
@@ -978,6 +1007,16 @@ public sealed class NeteaseTests
             Assert.NotNull(task.FilePath);
             Assert.EndsWith(".mp3", task.FilePath!, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(task.FilePath));
+            Assert.Equal(saveLyrics || embedLyrics ? 1 : 0, Volatile.Read(ref lyricRequests));
+            if (saveLyrics) Assert.Equal("已有歌词", File.ReadAllText(existingSidecar));
+            var hasNewSidecar = saveLyrics && !failLyrics;
+            Assert.Equal(hasNewSidecar ? "周杰伦 - 晴天 (1).mp3" : "周杰伦 - 晴天.mp3", task.FinalFileName);
+            if (hasNewSidecar)
+                Assert.Equal(lyrics, File.ReadAllText(Path.ChangeExtension(task.FilePath!, ".lrc")));
+            Assert.Equal((saveLyrics ? 1 : 0) + (hasNewSidecar ? 1 : 0), Directory.GetFiles(outputDir, "*.lrc").Length);
+            using var tagged = TagLib.File.Create(task.FilePath!, TagLib.ReadStyle.None);
+            if (embedLyrics && !failLyrics) Assert.Equal(lyrics, tagged.Tag.Lyrics);
+            else Assert.True(string.IsNullOrEmpty(tagged.Tag.Lyrics));
         }
         finally
         {
@@ -1006,10 +1045,11 @@ public sealed class NeteaseTests
             Task.FromResult(respond(request));
     }
 
-    private sealed class StubNeteaseService(Func<string, NeteaseDownload> fetch) : INeteaseService
+    private sealed class StubNeteaseService(Func<string, NeteaseDownload> fetch, Func<string, string?>? lyrics = null) : INeteaseService
     {
         public Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
             Action<double>? progress, CancellationToken ct = default) => Task.FromResult(fetch(workDirectory));
+        public Task<string?> GetLyricsAsync(string songId, CancellationToken ct = default) => Task.FromResult(lyrics?.Invoke(songId));
     }
 
     /// <summary>返回固定 JSON 的 HttpMessageHandler，用于不联网的客户端构造。</summary>

@@ -181,10 +181,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         if (item.Kind == MediaKind.Video)
         {
             parameters["bvid"] = item.Bvid;
-            var wbi = await SigningKeysAsync(ct);
-            static string Key(string url) => Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath);
-            url = "https://api.bilibili.com/x/player/wbi/playurl?" + WbiSigner.Sign(parameters,
-                Key(wbi.Str("img_url")), Key(wbi.Str("sub_url")), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            url = await SignedPlayerUrlAsync("playurl", parameters, ct);
         }
         else
         {
@@ -198,6 +195,52 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             throw new BiliException("此内容的视频源受保护，无法导出为普通视频文件。");
         if (data.Num("is_preview") != 0) throw new BiliException("当前仅能获取试看内容，请登录有完整观看权限的账号。");
         return data;
+    }
+
+    private async Task<string> SignedPlayerUrlAsync(string endpoint, Dictionary<string, string> parameters, CancellationToken ct)
+    {
+        var wbi = await SigningKeysAsync(ct);
+        static string Key(string url) => Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath);
+        return "https://api.bilibili.com/x/player/wbi/" + endpoint + "?" + WbiSigner.Sign(parameters,
+            Key(wbi.Str("img_url")), Key(wbi.Str("sub_url")), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    }
+
+    public async Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default)
+    {
+        if (item.Cid <= 0 || (item.Aid <= 0 && string.IsNullOrWhiteSpace(item.Bvid))) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            var parameters = new Dictionary<string, string> { ["cid"] = item.Cid.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+            if (!string.IsNullOrWhiteSpace(item.Bvid)) parameters["bvid"] = item.Bvid;
+            else parameters["aid"] = item.Aid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (item.EpisodeId > 0) parameters["ep_id"] = item.EpisodeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var url = await SignedPlayerUrlAsync("v2", parameters, budget.Token);
+            var data = await ApiAsync(url, budget.Token);
+            if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("subtitle", out var subtitle) ||
+                subtitle.ValueKind != JsonValueKind.Object || !subtitle.TryGetProperty("subtitles", out var tracks) ||
+                tracks.ValueKind != JsonValueKind.Array) return null;
+
+            var original = subtitle.Str("lan");
+            var candidates = tracks.EnumerateArray()
+                .OrderBy(t => VideoSubtitles.LanguageRank(t.Str("lan"), original,
+                    t.Num("ai_type") != 0 || t.Str("lan").StartsWith("ai-", StringComparison.OrdinalIgnoreCase)))
+                .Select(t => VideoSubtitles.BiliCaptionUri(t.Str("subtitle_url"))).OfType<Uri>().Distinct();
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    using var response = await http.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, budget.Token);
+                    if (!response.IsSuccessStatusCode) continue;
+                    using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(budget.Token), cancellationToken: budget.Token);
+                    if (VideoSubtitles.ToSrt(document.RootElement) is { } srt) return srt;
+                }
+                catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException) { }
+            }
+            return null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
 
     public async Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default)

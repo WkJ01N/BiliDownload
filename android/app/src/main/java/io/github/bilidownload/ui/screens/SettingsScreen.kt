@@ -71,6 +71,9 @@ internal fun SettingsScreen(
     expandRelated: Boolean,
     detectClipboard: Boolean,
     xGrouped: Boolean,
+    saveNeteaseLyrics: Boolean,
+    embedNeteaseLyrics: Boolean,
+    downloadVideoSubtitles: Boolean,
     directory: String?,
     namingDraft: String,
     onLogin: () -> Unit,
@@ -102,6 +105,9 @@ internal fun SettingsScreen(
     onExpandChange: (Boolean) -> Unit,
     onDetectChange: (Boolean) -> Unit,
     onXGroupedChange: (Boolean) -> Unit,
+    onSaveNeteaseLyricsChange: (Boolean) -> Unit,
+    onEmbedNeteaseLyricsChange: (Boolean) -> Unit,
+    onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
     onPickDirectory: () -> Unit,
     onResetDirectory: () -> Unit,
     onNamingDraftChange: (String) -> Unit,
@@ -772,6 +778,36 @@ internal fun SettingsScreen(
                             subtitle = "关闭则按图片、视频、音频和正文类型分类保存",
                             checked = xGrouped,
                             onCheckedChange = onXGroupedChange,
+                        )
+                    }
+                }
+
+                item(key = "download_subtitles", contentType = "card") {
+                    SaltCard {
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_download,
+                            title = "同时下载外挂字幕（.srt）",
+                            checked = downloadVideoSubtitles,
+                            onCheckedChange = onDownloadVideoSubtitlesChange,
+                        )
+                    }
+                }
+
+                item(key = "download_lyrics", contentType = "card") {
+                    SaltSectionTitle("网易云音乐歌词")
+                    SaltCard {
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_download,
+                            title = "同时保存 .lrc 歌词文件",
+                            checked = saveNeteaseLyrics,
+                            onCheckedChange = onSaveNeteaseLyricsChange,
+                        )
+                        SaltInsetDivider()
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_edit,
+                            title = "将歌词写入音频标签（TagLib LYRICS）",
+                            checked = embedNeteaseLyrics,
+                            onCheckedChange = onEmbedNeteaseLyricsChange,
                         )
                     }
                 }

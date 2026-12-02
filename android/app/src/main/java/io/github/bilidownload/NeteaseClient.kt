@@ -93,6 +93,17 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
         /** UI quality menu for a NetEase item ("音质上限"). */
         fun qualityOptions(item: MediaItem): List<Variant> = NeteaseQuality.variants(item)
+
+        internal suspend fun requestLyrics(songId: String, getJson: suspend (String) -> JSONObject): String? {
+            if (songId.isEmpty() || songId.any { it !in '0'..'9' }) return null
+
+            val json = getJson("https://music.163.com/api/song/lyric?id=$songId&lv=1&tv=-1")
+            if (json.optBoolean("nolyric") || json.optBoolean("uncollected")) return null
+            val original = json.optJSONObject("lrc")?.opt("lyric") as? String
+            if (original.isNullOrBlank()) return null
+            val translation = json.optJSONObject("tlyric")?.opt("lyric") as? String
+            return NeteaseLyrics.merge(original, translation)
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -347,6 +358,9 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
     // ------------------------------------------------------------------------------------------
     // Fetch (URL chain + downgrade + download)
     // ------------------------------------------------------------------------------------------
+
+    /** Fetch the original lyrics and translation as one LRC string. */
+    suspend fun getLyrics(songId: String): String? = requestLyrics(songId) { url -> plainGet(url) }
 
     /**
      * Fetch one song: resolve a direct URL (eapi → weapi → plain GET with quality downgrade),

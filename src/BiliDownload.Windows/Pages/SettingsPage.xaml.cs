@@ -36,6 +36,9 @@ public sealed partial class SettingsPage : Page
         selectedDensity = settings.EffectiveListDensity;
         AutoDownloadSwitch.IsOn = settings.AutoDownloadOnNotificationClick;
         ExpandRelatedSwitch.IsOn = settings.ExpandRelatedItems;
+        SaveNeteaseLyricsSwitch.IsOn = settings.SaveNeteaseLyrics;
+        EmbedNeteaseLyricsSwitch.IsOn = settings.EmbedNeteaseLyrics;
+        DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
 
         var registryAutoStart = StartupManager.IsEnabled();
         var effectiveAutoStart = registryAutoStart || settings.AutoStartOnBoot;
@@ -187,6 +190,16 @@ public sealed partial class SettingsPage : Page
             AutoDownloadOnNotificationClick = AutoDownloadSwitch.IsOn,
             ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
             StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
+        });
+    }
+
+    private void DownloadExtras_Changed(object sender, RoutedEventArgs e)
+    {
+        PersistInstant(settings => settings with
+        {
+            SaveNeteaseLyrics = SaveNeteaseLyricsSwitch.IsOn,
+            EmbedNeteaseLyrics = EmbedNeteaseLyricsSwitch.IsOn,
+            DownloadVideoSubtitles = DownloadVideoSubtitlesSwitch.IsOn,
         });
     }
 
