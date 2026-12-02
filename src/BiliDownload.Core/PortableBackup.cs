@@ -1,0 +1,181 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace BiliDownload.Core;
+
+public sealed class PortableBackup
+{
+    private const int SchemaVersion = 1;
+    private const int MaxJsonBytes = 5 * 1024 * 1024;
+    private const int MaxLinksPerGroup = 1000;
+    private const int MaxTemplateLength = 256;
+    private const int MaxProxyLength = 512;
+    private const string InvalidFormat = "配置与清单文件格式无效。";
+    private const string TooManyLinks = "待下载清单与已完成清单各最多 1000 条链接。";
+    private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+    private static readonly string[] AccentColors = ["Pink", "Blue", "Jade", "Amber", "Dynamic"];
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        AllowDuplicateProperties = false,
+        RespectNullableAnnotations = true,
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 8
+    };
+
+    private readonly BackupDocument document;
+    private readonly NetworkSettings network;
+    public IReadOnlyList<string> PendingLinks { get; }
+    public IReadOnlyList<string> CompletedLinks { get; }
+
+    private PortableBackup(BackupDocument document, NetworkSettings network)
+    {
+        this.document = document;
+        this.network = network;
+        PendingLinks = Array.AsReadOnly(document.Links.Pending);
+        CompletedLinks = Array.AsReadOnly(document.Links.Completed);
+    }
+
+    public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks)
+    {
+        var network = settings.EffectiveNetwork.RecoverStoredSettings();
+        if (network.ProxyAddress.Length > MaxProxyLength)
+            network = (network with { ProxyAddress = "" }).RecoverStoredSettings();
+        var preferences = new Preferences(
+            settings.Theme is "Light" or "Dark" ? settings.Theme : "Default",
+            AccentColors.FirstOrDefault(color => color.Equals(settings.AccentColor, StringComparison.OrdinalIgnoreCase)) ?? "Pink",
+            settings.EffectiveListDensity,
+            IsTemplateValid(settings.FileNameTemplate) ? settings.FileNameTemplate : FileNaming.DefaultTemplate,
+            new(network.Mode.ToString(), network.ProxyAddress, network.NeteaseRealIp),
+            new(settings.ExpandRelatedItems, settings.AutoCollectionDirectory, settings.XSortByType,
+                settings.SaveNeteaseLyrics, settings.EmbedNeteaseLyrics, settings.DownloadVideoSubtitles,
+                Enum.IsDefined(settings.BiliDanmaku) ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled),
+                AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
+                AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)));
+
+        var pending = new List<string>();
+        var completed = new List<string>();
+        var pendingSeen = new HashSet<string>(StringComparer.Ordinal);
+        var completedSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var task in tasks)
+        {
+            if (task.State == DownloadState.Canceled || task.Item == null || PortableLinkImport.SourceFor(task.Item) is not { } source) continue;
+            if (task.State == DownloadState.Completed) AddUnique(completed, completedSeen, source);
+            else AddUnique(pending, pendingSeen, source);
+        }
+        return new(new(SchemaVersion, preferences, new(pending.ToArray(), completed.ToArray())), network);
+    }
+
+    public Task WriteAsync(Stream output, CancellationToken ct = default) =>
+        JsonSerializer.SerializeAsync(output, document, JsonOptions, ct);
+
+    public static async Task<PortableBackup> ReadAsync(Stream input, CancellationToken ct = default)
+    {
+        var content = await PortableLinkImport.ReadBoundedAsync(input, MaxJsonBytes, "配置与清单文件不能超过 5 MB。", ct)
+            .ConfigureAwait(false);
+        if (content.Span.StartsWith<byte>([0xef, 0xbb, 0xbf])) content = content[3..];
+        try
+        {
+            using var json = JsonDocument.Parse(content, new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number))
+                throw new InvalidDataException(InvalidFormat);
+            if (number != SchemaVersion) throw new InvalidDataException("此配置与清单文件的版本不受支持。");
+
+            var document = root.Deserialize<BackupDocument>(JsonOptions) ?? throw new InvalidDataException(InvalidFormat);
+            var settings = document.Settings;
+            if (settings.Theme is not ("Default" or "Light" or "Dark") || !AccentColors.Contains(settings.AccentColor) ||
+                settings.ListDensity != AppSettings.NormalizeListDensity(settings.ListDensity) ||
+                !IsTemplateValid(settings.FileNameTemplate) ||
+                settings.Network.ProxyAddress.Length > MaxProxyLength || settings.Network.NeteaseRealIp.Length > 15 ||
+                !TryReadEnum(settings.Network.Mode, out ProxyMode mode) ||
+                !TryReadEnum(settings.Downloads.BiliDanmaku, out BiliDanmakuFormat _) ||
+                settings.Downloads.ConcurrentDownloads is < 1 or > 4 || settings.Downloads.TaskSpeedLimitKbPerSecond < 0)
+                throw new InvalidDataException(InvalidFormat);
+
+            var network = new NetworkSettings(mode, settings.Network.ProxyAddress, settings.Network.NeteaseRealIp).Validate();
+            var links = new LinkGroups(ValidateLinks(document.Links.Pending), ValidateLinks(document.Links.Completed));
+            var portableNetwork = new NetworkPreferences(network.Mode.ToString(), network.ProxyAddress, network.NeteaseRealIp);
+            return new(document with { Settings = settings with { Network = portableNetwork }, Links = links }, network);
+        }
+        catch (Exception ex) when (ex is JsonException or BiliException or InvalidOperationException)
+        {
+            throw new InvalidDataException(InvalidFormat, ex);
+        }
+    }
+
+    public AppSettings ApplyTo(AppSettings current)
+    {
+        var settings = document.Settings;
+        var downloads = settings.Downloads;
+        return current with
+        {
+            Theme = settings.Theme,
+            AccentColor = settings.AccentColor,
+            ListDensity = settings.ListDensity,
+            FileNameTemplate = settings.FileNameTemplate,
+            Network = network,
+            ExpandRelatedItems = downloads.ExpandRelatedItems,
+            AutoCollectionDirectory = downloads.AutoCollectionDirectory,
+            XSortByType = downloads.XSortByType,
+            SaveNeteaseLyrics = downloads.SaveNeteaseLyrics,
+            EmbedNeteaseLyrics = downloads.EmbedNeteaseLyrics,
+            DownloadVideoSubtitles = downloads.DownloadVideoSubtitles,
+            BiliDanmaku = Enum.Parse<BiliDanmakuFormat>(downloads.BiliDanmaku),
+            ConcurrentDownloads = downloads.ConcurrentDownloads,
+            TaskSpeedLimitKbPerSecond = downloads.TaskSpeedLimitKbPerSecond
+        };
+    }
+
+    private static bool IsTemplateValid(string? template)
+    {
+        if (template is not { Length: <= MaxTemplateLength } || template.Any(char.IsControl)) return false;
+        try
+        {
+            _ = Utf8.GetByteCount(template);
+            FileNaming.Validate(template);
+        }
+        catch (Exception ex) when (ex is EncoderFallbackException or BiliException)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryReadEnum<T>(string text, out T value) where T : struct, Enum =>
+        Enum.TryParse(text, out value) && Enum.GetName(value) == text;
+
+    private static string[] ValidateLinks(string[] urls)
+    {
+        if (urls.Length > MaxLinksPerGroup) throw new InvalidDataException(TooManyLinks);
+        var result = new List<string>(urls.Length);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var url in urls)
+        {
+            var link = PortableLinkImport.Normalize(url, allowShort: true) ?? throw new InvalidDataException(InvalidFormat);
+            AddUnique(result, seen, link);
+        }
+        return result.ToArray();
+    }
+
+    private static void AddUnique(List<string> result, HashSet<string> seen, string value)
+    {
+        if (!seen.Add(value)) return;
+        if (result.Count == MaxLinksPerGroup) throw new InvalidDataException(TooManyLinks);
+        result.Add(value);
+    }
+
+    // This wire model is the complete export allowlist. Do not serialize AppSettings or download task records.
+    private sealed record BackupDocument(int SchemaVersion, Preferences Settings, LinkGroups Links);
+    private sealed record Preferences(string Theme, string AccentColor, string ListDensity, string FileNameTemplate,
+        NetworkPreferences Network, DownloadPreferences Downloads);
+    private sealed record NetworkPreferences(string Mode, string ProxyAddress, string NeteaseRealIp);
+    private sealed record DownloadPreferences(bool ExpandRelatedItems, bool AutoCollectionDirectory, bool XSortByType,
+        bool SaveNeteaseLyrics, bool EmbedNeteaseLyrics, bool DownloadVideoSubtitles, string BiliDanmaku,
+        int ConcurrentDownloads, int TaskSpeedLimitKbPerSecond);
+    private sealed record LinkGroups(string[] Pending, string[] Completed);
+}

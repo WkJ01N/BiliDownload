@@ -8,6 +8,7 @@
 # BiliDanmakuFormat uses stable SharedPreferences string values without reflection.
 # Download telemetry is held in memory by DownloadEngine.
 # Network settings use explicit SharedPreferences keys and do not use Gson reflection.
+# Portable backups use an explicit versioned JSON schema and do not require model keep rules.
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 # MediaItem.collectionTitle, MediaItem.sourceTags and DownloadEntry.collectionDirectory are optional for old tasks.

@@ -51,6 +51,7 @@ import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
 import io.github.bilidownload.ui.screens.HomeSearchContent
 import io.github.bilidownload.ui.screens.HomeScreen
+import io.github.bilidownload.ui.screens.PortableImportDialog
 import io.github.bilidownload.ui.screens.QueueScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
 import io.github.bilidownload.ui.screens.RedownloadSheetHostState
@@ -58,7 +59,10 @@ import io.github.bilidownload.ui.screens.SettingsScreen
 import io.github.bilidownload.ui.screens.rememberAudioToolbox
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import java.io.IOException
 import java.util.UUID
+
+private const val LINKS_PER_IMPORT_BATCH = 100
 
 private data class ParsedCacheEntry(
     val items: List<MediaItem>,
@@ -257,6 +261,10 @@ class MainActivity : ComponentActivity() {
             var message by rememberSaveable { mutableStateOf("") }
             var messageIsError by rememberSaveable { mutableStateOf(false) }
             var loading by remember { mutableStateOf(false) }
+            var importingFile by remember { mutableStateOf(false) }
+            var backupToImport by remember { mutableStateOf<PortableBackupData?>(null) }
+            var remainingImportedLinks by remember { mutableStateOf(emptyList<String>()) }
+            var importedParseInput by remember { mutableStateOf<String?>(null) }
             val mediaSaver = Saver<List<MediaItem>, String>(
                 save = { BiliApplication.gson.toJson(if (searchMode) emptyList<MediaItem>() else it) },
                 restore = { BiliApplication.gson.fromJson(it, object : TypeToken<List<MediaItem>>() {}.type) },
@@ -784,8 +792,8 @@ class MainActivity : ComponentActivity() {
                             gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null
                             sizeCache.clear(); audioCache.clear()
                         }
-                        val catalogs = links.mapMetadata { url ->
-                            if (NeteaseLink.isAllowed(url)) {
+                        suspend fun resolveLink(url: String): YoutubeCatalog {
+                            return if (NeteaseLink.isAllowed(url)) {
                                 val catalog = BiliApplication.netease.resolve(url)
                                 YoutubeCatalog(catalog.items, catalog.target, variants = catalog.variants, audio = catalog.audio)
                             } else if (XLink.short(url) || XLink.parse(url) != null) youtube.xPost(XLink.parse(url) ?: XLink.expand(url))
@@ -811,6 +819,22 @@ class MainActivity : ComponentActivity() {
                                 YoutubeCatalog((items + retained).distinctBy { it.id }, target, cursor)
                             }
                         }
+                        val partial = requestInput == importedParseInput
+                        val results = links.mapMetadata { url ->
+                            try {
+                                val catalog = resolveLink(url)
+                                if (partial && catalog.items.isEmpty() && catalog.more == null)
+                                    throw BiliException("链接指定的条目已不可用。")
+                                Result.success(catalog)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (!partial) throw e
+                                Result.failure(e)
+                            }
+                        }
+                        val catalogs = results.mapNotNull { it.getOrNull() }
+                        if (catalogs.isEmpty()) results.firstOrNull()?.getOrThrow()
                         if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
                         val resolved = catalogs.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.music }
                         if (resolved.isEmpty() && catalogs.none { it.more != null }) throw BiliException("没有找到可下载的内容。")
@@ -843,15 +867,21 @@ class MainActivity : ComponentActivity() {
                         val availableIds = resolved.filter { it.x?.available != false }.map { it.id }.toSet()
                         selected = oldSelection?.takeIf { it.isNotEmpty() }?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
                             ?: defaultSelected
-                        parseCache[requestKey] = ParsedCacheEntry(
-                            items = resolved,
-                            defaultSelected = defaultSelected,
-                            pages = resolvedPages,
-                            variants = sizeCache.toMap(),
-                            audio = audioCache.toMap(),
-                            cachedAtMs = System.currentTimeMillis(),
-                            sessionRevision = sessionRevision,
-                        )
+                        val failureCount = results.size - catalogs.size
+                        if (failureCount == 0) {
+                            parseCache[requestKey] = ParsedCacheEntry(
+                                items = resolved,
+                                defaultSelected = defaultSelected,
+                                pages = resolvedPages,
+                                variants = sizeCache.toMap(),
+                                audio = audioCache.toMap(),
+                                cachedAtMs = System.currentTimeMillis(),
+                                sessionRevision = sessionRevision,
+                            )
+                        } else {
+                            message = "已解析 ${catalogs.size} 条链接，$failureCount 条解析失败。"
+                            messageIsError = true
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -873,6 +903,153 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 parseJob = currentJob
+            }
+
+            fun parseImportedBatch(links: List<String>) {
+                if (links.isEmpty()) return
+                remainingImportedLinks = links.drop(LINKS_PER_IMPORT_BATCH)
+                switchSearchMode(false)
+                input = links.take(LINKS_PER_IMPORT_BATCH).joinToString("\n")
+                importedParseInput = input
+                navigateToTab(0)
+                scope.launch { s0.scrollToItem(0) }
+                parseLinks(forceRefresh = true)
+            }
+
+            fun createPortableSettings(): PortableSettings {
+                val downloadSettings = BiliApplication.engine.performanceSettings.value
+                return PortableSettings(
+                    theme = theme,
+                    accentColor = accent,
+                    listDensity = listDensity,
+                    fileNameTemplate = namingTemplate,
+                    network = BiliApplication.networkSettings.current,
+                    expandRelatedItems = expand,
+                    autoCollectionDirectory = autoCollectionDirectory,
+                    xSortByType = !xGrouped,
+                    saveNeteaseLyrics = saveNeteaseLyrics,
+                    embedNeteaseLyrics = embedNeteaseLyrics,
+                    downloadVideoSubtitles = downloadVideoSubtitles,
+                    biliDanmaku = biliDanmakuFormat,
+                    concurrentDownloads = downloadSettings.concurrentDownloads,
+                    taskSpeedLimitKbPerSecond = downloadSettings.taskSpeedLimitKbPerSecond,
+                )
+            }
+
+            fun saveNetworkSettings(settings: NetworkSettings) {
+                BiliApplication.networkSettings.save(settings)
+                BiliApplication.netease.clearNetworkCache()
+                invalidateParseCache()
+                sizeCache.clear(); audioCache.clear(); detailAttempt++
+            }
+
+            fun applyPortableSettings(settings: PortableSettings) {
+                prefs.edit()
+                    .putString("theme", settings.theme)
+                    .putString("accent", settings.accentColor)
+                    .putString("listDensity", settings.listDensity)
+                    .putString("filenameTemplate", settings.fileNameTemplate)
+                    .putBoolean("expandRelated", settings.expandRelatedItems)
+                    .putBoolean("xGrouped", !settings.xSortByType)
+                    .putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, settings.autoCollectionDirectory)
+                    .putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, settings.saveNeteaseLyrics)
+                    .putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, settings.embedNeteaseLyrics)
+                    .putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, settings.downloadVideoSubtitles)
+                    .putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, settings.biliDanmaku.setting)
+                    .apply()
+                theme = settings.theme
+                accent = settings.accentColor
+                listDensity = settings.listDensity
+                namingTemplate = settings.fileNameTemplate
+                namingDraft = namingTemplate
+                expand = settings.expandRelatedItems
+                xGrouped = !settings.xSortByType
+                autoCollectionDirectory = settings.autoCollectionDirectory
+                saveNeteaseLyrics = settings.saveNeteaseLyrics
+                embedNeteaseLyrics = settings.embedNeteaseLyrics
+                downloadVideoSubtitles = settings.downloadVideoSubtitles
+                biliDanmakuFormat = settings.biliDanmaku
+                BiliApplication.engine.configureDownloads {
+                    it.copy(
+                        concurrentDownloads = settings.concurrentDownloads,
+                        taskSpeedLimitKbPerSecond = settings.taskSpeedLimitKbPerSecond,
+                    )
+                }
+                saveNetworkSettings(settings.network)
+            }
+
+            fun transferFile(failure: String, action: suspend () -> Unit) {
+                if (importingFile) return
+                importingFile = true
+                failureKind = null
+                scope.launch {
+                    try {
+                        action()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalArgumentException) {
+                        message = e.message ?: failure
+                        messageIsError = true
+                    } catch (_: IOException) {
+                        message = failure
+                        messageIsError = true
+                    } catch (_: SecurityException) {
+                        message = failure
+                        messageIsError = true
+                    } finally {
+                        importingFile = false
+                    }
+                }
+            }
+
+            val linkFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) transferFile("无法读取链接文件。") {
+                    val links = withContext(Dispatchers.IO) {
+                        (contentResolver.openInputStream(uri) ?: throw IOException()).use(PortableBackup::readText)
+                    }
+                    if (links.isEmpty()) {
+                        message = "文件中没有可解析的链接。"
+                        messageIsError = true
+                    } else parseImportedBatch(links)
+                }
+            }
+            val importBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) transferFile("无法读取配置与清单文件。") {
+                    backupToImport = withContext(Dispatchers.IO) {
+                        (contentResolver.openInputStream(uri) ?: throw IOException()).use(PortableBackup::read)
+                    }
+                }
+            }
+            val exportBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                if (uri != null) transferFile("无法保存配置与清单。") {
+                    val settings = createPortableSettings()
+                    val entries = BiliApplication.store.entries.value
+                    withContext(Dispatchers.IO) {
+                        val backup = PortableBackup.create(settings, entries)
+                        (contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use { PortableBackup.write(it, backup) }
+                    }
+                    message = "已导出配置与清单。"
+                    messageIsError = false
+                }
+            }
+
+            backupToImport?.let { backup ->
+                PortableImportDialog(
+                    pendingCount = backup.pending.size,
+                    completedCount = backup.completed.size,
+                    onDismiss = { backupToImport = null },
+                    onImport = { parse, includeCompleted ->
+                        backupToImport = null
+                        applyPortableSettings(backup.settings)
+                        val links = if (includeCompleted) (backup.pending + backup.completed).distinct() else backup.pending
+                        if (parse && links.isNotEmpty()) {
+                            parseImportedBatch(links)
+                        } else {
+                            message = "已导入配置。"
+                            messageIsError = false
+                        }
+                    },
+                )
             }
 
             LaunchedEffect(componentState.ready, pendingComponent) {
@@ -1424,6 +1601,10 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onParse = { if (searchMode) searchNetease() else parseLinks() },
+                                        onImportLinkFile = { linkFilePicker.launch(arrayOf("text/plain", "application/octet-stream")) },
+                                        importingLinkFile = importingFile,
+                                        remainingImportedLinks = remainingImportedLinks.size,
+                                        onParseImportedBatch = { parseImportedBatch(remainingImportedLinks) },
                                         onPaste = {
                                             runCatching {
                                                 input = getSystemService(ClipboardManager::class.java)
@@ -1719,12 +1900,12 @@ class MainActivity : ComponentActivity() {
                                         BiliApplication.engine.configureDownloads { it.copy(taskSpeedLimitKbPerSecond = limit) }
                                     },
                                     onSaveNetworkSettings = { settings ->
-                                        BiliApplication.networkSettings.save(settings)
-                                        BiliApplication.netease.clearNetworkCache()
-                                        invalidateParseCache()
-                                        sizeCache.clear(); audioCache.clear(); detailAttempt++
+                                        saveNetworkSettings(settings)
                                         message = "网络设置已保存"; messageIsError = false
                                     },
+                                    transferringFiles = importingFile,
+                                    onExportBackup = { exportBackupPicker.launch("BiliDownload-backup.json") },
+                                    onImportBackup = { importBackupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                                     onPickDirectory = { picker.launch(null) },
                                     onResetDirectory = { directory = null; prefs.edit().remove("directory").apply() },
                                     onNamingDraftChange = { namingDraft = it },

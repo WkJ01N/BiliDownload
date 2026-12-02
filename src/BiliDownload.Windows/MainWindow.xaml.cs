@@ -306,6 +306,12 @@ public sealed partial class MainWindow : Window
         await ((HomePage)ContentFrame.Content).ReparseAsync(url, audio);
     }
 
+    internal Task OpenImportedLinksAsync(IReadOnlyList<string> links)
+    {
+        OpenHome();
+        return ((HomePage)ContentFrame.Content).ParseImportedLinksAsync(links);
+    }
+
     public void OpenQueue()
     {
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "queue");

@@ -89,6 +89,10 @@
                 <TextBlock Text="粘贴"/>
               </StackPanel>
             </Button>
+            <Button x:Name="ImportLinkFileButton" Content="导入链接文件（.txt）"
+                    Style="{StaticResource SaltTonalButtonStyle}" Click="ImportLinkFile_Click"/>
+            <Button x:Name="NextImportedLinksButton" Visibility="Collapsed"
+                    Style="{StaticResource SaltTonalButtonStyle}" Click="NextImportedLinks_Click"/>
             <Button x:Name="ClearButton" Style="{StaticResource SaltTonalButtonStyle}"
                     Visibility="Collapsed" Click="Clear_Click">
               <StackPanel Orientation="Horizontal" Spacing="6">

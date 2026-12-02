@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BiliDownload 配置与清单 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "settings", "links"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["theme", "accentColor", "listDensity", "fileNameTemplate", "network", "downloads"],
+      "properties": {
+        "theme": { "enum": ["Default", "Light", "Dark"] },
+        "accentColor": { "enum": ["Pink", "Blue", "Jade", "Amber", "Dynamic"] },
+        "listDensity": { "enum": ["Compact", "Standard", "Comfortable"] },
+        "fileNameTemplate": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "network": { "$ref": "#/$defs/network" },
+        "downloads": { "$ref": "#/$defs/downloads" }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pending", "completed"],
+      "properties": {
+        "pending": { "$ref": "#/$defs/sourceLinks" },
+        "completed": { "$ref": "#/$defs/sourceLinks" }
+      }
+    }
+  },
+  "$defs": {
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "proxyAddress", "neteaseRealIp"],
+      "properties": {
+        "mode": { "enum": ["System", "Disabled", "Custom"] },
+        "proxyAddress": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[ ]*(?:(?:[hH][tT][tT][pP]|[sS][oO][cC][kK][sS]5)://[^@%/\\s?#\\\\]+/?)?[ ]*$"
+        },
+        "neteaseRealIp": { "type": "string", "maxLength": 15, "pattern": "^[0-9. ]*$" }
+      },
+      "if": { "properties": { "mode": { "const": "Custom" } } },
+      "then": { "properties": { "proxyAddress": { "pattern": "://" } } }
+    },
+    "downloads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expandRelatedItems", "autoCollectionDirectory", "xSortByType", "saveNeteaseLyrics",
+        "embedNeteaseLyrics", "downloadVideoSubtitles", "biliDanmaku", "concurrentDownloads",
+        "taskSpeedLimitKbPerSecond"
+      ],
+      "properties": {
+        "expandRelatedItems": { "type": "boolean" },
+        "autoCollectionDirectory": { "type": "boolean" },
+        "xSortByType": { "type": "boolean" },
+        "saveNeteaseLyrics": { "type": "boolean" },
+        "embedNeteaseLyrics": { "type": "boolean" },
+        "downloadVideoSubtitles": { "type": "boolean" },
+        "biliDanmaku": { "enum": ["Disabled", "Xml", "Ass"] },
+        "concurrentDownloads": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "taskSpeedLimitKbPerSecond": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+      }
+    },
+    "sourceLinks": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "type": "string", "maxLength": 2048, "pattern": "^[hH][tT][tT][pP][sS]?://" },
+      "$comment": "客户端还会校验平台支持、链接参数和代理/IP 格式，并规范化和去重。"
+    }
+  }
+}

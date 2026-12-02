@@ -60,6 +60,11 @@ object AuthRecovery {
 
 object Links {
     private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
+    private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])")
+    internal fun urlCandidates(text: String): Sequence<String> =
+        pattern.findAll(text).map { it.value.trimEnd('.', ',', ')', ']') }
+    internal fun videoIdCandidates(text: String): Sequence<String> =
+        videoIds.findAll(text).map { "https://www.bilibili.com/video/${it.value}" }
     fun allowed(url: String): Boolean = runCatching {
         val uri = java.net.URI(url); val host = uri.host.orEmpty().lowercase()
         val defaultPort = when (uri.scheme) {
@@ -73,10 +78,9 @@ object Links {
     fun extract(text: String): List<String> = supported(text).filter(::allowed)
     internal fun biliCollection(url: String): BiliCollectionLink? = BiliCollectionLink.parse(url)
     fun supported(text: String): List<String> {
-        val links = pattern.findAll(text).map { it.value.trimEnd('.', ',', ')', ']') }.filter { allowed(it) || YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || NeteaseLink.isAllowed(it) }.distinct().toList()
+        val links = urlCandidates(text).filter { allowed(it) || YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || NeteaseLink.isAllowed(it) }.distinct().toList()
         if (links.isNotEmpty() || text.contains("://")) return links
-        return Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])").findAll(text)
-            .map { "https://www.bilibili.com/video/${it.value}" }.distinct().toList()
+        return videoIdCandidates(text).distinct().toList()
     }
     fun safeName(name: String) = name.replace(Regex("[\\p{Cntrl}<>:\"/\\\\|?*]"), "_").trim().trimEnd('.').take(100).ifBlank { "video" }
 }

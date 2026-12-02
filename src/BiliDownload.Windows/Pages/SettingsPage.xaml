@@ -649,6 +649,17 @@
               </StackPanel>
             </Border>
           </StackPanel>
+          <StackPanel>
+            <TextBlock Text="配置与清单" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}" Padding="18,14">
+              <controls:SaltWrapPanel HorizontalSpacing="10" VerticalSpacing="8">
+                <Button x:Name="ExportPortableBackupButton" Content="导出配置与待下载清单（JSON）"
+                        Style="{StaticResource SaltTonalButtonStyle}" Click="ExportPortableBackup_Click"/>
+                <Button x:Name="ImportPortableBackupButton" Content="导入配置与清单"
+                        Style="{StaticResource SaltTonalButtonStyle}" Click="ImportPortableBackup_Click"/>
+              </controls:SaltWrapPanel>
+            </Border>
+          </StackPanel>
         </StackPanel>
 
         <!-- TAB 4: Components & About -->

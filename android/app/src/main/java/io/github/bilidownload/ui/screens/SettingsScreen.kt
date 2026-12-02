@@ -26,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -124,6 +126,9 @@ internal fun SettingsScreen(
     onConcurrentDownloadsChange: (Int) -> Unit,
     onTaskSpeedLimitChange: (Int) -> Unit,
     onSaveNetworkSettings: (NetworkSettings) -> Unit,
+    transferringFiles: Boolean,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onPickDirectory: () -> Unit,
     onResetDirectory: () -> Unit,
     onNamingDraftChange: (String) -> Unit,
@@ -988,6 +993,23 @@ internal fun SettingsScreen(
                     }
                 }
 
+                item(key = "download_backup", contentType = "card") {
+                    SaltSectionTitle("配置与清单")
+                    SaltCard {
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_folder,
+                            title = "导出配置与待下载清单（JSON）",
+                            onClick = onExportBackup.takeUnless { transferringFiles },
+                        )
+                        SaltInsetDivider()
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_download,
+                            title = "导入配置与清单",
+                            onClick = onImportBackup.takeUnless { transferringFiles },
+                        )
+                    }
+                }
+
                 item(key = "download_behavior", contentType = "card") {
                     SaltSectionTitle("解析与剪贴板行为")
                     SaltCard {
@@ -1119,6 +1141,52 @@ internal fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun PortableImportDialog(
+    pendingCount: Int,
+    completedCount: Int,
+    onDismiss: () -> Unit,
+    onImport: (parse: Boolean, includeCompleted: Boolean) -> Unit,
+) {
+    var includeCompleted by remember(pendingCount, completedCount) {
+        mutableStateOf(pendingCount == 0 && completedCount > 0)
+    }
+    val hasLinks = pendingCount > 0 || includeCompleted
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = saltColors().card,
+        title = { Text("导入配置与清单") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("将更新本机的对应设置。")
+                Text("待下载链接 $pendingCount 条 · 已完成链接 $completedCount 条")
+                if (completedCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .toggleable(value = includeCompleted, role = Role.Checkbox, onValueChange = { includeCompleted = it })
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = includeCompleted, onCheckedChange = null)
+                        Text("包含已完成链接")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            SaltTextButton(onClick = { onImport(hasLinks, includeCompleted) }) {
+                Text(if (hasLinks) "导入并解析" else "导入配置")
+            }
+        },
+        dismissButton = {
+            SaltTextButton(onClick = onDismiss) { Text("取消") }
+            if (hasLinks) SaltTextButton(onClick = { onImport(false, false) }) { Text("仅导入配置") }
+        },
+    )
 }
 
 @Composable

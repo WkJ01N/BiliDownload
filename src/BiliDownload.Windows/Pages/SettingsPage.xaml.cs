@@ -44,28 +44,12 @@ public sealed partial class SettingsPage : Page
             "quality" => "画质 / 音质",
             _ => variable,
         }, "{" + variable + "}"));
-        NamingTemplate.Text = settings.FileNameTemplate;
         CloseBehaviorBox.SelectedValue = settings.CloseBehavior;
         DirectoryBox.Text = settings.DownloadDirectory;
         FfmpegBox.Text = settings.FfmpegPath;
         DetectSwitch.IsOn = settings.DetectOnActivate;
         MonitorSwitch.IsOn = settings.MonitorClipboard;
-        selectedTheme = settings.Theme;
-        selectedDensity = settings.EffectiveListDensity;
         AutoDownloadSwitch.IsOn = settings.AutoDownloadOnNotificationClick;
-        ExpandRelatedSwitch.IsOn = settings.ExpandRelatedItems;
-        AutoCollectionDirectorySwitch.IsOn = settings.AutoCollectionDirectory;
-        SaveNeteaseLyricsSwitch.IsOn = settings.SaveNeteaseLyrics;
-        EmbedNeteaseLyricsSwitch.IsOn = settings.EmbedNeteaseLyrics;
-        DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
-        BiliDanmakuBox.SelectedValue = Enum.IsDefined(settings.BiliDanmaku)
-            ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled);
-        ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
-        TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
-        NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
-        NetworkProxyAddressBox.Text = settings.EffectiveNetwork.ProxyAddress;
-        NetworkRealIpBox.Text = settings.EffectiveNetwork.NeteaseRealIp;
-        UpdateNetworkProxyAddressRow();
 
         var registryAutoStart = StartupManager.IsEnabled();
         var effectiveAutoStart = registryAutoStart || settings.AutoStartOnBoot;
@@ -78,12 +62,7 @@ public sealed partial class SettingsPage : Page
         StartMinimizedRow.Visibility = effectiveAutoStart ? Visibility.Visible : Visibility.Collapsed;
         UpdateAutoStartCaption(effectiveAutoStart);
 
-        selectedAccent = ThemeAccentHelper.Resolve(settings.AccentColor).Key;
-        SyncAccentSwatches();
-        UpdateCategoryTabs(animate: false);
-        UpdateThemeSegment(animate: false);
-        UpdateDensitySegment(animate: false);
-        UpdateNamingPreview();
+        SyncPortableControls(settings);
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
 
         App.Services.Notifications.RefreshStatus();
@@ -91,7 +70,6 @@ public sealed partial class SettingsPage : Page
         ComponentChoice.ItemsSource = App.Services.ComponentPackages;
         ComponentChoice.SelectedIndex = 0;
         RefreshComponents();
-        XLayout.SelectedIndex = settings.XSortByType ? 1 : 0;
         RefreshYoutubeAccount();
         RefreshNeteaseAccount();
 

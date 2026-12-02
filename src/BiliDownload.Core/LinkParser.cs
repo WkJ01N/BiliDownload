@@ -12,15 +12,24 @@ public static partial class LinkParser
 
     public static IReadOnlyList<Uri> Extract(string input) => ExtractSupported(input).Where(IsAllowed).ToArray();
 
-    public static IReadOnlyList<Uri> ExtractSupported(string input)
+    public static IReadOnlyList<Uri> ExtractSupported(string input) =>
+        EnumerateSupported(input).DistinctBy(uri => uri.AbsoluteUri).ToArray();
+
+    internal static IEnumerable<Uri> EnumerateSupported(string input)
     {
-        var links = Links().Matches(input).Select(m => m.Value.TrimEnd('.', ',', ';', ')', ']', '!', '?'))
-            .Select(value => Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri : null).OfType<Uri>()
-            .Where(u => IsAllowed(u) || YoutubeLink.Parse(u) != null || XLink.Parse(u) != null || XLink.IsShort(u)
-                        || NeteaseLink.Parse(u) != null || NeteaseLink.IsShort(u)).ToList();
-        if (links.Count == 0 && !input.Contains("://", StringComparison.Ordinal))
-            links.AddRange(VideoIds().Matches(input).Select(m => new Uri("https://www.bilibili.com/video/" + m.Value)));
-        return links.DistinctBy(u => u.AbsoluteUri).ToArray();
+        var found = false;
+        foreach (Match match in Links().Matches(input))
+        {
+            var value = match.Value.TrimEnd('.', ',', ';', ')', ']', '!', '?');
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) continue;
+            if (!IsAllowed(uri) && YoutubeLink.Parse(uri) == null && XLink.Parse(uri) == null && !XLink.IsShort(uri) &&
+                NeteaseLink.Parse(uri) == null && !NeteaseLink.IsShort(uri)) continue;
+            found = true;
+            yield return uri;
+        }
+        if (!found && !input.Contains("://", StringComparison.Ordinal))
+            foreach (Match match in VideoIds().Matches(input))
+                yield return new Uri("https://www.bilibili.com/video/" + match.Value);
     }
 
     public static bool IsAllowed(Uri uri) => uri.Scheme is "http" or "https" && uri.IsDefaultPort &&

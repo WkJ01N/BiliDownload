@@ -96,6 +96,10 @@ internal fun HomeScreen(
     onRefreshParse: () -> Unit = {},
     onLoadMore: () -> Unit,
     onParse: () -> Unit,
+    onImportLinkFile: () -> Unit,
+    importingLinkFile: Boolean,
+    remainingImportedLinks: Int,
+    onParseImportedBatch: () -> Unit,
     onPaste: () -> Unit,
     onSelectAll: () -> Unit,
     onSelectNone: () -> Unit,
@@ -243,6 +247,13 @@ internal fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SaltTextButton(
+                            enabled = !loading && !importingLinkFile,
+                            onClick = onImportLinkFile,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("导入链接文件（.txt）", style = MaterialTheme.typography.labelLarge)
+                        }
+                        SaltTextButton(
                             onClick = localAudio.unlock,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
@@ -264,6 +275,11 @@ internal fun HomeScreen(
                                     localAudio.editTags()
                                 })
                             }
+                        }
+                    }
+                    if (!search.active && remainingImportedLinks > 0) {
+                        SaltTextButton(enabled = !loading && !importingLinkFile, onClick = onParseImportedBatch) {
+                            Text("解析下一批（剩余 $remainingImportedLinks 条）")
                         }
                     }
                 }

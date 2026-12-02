@@ -461,6 +461,7 @@ public sealed partial class HomePage : Page
         if (!sameInput) { estimates.Clear(); audioTracks.Clear(); qualityReference = null; pages.Clear(); MoreButton.Visibility = Visibility.Collapsed; }
         clipboardMode = fromClipboard;
         Busy.IsActive = true; ParseButton.IsEnabled = Results.IsEnabled = DownloadButton.IsEnabled = false;
+        UpdateImportedLinkControls();
         if (RefreshParseButton != null) RefreshParseButton.IsEnabled = false;
         noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null;
         Notice.IsOpen = false; NoticeProgress.Visibility = Visibility.Collapsed; NoticeHost.Visibility = Visibility.Collapsed;
@@ -473,7 +474,24 @@ public sealed partial class HomePage : Page
         }
         try
         {
-            var catalogs = (await App.Services.Media.ResolveAsync(requestInput, ct)).ToList(); ct.ThrowIfCancellationRequested();
+            List<MediaCatalog> catalogs;
+            var failedLinks = 0;
+            Exception? firstFailure = null;
+            if (!fromClipboard && requestInput == importedBatchInput)
+            {
+                (catalogs, failedLinks, firstFailure) = await ResolveImportedLinksAsync(requestInput, ct);
+                if (catalogs.Count == 0 && firstFailure is not null)
+                {
+                    lastParseFailed = true;
+                    ShowImportedLinkFailures(failedLinks, firstFailure, InfoBarSeverity.Error);
+                    return null;
+                }
+            }
+            else
+            {
+                catalogs = (await App.Services.Media.ResolveAsync(requestInput, ct)).ToList();
+            }
+            ct.ThrowIfCancellationRequested();
             if (sameInput && selectedPlaylists.Length != 0)
             {
                 for (var i = 0; i < catalogs.Count; i++)
@@ -518,7 +536,8 @@ public sealed partial class HomePage : Page
             {
                 ResultActions.Visibility = Results.Visibility = Visibility.Visible;
             }
-            Results.ItemsSource = items.Select(i => new ResultRow(i, NameFor(i))).ToArray(); ResultTitle.Text = $"找到 {items.Length} 个条目"; lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = false;
+            var rows = items.Select(i => new ResultRow(i, NameFor(i))).ToArray();
+            Results.ItemsSource = rows; ResultTitle.Text = $"找到 {items.Length} 个条目"; lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = failedLinks > 0;
             if (!string.IsNullOrWhiteSpace(requestInput) && App.Services.Settings.LastParsedInput != requestInput)
             {
                 try { App.Services.SaveSettings(App.Services.Settings with { LastParsedInput = requestInput }); } catch { }
@@ -529,7 +548,8 @@ public sealed partial class HomePage : Page
             var defaultIds = items.Where(i => i.X?.Available != false && (targets.Contains(i.Id) || selected.Contains(i.Id))).Select(i => i.Id).ToList();
             if (!fromClipboard && defaultIds.Count == 0 && items[0].YoutubeId == null && items[0].X == null) defaultIds.Add(items[0].Id);
             var effectiveSelection = previousIds is { Count: > 0 } ? previousIds : defaultIds.ToHashSet();
-            foreach (var item in items.Where(i => i.X?.Available != false && effectiveSelection.Contains(i.Id))) Results.SelectedItems.Add(Results.Items.Cast<ResultRow>().First(r => r.Id == item.Id));
+            foreach (var row in rows.Where(r => r.Item.X?.Available != false && effectiveSelection.Contains(r.Id)))
+                Results.SelectedItems.Add(row);
             PutParseCache(requestKey, new ParsedCacheEntry(
                 items,
                 defaultIds.ToArray(),
@@ -544,6 +564,8 @@ public sealed partial class HomePage : Page
             else QualityBox.ItemsSource = null;
             SyncActiveCacheSnapshot();
             DownloadButton.IsEnabled = reference != null;
+            if (firstFailure is not null)
+                ShowImportedLinkFailures(failedLinks, firstFailure, InfoBarSeverity.Warning);
             return catalogs;
         }
         catch (OperationCanceledException) { return null; }
@@ -557,7 +579,16 @@ public sealed partial class HomePage : Page
         }
         finally
         {
-            if (ReferenceEquals(parsing, current)) { parsing = null; ParseButtonLabel.Text = "解析链接"; Busy.IsActive = false; ParseButton.IsEnabled = Results.IsEnabled = RetryButton.IsEnabled = true; if (RefreshParseButton != null) RefreshParseButton.IsEnabled = true; Estimate_Changed(this, null!); }
+            if (ReferenceEquals(parsing, current))
+            {
+                parsing = null;
+                ParseButtonLabel.Text = "解析链接";
+                Busy.IsActive = false;
+                ParseButton.IsEnabled = Results.IsEnabled = RetryButton.IsEnabled = true;
+                if (RefreshParseButton != null) RefreshParseButton.IsEnabled = true;
+                UpdateImportedLinkControls();
+                Estimate_Changed(this, null!);
+            }
         }
     }
 

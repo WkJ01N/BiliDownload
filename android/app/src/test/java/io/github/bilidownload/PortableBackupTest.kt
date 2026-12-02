@@ -1,0 +1,148 @@
+package io.github.bilidownload
+
+import com.google.gson.Gson
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+class PortableBackupTest {
+    private val crossPlatformJson = """
+        {
+          "schemaVersion": 1,
+          "settings": {
+            "theme": "Dark", "accentColor": "Jade", "listDensity": "Compact",
+            "fileNameTemplate": "{artist} - {name}",
+            "network": {"mode": "Custom", "proxyAddress": "http://proxy.example:8080", "neteaseRealIp": "114.114.114.114"},
+            "downloads": {
+              "expandRelatedItems": true, "autoCollectionDirectory": true, "xSortByType": true,
+              "saveNeteaseLyrics": true, "embedNeteaseLyrics": true, "downloadVideoSubtitles": true,
+              "biliDanmaku": "Ass", "concurrentDownloads": 3, "taskSpeedLimitKbPerSecond": 512
+            }
+          },
+          "links": {
+            "pending": ["https://www.bilibili.com/video/BV1xx411c7mD?p=2", "https://music.163.com/song?id=42"],
+            "completed": ["https://x.com/i/status/123/photo/2", "https://music.youtube.com/watch?v=dQw4w9WgXcQ"]
+          }
+        }
+    """.trimIndent()
+
+    @Test fun windowsFixtureRoundTripsWithAllFields() {
+        val any = read(crossPlatformJson)
+        with(any.settings) {
+            assertEquals("Dark", theme)
+            assertEquals("Jade", accentColor)
+            assertEquals("Compact", listDensity)
+            assertEquals("{artist} - {name}", fileNameTemplate)
+            assertEquals(ProxyMode.Custom, network.mode)
+            assertEquals("http://proxy.example:8080", network.proxyAddress)
+            assertEquals("114.114.114.114", network.neteaseRealIp)
+            assertTrue(expandRelatedItems && autoCollectionDirectory && xSortByType && saveNeteaseLyrics &&
+                embedNeteaseLyrics && downloadVideoSubtitles)
+            assertEquals(BiliDanmakuFormat.Ass, biliDanmaku)
+            assertEquals(3, concurrentDownloads)
+            assertEquals(512, taskSpeedLimitKbPerSecond)
+        }
+        assertEquals(listOf("https://www.bilibili.com/video/BV1xx411c7mD?p=2", "https://music.163.com/song?id=42"), any.pending)
+        assertEquals(listOf("https://x.com/i/status/123/photo/2", "https://music.youtube.com/watch?v=dQw4w9WgXcQ"), any.completed)
+        val encoded = encode(any)
+        assertEquals(encoded, encode(read("\ufeff$encoded")))
+    }
+
+    @Test fun exportOmitsTaskMetadataTrackingAndCanceledEntries() {
+        val settings = read(crossPlatformJson).settings
+        val normal = MediaItem("task-secret", "title-secret", "part-secret", "video", 1, "BV1xx411c7mD", 1, 0, 2,
+            cover = "cover-secret", sourceUrl = "https://www.bilibili.com/video/BV1xx411c7mD?p=2&SESSDATA=bili-secret")
+        val legacy = Gson().fromJson("""{"sourceUrl":"https://music.163.com/#/song?id=42&MUSIC_U=netease-secret"}""",
+            MediaItem::class.java)
+        val credential = Gson().fromJson("""{"sourceUrl":"https://name:password-secret@x.com/i/status/123"}""",
+            MediaItem::class.java)
+        val publicX = normal.copy(x = XContent("123", "handle-secret", "key-secret", "image", ".jpg", null,
+            emptyList(), false, 0.0))
+        val data = PortableBackup.create(settings, listOf(
+            DownloadEntry("id-secret", normal, 80, uri = "content://local-key-secret"),
+            DownloadEntry("duplicate", normal, 80, state = "Paused"),
+            DownloadEntry("legacy", legacy, 80, state = "Failed"),
+            DownloadEntry("credential", credential, 80, state = "Failed"),
+            DownloadEntry("publicX", publicX, 80, state = "Completed"),
+            DownloadEntry("canceled", normal.copy(bvid = "BV2xx411c7mD"), 80, state = "Canceled"),
+        ))
+        assertEquals(listOf("https://www.bilibili.com/video/BV1xx411c7mD?p=2", "https://music.163.com/song?id=42"), data.pending)
+        assertEquals(listOf("https://x.com/i/status/123/photo/2"), data.completed)
+        val json = encode(data)
+        for (nonPortable in listOf("secret", "cookie", "SESSDATA", "MUSIC_U", "BV2xx411c7mD", "content://", "outputFileName")) {
+            assertFalse(nonPortable, json.contains(nonPortable, ignoreCase = true))
+        }
+    }
+
+    @Test fun rejectsCorruptCredentialsAndUnsupportedVersions() {
+        for (bad in listOf(
+            "{", crossPlatformJson + "{}", crossPlatformJson.dropLast(2) + ",}\n}",
+            crossPlatformJson.replace("1,", "1.0,"),
+            crossPlatformJson.replace("1,", "1, \"schemaVersion\": 1,"),
+            crossPlatformJson.replace("1,", "2,"),
+            crossPlatformJson.replace("\"Jade\"", "\"Invalid\""),
+            crossPlatformJson.replace("\"Dark\"", "\"Dark\", \"cookie\": \"private\""),
+            crossPlatformJson.replace("512", "-1"),
+            crossPlatformJson.replace("true", "\"true\""),
+            crossPlatformJson.replace("http://proxy.example", "http://username:password@proxy.example"),
+            crossPlatformJson.replace("114.114.114.114", "999.114.114.114"),
+            crossPlatformJson.replace("www.bilibili.com", "other.example"),
+            crossPlatformJson.replace("www.bilibili.com", "name:password@www.bilibili.com"),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { read(bad) }
+        }
+        val duplicateLinks = List(1001) { "\"https://www.bilibili.com/video/av1\"" }.joinToString(",")
+        assertThrows(IllegalArgumentException::class.java) {
+            read(crossPlatformJson.replace(Regex("\\\"pending\\\": \\[.*?]"), "\"pending\": [$duplicateLinks]"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PortableBackup.read(ByteArray(5 * 1024 * 1024 + 1).inputStream())
+        }
+    }
+
+    @Test fun textTrimsCommentsCanonicalizesLinksAndDeduplicates() {
+        val lines = """
+            # https://www.bilibili.com/video/av2
+
+            BV1xx411c7mD
+            https://m.bilibili.com/video/BV1xx411c7mD?p=1&tracking=gone
+            分享 https://youtu.be/dQw4w9WgXcQ?si=tracking https://music.163.com/#/song?id=42&userid=12。
+            https://space.bilibili.com/123/favlist?fid=4 https://www.bilibili.com/medialist/detail/ml4
+            https://twitter.com/alice/statuses/123/video/2?s=24
+            https://www.bilibili.com/bangumi/play/md0012
+            https://b23.tv/shortToken?tracking=gone https://163cn.tv/netToken https://t.co/other
+            https://name:password@music.163.com/song?id=43
+            https://live.bilibili.com/1337 https://bilibili.com.other.example/video/av5
+        """.trimIndent()
+        val expected = listOf(
+            "https://www.bilibili.com/video/BV1xx411c7mD", "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.163.com/song?id=42", "https://www.bilibili.com/medialist/detail/ml4",
+            "https://x.com/i/status/123/video/2", "https://www.bilibili.com/bangumi/media/md12",
+            "https://b23.tv/shortToken", "https://163cn.tv/netToken", "https://t.co/other",
+        )
+        assertEquals(expected, PortableBackup.readText("\ufeff$lines".byteInputStream()))
+        assertEquals(expected, PortableBackup.readText("\ufeff$lines".byteInputStream(Charsets.UTF_16LE)))
+        assertEquals(expected, PortableBackup.readText("\ufeff$lines".byteInputStream(Charsets.UTF_16BE)))
+        assertEquals(emptyList<String>(), PortableBackup.readText("# comment\n  \n".byteInputStream()))
+    }
+
+    @Test fun textGuardsFileSizeEncodingAndDistinctLinkCount() {
+        val distinct = (1..101).joinToString("\n") { "https://www.bilibili.com/video/av$it" }
+        assertThrows(IllegalArgumentException::class.java) { PortableBackup.readText(distinct.byteInputStream()) }
+        val repeated = "https://www.bilibili.com/video/av1\n".repeat(101)
+        assertEquals(1, PortableBackup.readText(repeated.byteInputStream()).size)
+        assertThrows(IllegalArgumentException::class.java) {
+            PortableBackup.readText(ByteArray(1024 * 1024 + 1).inputStream())
+        }
+        assertThrows(IllegalArgumentException::class.java) { PortableBackup.readText(byteArrayOf(0xc0.toByte()).inputStream()) }
+    }
+
+    private fun read(text: String): PortableBackupData = PortableBackup.read(text.byteInputStream())
+
+    private fun encode(data: PortableBackupData): String = ByteArrayOutputStream().apply {
+        PortableBackup.write(this, data)
+    }.toString("UTF-8")
+}
