@@ -47,11 +47,19 @@ class DownloadEngine(private val context: Context) {
     suspend fun pause(id: String, canceled: Boolean = false) {
         running[id]?.cancelAndJoin()
         BiliApplication.store.update(id) { if (it.state == "Completed") it else it.copy(state = if(canceled) "Canceled" else "Paused", message = if(canceled) "已取消" else "已暂停") }
-        if(canceled && BiliApplication.store.get(id)?.state == "Canceled") {
-            File(context.cacheDir, "downloads/$id").deleteRecursively()
-            if (BiliApplication.store.get(id)?.item?.let { it.youtubeId != null || it.x != null } == true) BiliApplication.youtube.clean(id)
-        }
+        if (canceled) BiliApplication.store.get(id)?.takeIf { it.state == "Canceled" }?.let { discardCanceledCache(it) }
         finishDocuments(id)
+    }
+
+    internal suspend fun stopBatch(ids: Set<String>) {
+        val jobs = ids.mapNotNull(running::get).distinct()
+        jobs.forEach { it.cancel() }
+        jobs.joinAll()
+    }
+
+    internal suspend fun discardCanceledCache(entry: DownloadEntry) {
+        File(context.cacheDir, "downloads/${entry.id}").deleteRecursively()
+        if (entry.item.youtubeId != null || entry.item.x != null) BiliApplication.youtube.clean(entry.id)
     }
     suspend fun run(id: String, notify: (DownloadEntry) -> Unit) {
         try { runEntry(id, notify) }
@@ -95,7 +103,9 @@ class DownloadEngine(private val context: Context) {
                 BiliApplication.store.updateProgress(id, state, progress, message)?.let(notify)
             }
             val directory = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
+            var published = false
             fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
+                published = true
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
                 BiliApplication.store.update(id) {
                     it.copy(state = "Completed", progress = 1f, message = "下载完成", uri = uri.toString(),
@@ -224,15 +234,17 @@ class DownloadEngine(private val context: Context) {
                 throw e
             }
             catch (e: Exception) {
-                if (BiliApplication.store.get(id)?.state == "Completed") return@coroutineScope
+                if (published || BiliApplication.store.get(id)?.state == "Completed") return@coroutineScope
                 if(!currentCoroutineContext().isActive) { update("Paused", message = "已暂停，可继续"); throw CancellationException("下载已停止", e) }
                 update("Failed", message = if(e is BiliException) e.message.orEmpty() else if(e is IOException) "网络或文件写入失败，请检查网络、空间和目录权限。" else "媒体处理失败，请重试或更换画质。")
-                BiliApplication.store.update(id) { it.copy(failureKind = (e as? BiliException)?.kind?.name) }
+                BiliApplication.store.update(id) {
+                    if (it.state == "Failed") it.copy(failureKind = (e as? BiliException)?.kind?.name) else it
+                }
             }
             finally {
                 metricTicker.cancel()
                 transfer.finish()
-                if (BiliApplication.store.get(id)?.state == "Completed") {
+                if (published || BiliApplication.store.get(id)?.state == "Completed") {
                     directory.deleteRecursively()
                     if (entry.item.youtubeId != null) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
                 }

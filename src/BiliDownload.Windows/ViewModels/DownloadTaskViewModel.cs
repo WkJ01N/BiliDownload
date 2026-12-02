@@ -120,7 +120,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 
     public void SetSelectionMode(bool enabled)
     {
-        if (selectionMode == enabled && (!enabled || !isSelected)) return;
+        if (selectionMode == enabled) return;
         selectionMode = enabled;
         if (!enabled) isSelected = false;
         PropertyChanged?.Invoke(this, new(nameof(SelectionCheckboxVisibility)));

@@ -301,6 +301,8 @@ class MainActivity : ComponentActivity() {
             var detailAttempt by remember { mutableIntStateOf(0) }
             var removeIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
             var deleteLocalFiles by remember { mutableStateOf(false) }
+            var confirmClearCompleted by rememberSaveable { mutableStateOf(false) }
+            var queueBatchInProgress by remember { mutableStateOf(false) }
             fun askRemove(ids: Set<String>) {
                 deleteLocalFiles = false
                 removeIds = ids
@@ -350,7 +352,18 @@ class MainActivity : ComponentActivity() {
             val listStates = remember(s0, s1, s2, s3) { listOf(s0, s1, s2, s3) }
             val entriesSize by BiliApplication.store.entriesSize.collectAsStateWithLifecycle()
             val completedIds by BiliApplication.store.completedIds.collectAsStateWithLifecycle()
+            val completedRows by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
+
+            var queueQuery by rememberSaveable { mutableStateOf("") }
+            var completedQuery by rememberSaveable { mutableStateOf("") }
+            var queuePlatform by rememberSaveable { mutableStateOf(QueuePlatform.All) }
+            var completedPlatform by rememberSaveable { mutableStateOf(QueuePlatform.All) }
+            val queueSearch = remember { QueueSearch() }
+            val completedSearch = remember { QueueSearch() }
+            val visibleCompleted = remember(completedRows, completedQuery, completedPlatform) {
+                completedSearch.filter(completedRows, completedQuery, completedPlatform)
+            }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
             var selectedCompleted by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
@@ -452,11 +465,47 @@ class MainActivity : ComponentActivity() {
             }
 
             fun retryTask(entry: DownloadEntry) {
+                if (queueBatchInProgress) return
                 val needsParser = entry.item.youtubeId != null || entry.item.x?.let { it.document == null } == true
                 if (needsParser && !components.state.value.ready) requestComponent("task", entry.id)
                 else runCatching { DownloadActions.schedule(this@MainActivity, entry) }.onFailure {
                     message = "无法开始任务，请重试。"
                     messageIsError = true
+                }
+            }
+
+            fun applyQueueBatch(action: QueueBatchAction, ids: Set<String>? = null) {
+                if (queueBatchInProgress) return
+                val targets = action.targets(BiliApplication.store.entries.value, ids)
+                if (targets.isEmpty()) return
+                val targetIds = targets.mapTo(HashSet()) { it.id }
+                val restarts = action == QueueBatchAction.Continue || action == QueueBatchAction.Retry
+                if (restarts && !components.state.value.ready && targets.any {
+                        it.item.youtubeId != null || it.item.x?.let { x -> x.document == null } == true
+                    }) {
+                    pendingComponent = Bundle().apply {
+                        putString("operation", "queue_batch")
+                        putString("action", action.name)
+                        putStringArrayList("tasks", ArrayList(targetIds))
+                    }
+                    return
+                }
+                queueBatchInProgress = true
+                scope.launch {
+                    try {
+                        val unscheduled = DownloadActions.applyBatch(this@MainActivity, action, targetIds)
+                        if (unscheduled > 0) {
+                            message = "有 $unscheduled 个任务未能启动，请重试。"
+                            messageIsError = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        message = "批量操作失败，请重试。"
+                        messageIsError = true
+                    } finally {
+                        queueBatchInProgress = false
+                    }
                 }
             }
 
@@ -666,6 +715,11 @@ class MainActivity : ComponentActivity() {
                 when (pending.getString("operation")) {
                     "task" -> pending.getString("task")?.let(BiliApplication.store::get)
                         ?.takeIf { it.state == "Failed" || it.state == "Paused" }?.let(::retryTask)
+                    "queue_batch" -> {
+                        val action = QueueBatchAction.entries.firstOrNull { it.name == pending.getString("action") }
+                        val ids = pending.getStringArrayList("tasks")?.toSet()
+                        if (action != null && !ids.isNullOrEmpty()) applyQueueBatch(action, ids)
+                    }
                     "parse" -> if (input == pending.getString("input")) parseLinks(pending.getBoolean("audio"))
                     "details" -> if (parsedInput == pending.getString("input") && media.isNotEmpty()) {
                         failureKind = null; message = ""; messageIsError = false; detailAttempt++
@@ -749,6 +803,23 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     sizeLoading = false
                 }
+            }
+
+            if (confirmClearCompleted) {
+                AlertDialog(
+                    onDismissRequest = { confirmClearCompleted = false },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = saltColors().card,
+                    title = { Text("清空全部记录") },
+                    text = { Text("将清空全部已完成记录，已下载的本地文件会保留。") },
+                    confirmButton = {
+                        SaltTextButton(onClick = {
+                            confirmClearCompleted = false
+                            applyQueueBatch(QueueBatchAction.ClearCompleted)
+                        }) { Text("清空记录", color = saltColors().error) }
+                    },
+                    dismissButton = { SaltTextButton(onClick = { confirmClearCompleted = false }) { Text("取消") } },
+                )
             }
 
             if (removeIds.isNotEmpty()) {
@@ -1233,17 +1304,27 @@ class MainActivity : ComponentActivity() {
 
                                 1, 2 -> {
                                     val isCompletedTab = activeTab == 2
-                                    val scopedEntries by (if (isCompletedTab) {
-                                        BiliApplication.store.completedEntries
-                                    } else {
-                                        BiliApplication.store.queueEntries
-                                    }).collectAsStateWithLifecycle()
+                                    val scopedEntries = if (isCompletedTab) completedRows
+                                        else BiliApplication.store.queueEntries.collectAsStateWithLifecycle().value
+                                    val visible = if (isCompletedTab) visibleCompleted else remember(scopedEntries, queueQuery, queuePlatform) {
+                                        queueSearch.filter(scopedEntries, queueQuery, queuePlatform)
+                                    }
                                     val downloadMetrics = if (isCompletedTab) null else
                                         BiliApplication.engine.downloadMetrics.collectAsStateWithLifecycle()
                                     QueueScreen(
                                         completedOnly = isCompletedTab,
                                         listState = listStates[activeTab],
                                         entries = scopedEntries,
+                                        visible = visible,
+                                        query = if (isCompletedTab) completedQuery else queueQuery,
+                                        platform = if (isCompletedTab) completedPlatform else queuePlatform,
+                                        onQueryChange = { if (isCompletedTab) completedQuery = it else queueQuery = it },
+                                        onPlatformChange = { if (isCompletedTab) completedPlatform = it else queuePlatform = it },
+                                        batchInProgress = queueBatchInProgress,
+                                        onBatchAction = { action ->
+                                            if (action == QueueBatchAction.ClearCompleted) confirmClearCompleted = true
+                                            else applyQueueBatch(action)
+                                        },
                                         downloadMetrics = downloadMetrics,
                                         listDensity = listDensity,
                                         selectionMode = isCompletedTab && completedSelectionMode,
@@ -1538,19 +1619,19 @@ class MainActivity : ComponentActivity() {
                     ) { modeState ->
                         when (modeState) {
                             "Batch" -> {
-                                val batchCompletedEntries by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
-                                val allIds = remember(batchCompletedEntries) {
-                                    batchCompletedEntries.mapTo(mutableSetOf()) { it.id }
-                                }
+                                val allIds = remember(visibleCompleted) { visibleCompleted.mapTo(HashSet()) { it.id } }
+                                val selectedVisible = remember(selectedCompleted, allIds) { selectedCompleted.intersect(allIds) }
+                                val allSelected = allIds.isNotEmpty() && selectedVisible.size == allIds.size
                                 SaltBatchActionBar(
-                                    selectedCount = selectedCompleted.size,
-                                    allSelected = allIds.isNotEmpty() && selectedCompleted.size == allIds.size,
+                                    selectedCount = selectedVisible.size,
+                                    allSelected = allSelected,
+                                    selectAllEnabled = allIds.isNotEmpty(),
                                     onToggleSelectAll = {
-                                        selectedCompleted = if (selectedCompleted.size == allIds.size) emptySet() else allIds
+                                        selectedCompleted = if (allSelected) selectedCompleted - allIds else selectedCompleted + allIds
                                     },
                                     onBatchShare = {
                                         try {
-                                            val chosen = batchCompletedEntries.filter { it.id in selectedCompleted && !it.uri.isNullOrBlank() }
+                                            val chosen = visibleCompleted.filter { it.id in selectedVisible && !it.uri.isNullOrBlank() }
                                             val uris = ArrayList(chosen.map { Uri.parse(it.uri) })
                                             if (uris.size == 1) {
                                                 val single = chosen.first()
@@ -1587,7 +1668,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onBatchDelete = {
-                                        if (selectedCompleted.isNotEmpty()) askRemove(selectedCompleted)
+                                        if (selectedVisible.isNotEmpty()) askRemove(selectedVisible)
                                     },
                                     onExit = {
                                         completedSelectionMode = false

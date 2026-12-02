@@ -118,9 +118,40 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
     }
     @Synchronized fun update(id: String, change: (DownloadEntry) -> DownloadEntry) { get(id)?.let { put(change(it)) } }
 
+    @Synchronized internal fun applyBatch(action: QueueBatchAction, ids: Set<String>? = null): List<DownloadEntry> {
+        ensureLoadedLocked()
+        val targets = action.targets(mutable.value, ids)
+        applyBatchLocked(targets.associate { it.id to action.replacement(it) })
+        return targets
+    }
+
+    @Synchronized internal fun restoreUnscheduled(entries: List<DownloadEntry>) {
+        ensureLoadedLocked()
+        val queued = mutable.value.filter { it.state == "Queued" }.mapTo(HashSet()) { it.id }
+        applyBatchLocked(entries.filter { it.id in queued }.associateBy { it.id })
+    }
+
+    private fun applyBatchLocked(updates: Map<String, DownloadEntry?>) {
+        if (updates.isEmpty()) return
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            for ((id, entry) in updates) {
+                if (entry != null) persistLocked(entry)
+                else database.delete("tasks", "id = ?", arrayOf(id))
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        for ((id, entry) in updates) if (entry == null) lastPersistedAt.remove(id)
+        mutable.value = mutable.value.mapNotNull { if (it.id in updates) updates[it.id] else it }
+    }
+
     @Synchronized fun updateProgress(id: String, state: String, progress: Float?, message: String): DownloadEntry? {
         ensureLoadedLocked()
         val current = mutable.value.firstOrNull { it.id == id } ?: return null
+        if (!QueueBatchAction.Pause.accepts(current.state)) return null
         val updated = current.copy(state = state, progress = progress ?: current.progress, message = message)
         if (updated == current) return updated
         val now = android.os.SystemClock.uptimeMillis()

@@ -13,6 +13,10 @@ import java.util.concurrent.ConcurrentHashMap
 object DownloadActions {
     fun schedule(context: Context, entry: DownloadEntry) {
         BiliApplication.store.put(entry.copy(state = "Queued", message = "等待下载", failureKind = null))
+        startScheduledJob(context, entry)
+    }
+
+    private fun startScheduledJob(context: Context, entry: DownloadEntry) {
         if(entry.waitsForAttachments(BiliApplication.store.entries.value)) return
         if(Build.VERSION.SDK_INT >= 34) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
@@ -23,6 +27,40 @@ object DownloadActions {
                 .setExtras(PersistableBundle().apply { putString("entry", entry.id) }).build()
             if(scheduler.schedule(info) != JobScheduler.RESULT_SUCCESS) throw BiliException("系统未接受下载任务，请保持应用可见后重试。")
         } else context.startForegroundService(Intent(context, DownloadForegroundService::class.java).putExtra("entry", entry.id))
+    }
+
+    internal suspend fun applyBatch(context: Context, action: QueueBatchAction, ids: Set<String>): Int = withContext(NonCancellable + Dispatchers.IO) {
+        val store = BiliApplication.store
+        val targets = store.applyBatch(action, ids)
+        when (action) {
+            QueueBatchAction.Pause -> {
+                val pausedIds = targets.mapTo(HashSet()) { it.id }
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val scheduler = context.getSystemService(JobScheduler::class.java)
+                    scheduler.allPendingJobs.filter { it.extras.getString("entry") in pausedIds }
+                        .forEach { scheduler.cancel(it.id) }
+                }
+                BiliApplication.engine.stopBatch(pausedIds)
+            }
+            QueueBatchAction.Continue, QueueBatchAction.Retry -> {
+                val unscheduled = mutableListOf<DownloadEntry>()
+                val failedIds = HashSet<String>()
+                for (entry in targets.asReversed().sortedBy { !it.xDestination?.dependencies.isNullOrEmpty() }) {
+                    if (entry.xDestination?.dependencies.orEmpty().any { it in failedIds } ||
+                        runCatching { startScheduledJob(context, entry) }.isFailure) {
+                        unscheduled += entry
+                        failedIds += entry.id
+                    }
+                }
+                if (unscheduled.isNotEmpty()) store.restoreUnscheduled(unscheduled)
+                return@withContext unscheduled.size
+            }
+            QueueBatchAction.ClearCanceled -> {
+                targets.forEach { BiliApplication.engine.discardCanceledCache(it) }
+            }
+            QueueBatchAction.ClearCompleted -> Unit
+        }
+        0
     }
     suspend fun pause(context: Context, id: String, canceled: Boolean = false) {
         if(Build.VERSION.SDK_INT >= 34) context.getSystemService(JobScheduler::class.java).allPendingJobs

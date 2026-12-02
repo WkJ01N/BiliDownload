@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -884,6 +885,7 @@ fun SaltTextField(
     minLines: Int = 1,
     maxLines: Int = Int.MAX_VALUE,
     showClear: Boolean = false,
+    singleLine: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -925,10 +927,12 @@ fun SaltTextField(
                     onValueChange = onValueChange,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
+                    singleLine = singleLine,
                     minLines = minLines,
                     maxLines = maxLines,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(if (singleLine) Modifier.semantics { contentDescription = placeholder } else Modifier)
                         .onFocusChanged { focused = it.isFocused },
                 )
             }
@@ -1393,7 +1397,7 @@ fun SaltAnimatedAlertBanner(
 fun SaltEmptyState(
     @DrawableRes iconRes: Int,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -1421,11 +1425,9 @@ fun SaltEmptyState(
                 )
             }
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (!actionLabel.isNullOrBlank() && onAction != null) {
                 Spacer(Modifier.height(4.dp))
                 SaltTonalButton(
@@ -2083,6 +2085,7 @@ fun SaltFloatingNavBar(
 fun SaltBatchActionBar(
     selectedCount: Int,
     allSelected: Boolean,
+    selectAllEnabled: Boolean = true,
     onToggleSelectAll: () -> Unit,
     onBatchShare: () -> Unit,
     onBatchDelete: () -> Unit,
@@ -2128,7 +2131,7 @@ fun SaltBatchActionBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            SaltIconButton(onClick = onToggleSelectAll, modifier = Modifier.size(38.dp)) {
+            SaltIconButton(onClick = onToggleSelectAll, enabled = selectAllEnabled, modifier = Modifier.size(38.dp)) {
                 Icon(
                     painter = painterResource(R.drawable.ic_select_all),
                     contentDescription = if (allSelected) "取消全选" else "全选",

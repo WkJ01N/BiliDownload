@@ -7,23 +7,35 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using BiliDownload_Windows.ViewModels;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using BiliDownload_Windows.Services;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace BiliDownload_Windows.Pages;
 
 public sealed partial class QueuePage : Page
 {
     private bool completed;
-    private readonly ObservableCollection<DownloadTaskViewModel> rows = new();
+    private readonly VisibleRows rows = new();
+    private readonly Dictionary<Guid, DownloadTaskViewModel> knownRows = new();
+    private readonly Dictionary<Guid, (DownloadTaskData Task, string Text)> searchIndex = new();
+    private readonly DispatcherQueueTimer searchDelay;
+    private DownloadTaskData[] pageTasks = [];
+    private QueueFilter filter = new(null, QueuePlatform.All);
+    private string query = "";
+    private QueuePlatform platform = QueuePlatform.All;
     private bool smoke;
     private bool selectionMode;
+    private bool changingSelection;
+    private bool applyingBatch;
     private int refreshQueued;
     private CancellationTokenSource? noticeCts;
 
     public void ShowSmokeState(DownloadState state)
     {
         smoke = true;
-        rows.Clear();
         var item = new MediaItem("video:smoke", "响应式界面验证：这是一条较长的视频标题，用于检查窄窗口中的文字换行和操作菜单", "第一部分  下载后可复制文件、打开文件夹或播放", "", MediaKind.Video, 1, "BV1xx411c7mD", 1, 0, 1, "https://www.bilibili.com/");
         var task = new DownloadTaskData(Guid.NewGuid(), item, 80, "", state, state == DownloadState.Completed ? 100 : 42,
             state == DownloadState.Failed ? "请求受限，可登录或稍后重试" : state.ToString(),
@@ -31,41 +43,34 @@ public sealed partial class QueuePage : Page
         {
             Transfer = state == DownloadState.Downloading ? new DownloadTelemetry(4.2 * 1024 * 1024, TimeSpan.FromSeconds(12)) : null
         };
-        rows.Add(new(task));
-        Empty.Visibility = Visibility.Collapsed;
-        if (completed)
-        {
-            ActiveBadge.Visibility = Visibility.Collapsed;
-            CompletedCountText.Text = $"已完成 {(state == DownloadState.Completed ? 1 : 0)}";
-            BatchSelectButton.Visibility = state == DownloadState.Completed ? Visibility.Visible : Visibility.Collapsed;
-        }
-        else
-        {
-            ActiveBadge.Visibility = Visibility.Visible;
-            ActiveCountText.Text = $"进行中 {(state is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging ? 1 : 0)}";
-            CompletedCountText.Text = "队列 1";
-            BatchSelectButton.Visibility = Visibility.Collapsed;
-        }
+        pageTasks = [task];
+        ApplyVisibleRows(reset: true);
+        UpdateBatchActions();
     }
 
     public QueuePage()
     {
+        searchDelay = DispatcherQueue.CreateTimer();
+        searchDelay.Interval = TimeSpan.FromMilliseconds(120);
+        searchDelay.IsRepeating = false;
+        searchDelay.Tick += (_, _) => ApplyFilters();
         InitializeComponent();
         Tasks.ItemsSource = rows;
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         Loaded += (_, _) => { App.Services.Queue.Changed += Refresh; Refresh(); };
-        Unloaded += (_, _) => { App.Services.Queue.Changed -= Refresh; noticeCts?.Cancel(); };
+        Unloaded += (_, _) => { App.Services.Queue.Changed -= Refresh; noticeCts?.Cancel(); searchDelay.Stop(); };
         ActualThemeChanged += (_, _) => { foreach (var row in rows) row.RefreshTheme(); };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         completed = e.Parameter as string == "completed";
-        selectionMode = false;
+        SetSelectionMode(false);
         PageTitle.Text = completed ? "已完成" : "下载队列";
-        EmptyTitle.Text = completed ? "暂无已完成内容" : "暂无下载任务";
-        EmptySubtitle.Text = completed ? "内容下载并处理完成后，可在此批量管理、复制文件、打开目录或直接播放" : "未完成的下载任务会显示在这里，完成后自动归入「已完成」";
-        UpdateBatchChrome();
+        ActiveBadge.Visibility = completed ? Visibility.Collapsed : Visibility.Visible;
+        PauseAllMenuItem.Visibility = ResumeAllMenuItem.Visibility = RetryFailedMenuItem.Visibility = ClearCanceledMenuItem.Visibility =
+            completed ? Visibility.Collapsed : Visibility.Visible;
+        ClearCompletedMenuItem.Visibility = completed ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
     }
 
@@ -79,91 +84,172 @@ public sealed partial class QueuePage : Page
     {
         Interlocked.Exchange(ref refreshQueued, 0);
         if (smoke) return;
-        var all = App.Services.Queue.Snapshot();
-        var items = all.Where(t => completed ? t.State == DownloadState.Completed : t.State != DownloadState.Completed).ToArray();
+        pageTasks = App.Services.Queue.Snapshot()
+            .Where(task => completed == (task.State == DownloadState.Completed)).ToArray();
+        var ids = pageTasks.Select(task => task.Id).ToHashSet();
+        foreach (var id in knownRows.Keys.Where(id => !ids.Contains(id)).ToArray())
+        {
+            knownRows[id].SelectionChanged -= Row_SelectionChanged;
+            knownRows.Remove(id);
+        }
+        foreach (var id in searchIndex.Keys.Where(id => !ids.Contains(id)).ToArray()) searchIndex.Remove(id);
+        if (pageTasks.Length == 0 && selectionMode) SetSelectionMode(false);
+        ApplyVisibleRows(reset: false);
+        UpdateBatchActions();
+    }
 
-        if (completed)
-        {
-            ActiveBadge.Visibility = Visibility.Collapsed;
-            CompletedCountText.Text = $"已完成 {items.Length}";
-            BatchSelectButton.Visibility = items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
-        else
-        {
-            ActiveBadge.Visibility = Visibility.Visible;
-            ActiveCountText.Text = $"进行中 {items.Count(t => t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging)}";
-            CompletedCountText.Text = $"队列 {items.Length}";
-            BatchSelectButton.Visibility = Visibility.Collapsed;
-        }
+    private void TaskSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        searchDelay.Stop();
+        searchDelay.Start();
+    }
 
-        foreach (var row in rows.Where(r => items.All(i => i.Id != r.Data.Id)).ToArray())
+    private void PlatformChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton { Tag: string value } || !Enum.TryParse<QueuePlatform>(value, out var selected)) return;
+        platform = selected;
+        UpdatePlatformChips();
+        ApplyFilters();
+    }
+
+    private void UpdatePlatformChips()
+    {
+        foreach (var chip in PlatformChips.Children.OfType<ToggleButton>())
+            chip.IsChecked = Equals(chip.Tag, platform.ToString());
+    }
+
+    private void ApplyFilters()
+    {
+        searchDelay.Stop();
+        query = TaskSearchBox.Text.Trim();
+        filter = new QueueFilter(query, platform);
+        ApplyVisibleRows(reset: true);
+    }
+
+    private bool MatchesFilter(DownloadTaskData task)
+    {
+        if (query.Length == 0) return filter.Matches(task);
+        if (!searchIndex.TryGetValue(task.Id, out var indexed) ||
+            indexed.Task.Item != task.Item || indexed.Task.AudioOutput?.Track.Tags != task.AudioOutput?.Track.Tags ||
+            indexed.Task.FilePath != task.FilePath || indexed.Task.OutputFileName != task.OutputFileName ||
+            indexed.Task.FinalFileName != task.FinalFileName)
         {
-            row.SelectionChanged -= Row_SelectionChanged;
-            rows.Remove(row);
+            indexed = (task, QueueFilter.SearchText(task));
+            searchIndex[task.Id] = indexed;
         }
-        for (var i = 0; i < items.Length; i++)
+        return filter.Matches(QueueFilter.PlatformOf(task), indexed.Text);
+    }
+
+    private void ApplyVisibleRows(bool reset)
+    {
+        var visible = pageTasks.Where(MatchesFilter).ToArray();
+        var next = new DownloadTaskViewModel[visible.Length];
+        for (var index = 0; index < visible.Length; index++)
         {
-            var row = rows.FirstOrDefault(r => r.Data.Id == items[i].Id);
-            if (row == null)
+            var task = visible[index];
+            if (!knownRows.TryGetValue(task.Id, out var row))
             {
-                row = new(items[i]);
+                row = new DownloadTaskViewModel(task);
                 row.SelectionChanged += Row_SelectionChanged;
                 row.SetSelectionMode(completed && selectionMode);
-                rows.Insert(i, row);
+                knownRows.Add(task.Id, row);
             }
-            else
-            {
-                row.Update(items[i]);
-                row.SetSelectionMode(completed && selectionMode);
-            }
+            else row.Update(task);
+            next[index] = row;
         }
-        Empty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (completed && items.Length == 0 && selectionMode) selectionMode = false;
+
+        if (!rows.SequenceEqual(next))
+        {
+            if (reset || Math.Abs(rows.Count - next.Length) > 32) rows.ReplaceAll(next);
+            else ReconcileVisibleRows(next);
+        }
+
+        CompletedCountText.Text = completed ? $"已完成 {visible.Length}" : $"队列 {visible.Length}";
+        if (!completed)
+            ActiveCountText.Text = $"进行中 {visible.Count(task => QueueBatch.CanApply(task, QueueBatchAction.PauseAll))}";
+        var hasFilters = query.Length > 0 || platform != QueuePlatform.All;
+        Empty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Tasks.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Tasks.Visibility = visible.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        EmptyTitle.Text = hasFilters
+            ? (completed ? "没有符合筛选条件的记录" : "没有符合筛选条件的任务")
+            : (completed ? "暂无已完成内容" : "暂无下载任务");
+        EmptySubtitle.Visibility = hasFilters ? Visibility.Collapsed : Visibility.Visible;
+        EmptySubtitle.Text = completed ? "下载完成的内容会显示在这里" : "下载完成后会自动归入「已完成」";
+        EmptyAction.Content = hasFilters ? "清除筛选" : "去解析链接";
         UpdateBatchChrome();
     }
 
-    private void Row_SelectionChanged(object? sender, EventArgs e) => UpdateBatchChrome();
+    private void ReconcileVisibleRows(IReadOnlyList<DownloadTaskViewModel> next)
+    {
+        var retained = next.ToHashSet();
+        for (var index = rows.Count - 1; index >= 0; index--)
+        {
+            if (!retained.Contains(rows[index])) rows.RemoveAt(index);
+        }
+        for (var index = 0; index < next.Count; index++)
+        {
+            if (index < rows.Count && ReferenceEquals(rows[index], next[index])) continue;
+            var existing = rows.IndexOf(next[index]);
+            if (existing >= 0) rows.Move(existing, index);
+            else rows.Insert(index, next[index]);
+        }
+    }
+
+    private void SetSelectionMode(bool enabled)
+    {
+        selectionMode = enabled;
+        foreach (var row in knownRows.Values) row.SetSelectionMode(enabled);
+        UpdateBatchChrome();
+    }
+
+    private void Row_SelectionChanged(object? sender, EventArgs e)
+    {
+        if (!changingSelection) UpdateBatchChrome();
+    }
 
     private void UpdateBatchChrome()
     {
-        var wasVisible = BatchBar.Visibility == Visibility.Visible;
-        if (!completed || !selectionMode)
-        {
-            if (wasVisible) UiMotion.AnimateHide(BatchBar, toOffsetY: -4, durationMs: 160);
-            BatchSelectButton.Content = "批量选择";
-            foreach (var row in rows) row.SetSelectionMode(false);
-            return;
-        }
-        foreach (var row in rows) row.SetSelectionMode(true);
-        if (!wasVisible) UiMotion.AnimateReveal(BatchBar, fromOffsetY: -6, durationMs: 200);
-        BatchSelectButton.Content = "退出多选";
+        BatchSelectButton.Visibility = completed && pageTasks.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BatchSelectButton.IsEnabled = rows.Count > 0 || selectionMode;
+        BatchSelectButton.Content = selectionMode ? "退出多选" : "批量选择";
+        BatchBar.Visibility = completed && selectionMode ? Visibility.Visible : Visibility.Collapsed;
+        if (!selectionMode) return;
+
         var count = rows.Count(r => r.IsSelected);
         SelectedCountText.Text = $"已选 {count} 项";
+        SelectAllButton.IsEnabled = count < rows.Count;
+        SelectNoneButton.IsEnabled = count > 0;
         BatchCopyButton.IsEnabled = count > 0;
         BatchRemoveButton.IsEnabled = count > 0;
     }
 
     private void BatchSelect_Click(object sender, RoutedEventArgs e)
     {
-        if (!completed || rows.Count == 0) return;
-        selectionMode = !selectionMode;
-        UpdateBatchChrome();
+        if (completed && (rows.Count > 0 || selectionMode)) SetSelectionMode(!selectionMode);
     }
 
     private void BatchExit_Click(object sender, RoutedEventArgs e)
     {
-        selectionMode = false;
-        UpdateBatchChrome();
+        SetSelectionMode(false);
     }
 
     private void SelectAll_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var row in rows) row.IsSelected = true;
+        SetSelectedRows(rows, true);
     }
 
     private void SelectNone_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var row in rows) row.IsSelected = false;
+        SetSelectedRows(rows, false);
+    }
+
+    private void SetSelectedRows(IEnumerable<DownloadTaskViewModel> targets, bool selected)
+    {
+        changingSelection = true;
+        try { foreach (var row in targets) row.IsSelected = selected; }
+        finally { changingSelection = false; }
+        UpdateBatchChrome();
     }
 
     private void Tasks_ItemClick(object sender, ItemClickEventArgs e)
@@ -204,7 +290,77 @@ public sealed partial class QueuePage : Page
         await ConfirmRemoveAsync(targets);
     }
 
-    private void GoHome_Click(object sender, RoutedEventArgs e) => App.Main.OpenHome();
+    private void EmptyAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (query.Length == 0 && platform == QueuePlatform.All)
+        {
+            App.Main.OpenHome();
+            return;
+        }
+        TaskSearchBox.Text = "";
+        platform = QueuePlatform.All;
+        UpdatePlatformChips();
+        ApplyFilters();
+    }
+
+    private void UpdateBatchActions()
+    {
+        PauseAllMenuItem.IsEnabled = !completed && CanApply(QueueBatchAction.PauseAll);
+        ResumeAllMenuItem.IsEnabled = !completed && CanApply(QueueBatchAction.ResumeAll);
+        RetryFailedMenuItem.IsEnabled = !completed && CanApply(QueueBatchAction.RetryFailed);
+        ClearCanceledMenuItem.IsEnabled = !completed && CanApply(QueueBatchAction.ClearCanceled);
+        ClearCompletedMenuItem.IsEnabled = completed && CanApply(QueueBatchAction.ClearCompleted);
+        BatchActionsButton.IsEnabled = !applyingBatch && (PauseAllMenuItem.IsEnabled || ResumeAllMenuItem.IsEnabled ||
+            RetryFailedMenuItem.IsEnabled || ClearCanceledMenuItem.IsEnabled || ClearCompletedMenuItem.IsEnabled);
+    }
+
+    private bool CanApply(QueueBatchAction action) => pageTasks.Any(task => QueueBatch.CanApply(task, action));
+
+    private async void QueueBatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (applyingBatch || sender is not MenuFlyoutItem { Tag: string tag } ||
+            !Enum.TryParse<QueueBatchAction>(tag, out var action) || !CanApply(action)) return;
+        applyingBatch = true;
+        UpdateBatchActions();
+        try
+        {
+            if (action == QueueBatchAction.ClearCompleted)
+            {
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "清空全部记录",
+                    Content = new TextBlock { Text = "将清空全部已完成记录，已下载的本地文件会保留。", TextWrapping = TextWrapping.Wrap },
+                    PrimaryButtonText = "清空记录",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+            }
+
+            var count = await App.Services.Queue.ApplyBatchAsync(action);
+            if (count == 0) return;
+            var message = action switch
+            {
+                QueueBatchAction.PauseAll => $"已暂停 {count} 项任务。",
+                QueueBatchAction.ResumeAll => $"已继续 {count} 项任务。",
+                QueueBatchAction.RetryFailed => $"已重试 {count} 项失败任务。",
+                QueueBatchAction.ClearCanceled => $"已清理 {count} 条取消记录。",
+                _ => $"已清空 {count} 条已完成记录。"
+            };
+            Show(message, InfoBarSeverity.Success);
+        }
+        catch (Exception)
+        {
+            Show("批量操作未能完成，请重试。", InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            applyingBatch = false;
+            Refresh();
+        }
+    }
+
     private static DownloadTaskData Item(object sender) => ((DownloadTaskViewModel)((FrameworkElement)sender).Tag).Data;
     private async void Pause_Click(object sender, RoutedEventArgs e) => await Change(sender, DownloadState.Paused);
     private async void Resume_Click(object sender, RoutedEventArgs e) => await Change(sender, DownloadState.Queued);
@@ -269,10 +425,7 @@ public sealed partial class QueuePage : Page
             }
         }
         if (selectionMode && targets.Count > 1)
-        {
-            selectionMode = false;
-            UpdateBatchChrome();
-        }
+            SetSelectionMode(false);
         if (failedAny) Show("部分记录移除失败，请重试。", InfoBarSeverity.Error);
         else if (fileFailures > 0) Show($"记录已移除，有 {fileFailures} 个本地文件正在使用或无权删除。", InfoBarSeverity.Warning);
         else if (deleteFiles && fileTargets > 0) Show("记录与所选本地文件已删除。", InfoBarSeverity.Success);
@@ -858,4 +1011,16 @@ public sealed partial class QueuePage : Page
 
     private void Show(string text, InfoBarSeverity severity) =>
         UiMotion.ShowAnimatedNotice(NoticeHost, Notice, NoticeProgress, text, severity, hasActions: false, noticeCts, c => noticeCts = c);
+
+    private sealed class VisibleRows : ObservableCollection<DownloadTaskViewModel>
+    {
+        public void ReplaceAll(IReadOnlyList<DownloadTaskViewModel> next)
+        {
+            Items.Clear();
+            foreach (var row in next) Items.Add(row);
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+    }
 }

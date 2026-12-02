@@ -24,22 +24,48 @@ public sealed class TaskStore
         while (reader.Read()) if (JsonSerializer.Deserialize<DownloadTaskData>(reader.GetString(0)) is { } item) list.Add(item);
         return list;
     }
-    public async Task SaveAsync(DownloadTaskData item)
+    public Task SaveAsync(DownloadTaskData item) => SaveBatchAsync([item]);
+
+    internal async Task SaveBatchAsync(IReadOnlyList<DownloadTaskData> items)
     {
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
             using var db = Open(); using var cmd = db.CreateCommand();
+            using var transaction = items.Count > 1 ? db.BeginTransaction() : null;
+            cmd.Transaction = transaction;
             cmd.CommandText = "INSERT INTO tasks(id,data) VALUES($id,$data) ON CONFLICT(id) DO UPDATE SET data=$data";
-            cmd.Parameters.AddWithValue("$id", item.Id.ToString());
-            cmd.Parameters.AddWithValue("$data", JsonSerializer.Serialize(item));
-            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            var id = cmd.Parameters.Add("$id", SqliteType.Text);
+            var data = cmd.Parameters.Add("$data", SqliteType.Text);
+            foreach (var item in items)
+            {
+                id.Value = item.Id.ToString();
+                data.Value = JsonSerializer.Serialize(item);
+                cmd.ExecuteNonQuery();
+            }
+            transaction?.Commit();
         }
         finally { gate.Release(); }
     }
-    public async Task DeleteAsync(Guid id) {
-        await gate.WaitAsync();
-        try { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "DELETE FROM tasks WHERE id=$id"; cmd.Parameters.AddWithValue("$id", id.ToString()); cmd.ExecuteNonQuery(); }
+    public Task DeleteAsync(Guid id) => DeleteBatchAsync([id]);
+
+    internal async Task DeleteBatchAsync(IReadOnlyList<Guid> ids)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            using var db = Open(); using var cmd = db.CreateCommand();
+            using var transaction = ids.Count > 1 ? db.BeginTransaction() : null;
+            cmd.Transaction = transaction;
+            cmd.CommandText = "DELETE FROM tasks WHERE id=$id";
+            var id = cmd.Parameters.Add("$id", SqliteType.Text);
+            foreach (var item in ids)
+            {
+                id.Value = item.ToString();
+                cmd.ExecuteNonQuery();
+            }
+            transaction?.Commit();
+        }
         finally { gate.Release(); }
     }
 }

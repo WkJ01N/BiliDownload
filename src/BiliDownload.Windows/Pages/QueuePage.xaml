@@ -3,8 +3,18 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:vm="using:BiliDownload_Windows.ViewModels"
       xmlns:controls="using:BiliDownload_Windows.Controls">
+  <Page.Resources>
+    <Style x:Key="PlatformChipStyle" TargetType="ToggleButton">
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Padding" Value="10,3"/>
+      <Setter Property="CornerRadius" Value="15"/>
+      <Setter Property="FontSize" Value="12"/>
+    </Style>
+  </Page.Resources>
   <Grid Padding="24,14,24,20" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -29,16 +39,48 @@
       </StackPanel>
     </Grid>
 
-    <Grid x:Name="NoticeHost" Grid.Row="1" Visibility="Collapsed" CornerRadius="12">
+    <StackPanel Grid.Row="1" Spacing="8">
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="TaskSearchBox" CornerRadius="9" MinWidth="0" PlaceholderText="搜索标题、歌手或文件名"
+                 AutomationProperties.AutomationId="TaskSearchBox" AutomationProperties.Name="搜索标题、歌手或文件名"
+                 TextChanged="TaskSearch_TextChanged"/>
+        <Button x:Name="BatchActionsButton" Grid.Column="1" Content="批量操作" Style="{StaticResource SaltCompactButtonStyle}"
+                VerticalAlignment="Stretch" AutomationProperties.AutomationId="QueueBatchActionsButton" IsEnabled="False">
+          <Button.Flyout>
+            <MenuFlyout>
+              <MenuFlyoutItem x:Name="PauseAllMenuItem" Text="暂停全部" Tag="PauseAll" Click="QueueBatch_Click"/>
+              <MenuFlyoutItem x:Name="ResumeAllMenuItem" Text="继续全部" Tag="ResumeAll" Click="QueueBatch_Click"/>
+              <MenuFlyoutItem x:Name="RetryFailedMenuItem" Text="重试全部失败" Tag="RetryFailed" Click="QueueBatch_Click"/>
+              <MenuFlyoutItem x:Name="ClearCanceledMenuItem" Text="清理已取消任务" Tag="ClearCanceled" Click="QueueBatch_Click"/>
+              <MenuFlyoutItem x:Name="ClearCompletedMenuItem" Text="清空全部记录" Tag="ClearCompleted"
+                              Visibility="Collapsed" Click="QueueBatch_Click"/>
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+      </Grid>
+      <controls:SaltWrapPanel x:Name="PlatformChips" HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="按平台筛选">
+        <ToggleButton Content="全部" Tag="All" IsChecked="True" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="B 站" Tag="Bilibili" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="YouTube" Tag="YouTube" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="网易云" Tag="Netease" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+        <ToggleButton Content="X" Tag="X" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
+      </controls:SaltWrapPanel>
+    </StackPanel>
+
+    <Grid x:Name="NoticeHost" Grid.Row="2" Visibility="Collapsed" CornerRadius="12">
       <InfoBar x:Name="Notice" IsOpen="False" CornerRadius="12"/>
       <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
     </Grid>
 
-    <Border x:Name="BatchBar" Grid.Row="2" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10">
+    <Border x:Name="BatchBar" Grid.Row="3" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10">
       <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
         <TextBlock x:Name="SelectedCountText" Text="已选 0 项" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
-        <Button Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
-        <Button Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
+        <Button x:Name="SelectAllButton" Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
+        <Button x:Name="SelectNoneButton" Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
         <Button x:Name="BatchCopyButton" Content="复制文件" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchCopy_Click"/>
         <Button x:Name="BatchRemoveButton" Content="批量删除" Style="{StaticResource SaltDangerCompactButtonStyle}" Click="BatchRemove_Click"/>
         <Button Content="完成" Style="{StaticResource SaltPillAccentCompactButtonStyle}" Click="BatchExit_Click"/>
@@ -46,18 +88,18 @@
     </Border>
 
     <!-- Empty State Card -->
-    <Border x:Name="Empty" Grid.Row="3" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top" Margin="0,8,0,0">
+    <Border x:Name="Empty" Grid.Row="4" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top" Margin="0,8,0,0">
       <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="16,28">
         <Border Width="56" Height="56" CornerRadius="28" Background="{ThemeResource SaltAccentSoftBackgroundBrush}" HorizontalAlignment="Center">
           <FontIcon Glyph="&#xE896;" FontSize="24" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
         </Border>
         <TextBlock x:Name="EmptyTitle" Text="暂无下载任务" Style="{StaticResource SaltCardTitleStyle}" HorizontalAlignment="Center"/>
         <TextBlock x:Name="EmptySubtitle" Text="未完成的下载任务会显示在这里，完成后自动归入「已完成」" Style="{StaticResource SaltCaptionStyle}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
-        <Button Content="去解析链接" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Center" Margin="0,6,0,0" Click="GoHome_Click"/>
+        <Button x:Name="EmptyAction" Content="去解析链接" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Center" Margin="0,6,0,0" Click="EmptyAction_Click"/>
       </StackPanel>
     </Border>
 
-    <ListView x:Name="Tasks" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick" HorizontalContentAlignment="Stretch">
+    <ListView x:Name="Tasks" Grid.Row="4" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick" HorizontalContentAlignment="Stretch">
       <ListView.ItemContainerTransitions>
         <TransitionCollection>
           <AddDeleteThemeTransition/>

@@ -112,6 +112,13 @@ internal fun QueueScreen(
     completedOnly: Boolean,
     listState: LazyListState,
     entries: List<DownloadEntry>,
+    visible: List<DownloadEntry>,
+    query: String,
+    platform: QueuePlatform,
+    onQueryChange: (String) -> Unit,
+    onPlatformChange: (QueuePlatform) -> Unit,
+    batchInProgress: Boolean,
+    onBatchAction: (QueueBatchAction) -> Unit,
     downloadMetrics: State<Map<String, DownloadTelemetry>>?,
     listDensity: String,
     selectionMode: Boolean,
@@ -134,9 +141,7 @@ internal fun QueueScreen(
     onGoHome: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val visible = remember(entries, completedOnly) {
-        entries.filter { if (completedOnly) it.state == "Completed" else it.state != "Completed" }
-    }
+    val hasFilter = query.isNotBlank() || platform != QueuePlatform.All
     val activeCount = remember(visible, completedOnly) {
         if (completedOnly) 0 else visible.count { it.state in ActiveTaskStates }
     }
@@ -169,6 +174,9 @@ internal fun QueueScreen(
                 Text(
                     text = if (completedOnly) "已完成" else "下载队列",
                     style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +184,7 @@ internal fun QueueScreen(
                     if (completedOnly) {
                         SaltStatusBadge("共 ${visible.size} 项", if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
                         SaltAnimatedAction(
-                            visible = visible.isNotEmpty(),
+                            visible = selectionMode || visible.isNotEmpty(),
                             startSpacing = 6.dp,
                         ) {
                             SaltTonalButton(
@@ -213,21 +221,48 @@ internal fun QueueScreen(
                         Spacer(Modifier.width(6.dp))
                         SaltStatusBadge("队列 ${visible.size}", BadgeTone.Neutral)
                     }
+                    Spacer(Modifier.width(4.dp))
+                    QueueBatchMenu(completedOnly, entries, batchInProgress, onBatchAction)
+                }
+            }
+        }
+
+        item(key = "filters", contentType = "filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                SaltTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = "搜索标题、歌手或文件名",
+                    maxLines = 1,
+                    showClear = true,
+                    singleLine = true,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (option in QueuePlatform.entries) {
+                        FilterChip(
+                            selected = platform == option,
+                            onClick = { onPlatformChange(option) },
+                            label = { Text(option.label) },
+                            shape = RoundedCornerShape(18.dp),
+                        )
+                    }
                 }
             }
         }
 
         if (visible.isEmpty()) {
             item(key = "empty", contentType = "empty") {
-                Box(modifier = Modifier.animateItem()) {
-                    SaltEmptyState(
-                        iconRes = if (completedOnly) R.drawable.ic_complete else R.drawable.ic_download,
-                        title = if (completedOnly) "暂无已完成内容" else "暂无下载任务",
-                        subtitle = if (completedOnly) "下载并处理完成的内容会显示在这里" else "未完成的下载任务会显示在这里，完成后自动归入「已完成」",
-                        actionLabel = "去解析链接",
-                        onAction = onGoHome,
-                    )
-                }
+                SaltEmptyState(
+                    iconRes = if (completedOnly) R.drawable.ic_complete else R.drawable.ic_download,
+                    title = when {
+                        hasFilter && completedOnly -> "没有符合筛选条件的记录"
+                        hasFilter -> "没有符合筛选条件的任务"
+                        completedOnly -> "暂无已完成内容"
+                        else -> "暂无下载任务"
+                    },
+                    actionLabel = if (hasFilter) "清除筛选" else "去解析链接",
+                    onAction = if (hasFilter) ({ onQueryChange(""); onPlatformChange(QueuePlatform.All) }) else onGoHome,
+                )
             }
         }
 
@@ -294,7 +329,7 @@ internal fun QueueScreen(
             }
 
             SaltCard(
-                modifier = cardModifier.animateItem(),
+                modifier = cardModifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                 highlighted = isSelected,
             ) {
                 when (listDensity) {
@@ -372,6 +407,34 @@ internal fun QueueScreen(
                         onRemove = { onRemove(entry.id) },
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueBatchMenu(completedOnly: Boolean, entries: List<DownloadEntry>, busy: Boolean,
+                           onBatchAction: (QueueBatchAction) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val states = remember(entries) { entries.mapTo(HashSet()) { it.state } }
+    val actions = if (completedOnly) listOf(QueueBatchAction.ClearCompleted) else listOf(
+        QueueBatchAction.Pause, QueueBatchAction.Continue, QueueBatchAction.Retry, QueueBatchAction.ClearCanceled,
+    )
+    Box {
+        SaltIconButton(
+            onClick = { expanded = true },
+            enabled = !busy && actions.any { action -> states.any(action::accepts) },
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "批量操作")
+        }
+        DropdownMenu(expanded = expanded && !busy, onDismissRequest = { expanded = false }) {
+            for (action in actions) {
+                DropdownMenuItem(
+                    text = { Text(action.label) },
+                    enabled = states.any(action::accepts),
+                    onClick = { expanded = false; onBatchAction(action) },
+                )
             }
         }
     }

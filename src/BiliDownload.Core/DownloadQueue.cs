@@ -103,17 +103,16 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
     public async Task SetStateAsync(Guid id, DownloadState state)
     {
-        DownloadTaskData data; int revision;
+        int revision;
         lock (sync)
         {
             if (!tasks.TryGetValue(id, out var old)) return;
             if (old.State == DownloadState.Completed) return;
             if (state == DownloadState.Queued && old.State is not (DownloadState.Paused or DownloadState.Failed)) return;
-            revision = ++revisions[id];
-            if (running.Remove(id, out var token)) token.Cancel();
-            data = old with { State = state, Transfer = null, FailureKind = null, Message = state switch { DownloadState.Paused => "已暂停", DownloadState.Canceled => "已取消", _ => "等待下载" } };
-            tasks[id] = data; waitingForAttachments.Remove(id);
+            var data = InState(old, state);
             store.SaveAsync(data).GetAwaiter().GetResult();
+            (revision, var active) = ChangeStateLocked(data);
+            active?.Cancel();
             if (state != DownloadState.Queued) WakeDocuments(id);
         }
         Changed?.Invoke();
@@ -126,13 +125,84 @@ public sealed class DownloadQueue : IAsyncDisposable
             try
             {
                 bool canceled; lock (sync) canceled = tasks.TryGetValue(id, out var current) && current.State == DownloadState.Canceled;
-                var directory = Path.Combine(cache, id.ToString("N"));
-                if (canceled && Directory.Exists(directory))
-                    try { Directory.Delete(directory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                if (canceled) DeleteCache(id);
             }
             finally { execution.Release(); }
         }
     }
+
+    public Task<int> ApplyBatchAsync(QueueBatchAction action) => Task.Run(async () =>
+    {
+        var removals = new List<(Guid Id, SemaphoreSlim Execution)>();
+        int count;
+        lock (sync)
+        {
+            var eligible = tasks.Values.Where(task => QueueBatch.CanApply(task, action)).ToArray();
+            count = eligible.Length;
+            if (count == 0) return 0;
+            var cancellations = new List<CancellationTokenSource>();
+
+            if (action is QueueBatchAction.ClearCanceled or QueueBatchAction.ClearCompleted)
+            {
+                store.DeleteBatchAsync(eligible.Select(task => task.Id).ToArray()).GetAwaiter().GetResult();
+                foreach (var task in eligible)
+                {
+                    var (execution, active) = DetachTaskLocked(task.Id);
+                    removals.Add((task.Id, execution));
+                    if (active != null) cancellations.Add(active);
+                }
+                foreach (var task in eligible) WakeDocuments(task.Id);
+            }
+            else
+            {
+                var state = action == QueueBatchAction.PauseAll ? DownloadState.Paused : DownloadState.Queued;
+                var updated = eligible.OrderBy(task => task.CreatedAt).Select(task => InState(task, state)).ToArray();
+                store.SaveBatchAsync(updated).GetAwaiter().GetResult();
+                foreach (var task in updated)
+                {
+                    var (_, active) = ChangeStateLocked(task);
+                    if (active != null) cancellations.Add(active);
+                }
+                // Publish every new revision before a worker can resume or wake a dependent task.
+                foreach (var task in updated)
+                {
+                    if (state == DownloadState.Queued) channel.Writer.TryWrite((task.Id, revisions[task.Id]));
+                    else WakeDocuments(task.Id);
+                }
+            }
+
+            foreach (var active in cancellations) active.Cancel();
+        }
+
+        Changed?.Invoke();
+        foreach (var (id, execution) in removals)
+        {
+            await execution.WaitAsync();
+            try { DeleteCache(id); }
+            finally { execution.Release(); }
+        }
+
+        return count;
+    });
+
+    private static DownloadTaskData InState(DownloadTaskData task, DownloadState state) => task with
+    {
+        State = state,
+        Transfer = null,
+        FailureKind = null,
+        Message = state switch { DownloadState.Paused => "已暂停", DownloadState.Canceled => "已取消", _ => "等待下载" }
+    };
+
+    private (int Revision, CancellationTokenSource? Active) ChangeStateLocked(DownloadTaskData task)
+    {
+        var id = task.Id;
+        var revision = ++revisions[id];
+        tasks[id] = task;
+        waitingForAttachments.Remove(id);
+        running.Remove(id, out var active);
+        return (revision, active);
+    }
+
     // Called under sync when an attachment settles. Waiting documents do not occupy a worker.
     private void WakeDocuments(Guid attachment)
     {
@@ -443,18 +513,16 @@ public sealed class DownloadQueue : IAsyncDisposable
         SemaphoreSlim execution;
         DownloadTaskData? removed;
         lock (sync) {
-            if (!tasks.Remove(id, out removed)) return;
-            waitingForAttachments.Remove(id); WakeDocuments(id);
-            ++revisions[id];
-            if (running.Remove(id, out var token)) token.Cancel();
-            execution = executionGates[id];
+            if (!tasks.TryGetValue(id, out removed)) return;
+            (execution, var active) = DetachTaskLocked(id);
+            WakeDocuments(id);
+            active?.Cancel();
         }
         Changed?.Invoke();
         await execution.WaitAsync();
         try {
             await store.DeleteAsync(id);
-            var directory = Path.Combine(cache, id.ToString("N"));
-            if (Directory.Exists(directory)) try { Directory.Delete(directory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            DeleteCache(id);
             if (deleteFile && removed?.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(removed.FilePath) && File.Exists(removed.FilePath))
             {
                 try { File.Delete(removed.FilePath); }
@@ -465,6 +533,23 @@ public sealed class DownloadQueue : IAsyncDisposable
             }
         } finally { execution.Release(); }
     }
+
+    private (SemaphoreSlim Execution, CancellationTokenSource? Active) DetachTaskLocked(Guid id)
+    {
+        tasks.Remove(id);
+        waitingForAttachments.Remove(id);
+        ++revisions[id];
+        running.Remove(id, out var active);
+        return (executionGates[id], active);
+    }
+
+    private void DeleteCache(Guid id)
+    {
+        var directory = Path.Combine(cache, id.ToString("N"));
+        if (Directory.Exists(directory))
+            try { Directory.Delete(directory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
     public async ValueTask DisposeAsync()
     {
         shutdown.Cancel(); channel.Writer.TryComplete();
