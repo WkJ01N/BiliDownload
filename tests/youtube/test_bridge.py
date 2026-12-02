@@ -63,6 +63,49 @@ class EngineTests(unittest.TestCase):
                                        "en-US": caption("en-US"), "zh-Hans": caption("zh-Hans")})
         self.assertEqual(bridge.subtitle_candidates(info), caption("zh-Hans") + caption("en-US") + native)
 
+    def test_transfer_paces_bytes_and_picks_up_a_live_limit_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            control_file = work / bridge.RATE_CONTROL_FILE
+            clock = 0.0
+            reports = []
+            def sleep(seconds):
+                nonlocal clock
+                clock += seconds
+            limiter = bridge.TransferControl(work, 1, lambda **row: reports.append(row), lambda: clock, sleep)
+            limiter.remaining = 2048
+            limiter.consume(1024)
+            self.assertGreaterEqual(clock, 1)
+            self.assertLess(clock, 1.1)
+            control_file.write_text("0", encoding="ascii")
+            clock += .11
+            released_at = clock
+            limiter.consume(1024)
+            limiter.flush(force=True)
+        self.assertEqual(clock, released_at)
+        self.assertEqual(sum(event["transferBytes"] for event in reports), 2048)
+        self.assertEqual(reports[-1]["remainingBytes"], 0)
+
+    def test_attached_transfer_counts_new_bytes_across_restarts_and_fragments(self):
+        class Downloader:
+            def best_block_size(self, elapsed, size): return size * 2
+            def _prepare_frag_download(self, ctx): ctx["dl"] = Downloader()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = []
+            control = bridge.TransferControl(Path(tmp), 0, lambda **row: reports.append(row))
+            downloader = Downloader()
+            control.attach(downloader)
+            downloader.slow_down(1, None, 500)
+            downloader.slow_down(1, None, 1000)
+            downloader.slow_down(2, None, 100)
+            ctx = {}
+            downloader._prepare_frag_download(ctx)
+            ctx["dl"].slow_down(3, None, 250)
+            control.flush(force=True)
+        self.assertEqual(sum(event["transferBytes"] for event in reports), 1350)
+        self.assertTrue(all(event["remainingBytes"] is None for event in reports))
+
     def test_subtitles_request_downloads_and_normalizes_captions(self):
         module = MagicMock()
         client = module.YoutubeDL.return_value.__enter__.return_value

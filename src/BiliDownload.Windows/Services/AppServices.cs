@@ -118,9 +118,18 @@ public sealed class AppServices : IAsyncDisposable
     private string SettingsFile => Path.Combine(DataDirectory, "settings.json");
     public void SaveSettings(AppSettings settings)
     {
-        Settings = settings;
+        settings = settings with
+        {
+            ConcurrentDownloads = AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
+            TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)
+        };
         var temp = SettingsFile + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings)); File.Move(temp, SettingsFile, true);
+        var previous = Settings;
+        Settings = settings;
+        if (previous.ConcurrentDownloads != settings.ConcurrentDownloads ||
+            previous.TaskSpeedLimitKbPerSecond != settings.TaskSpeedLimitKbPerSecond)
+            Queue?.UpdateLimits(settings.ConcurrentDownloads, settings.TaskSpeedLimitKbPerSecond);
     }
     public void SaveSession()
     {

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace BiliDownload.Core;
 
 public enum MediaKind { Video, Bangumi, Course }
@@ -32,12 +34,20 @@ public record DownloadPlan(MediaVariant Variant, IReadOnlyList<StreamPart> Video
 public enum DownloadState { Queued, Downloading, Merging, Paused, Completed, Failed, Canceled }
 public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Directory,
     DownloadState State = DownloadState.Queued, double Progress = 0, string Message = "等待下载",
-    string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null);
+    string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null)
+{
+    [JsonIgnore]
+    public DownloadTelemetry? Transfer { get; init; }
+}
 public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg",
     bool DetectOnActivate = false, bool MonitorClipboard = true, string Theme = "Default",
     bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true,
-    bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false)
+    bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false,
+    int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0)
 {
+    public static int NormalizeConcurrentDownloads(int value) => Math.Clamp(value, 1, 4);
+    public static int NormalizeTaskSpeedLimit(int value) => Math.Max(0, value);
+
     public string EffectiveListDensity => NormalizeListDensity(ListDensity);
     public static string NormalizeListDensity(string? value) => value switch
     {

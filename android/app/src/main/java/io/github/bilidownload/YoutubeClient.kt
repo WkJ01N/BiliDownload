@@ -47,11 +47,12 @@ class YoutubeClient(private val context: Context, val session: Session) {
         "Network" -> BiliException("无法连接 YouTube 媒体服务，请检查网络后重试。")
         else -> BiliException("YouTube 视频或播放列表不可用。")
     }
-    private suspend fun execute(request: JSONObject, directory: File? = null, progress: (Float) -> Unit = {}): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun execute(request: JSONObject, directory: File? = null, progress: (Float) -> Unit = {},
+                                transfer: DownloadTransfer? = null): JSONObject = withContext(Dispatchers.IO) {
         val x = request.optString("platform") == "x"
         val cookies = if (x) xSession.get() else session.get()
         if (cookies.isNotEmpty()) request.put("cookies", cookies)
-        engine.run(request, directory, progress) { code -> if (x) xError(code) else error(code) }
+        engine.run(request, directory, progress, transfer) { code -> if (x) xError(code) else error(code) }
     }
     private fun xError(code: String) = when(code) {
         "SessionRequired","SessionExpired","VerifyAccount" -> BiliException("X 需要验证账号，请导入或更新自己的 X 会话后重试。", BiliErrorKind.XSession)
@@ -123,7 +124,8 @@ class YoutubeClient(private val context: Context, val session: Session) {
         val audioChoices = (if (link.music) AudioMedia.youtube(info, "variants") else AudioMedia.youtube(info, "audioVariants")).takeIf { it.isNotEmpty() }
         return YoutubeCatalog(listOf(item), item.id, variants = videoChoices, audio = audioChoices)
     }
-    suspend fun fetch(entry: DownloadEntry, dir: File, progress: (Float) -> Unit): Pair<File, File?> = withContext(Dispatchers.IO) {
+    internal suspend fun fetch(entry: DownloadEntry, dir: File, transfer: DownloadTransfer? = null,
+                               progress: (Float) -> Unit): Pair<File, File?> = withContext(Dispatchers.IO) {
         require(dir.canonicalFile == engine.taskDirectory(entry.id).canonicalFile)
         val x = entry.item.x
         val request = if(x != null) JSONObject().put("platform","x").put("op","fetch").put("id",x.postId)
@@ -132,7 +134,7 @@ class YoutubeClient(private val context: Context, val session: Session) {
             .put("height", entry.quality).put("format", entry.audioOutput?.track?.id ?: entry.formatId)
             .put("mode", if(entry.audioOutput != null) "audio" else "video").put("music", entry.item.music)
             .put("mixed", entry.audioOutput?.track?.mixed ?: false)
-        val result = execute(request, dir, progress)
+        val result = execute(request, dir, progress, transfer)
         fun track(name: String): File = File(dir, name).takeIf { it.isFile && it.length() > 0 }
             ?: throw BiliException("下载文件不完整，请重试。")
         if (x != null) {

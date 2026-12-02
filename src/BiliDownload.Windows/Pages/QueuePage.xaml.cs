@@ -17,6 +17,7 @@ public sealed partial class QueuePage : Page
     private readonly ObservableCollection<DownloadTaskViewModel> rows = new();
     private bool smoke;
     private bool selectionMode;
+    private int refreshQueued;
     private CancellationTokenSource? noticeCts;
 
     public void ShowSmokeState(DownloadState state)
@@ -24,7 +25,13 @@ public sealed partial class QueuePage : Page
         smoke = true;
         rows.Clear();
         var item = new MediaItem("video:smoke", "响应式界面验证：这是一条较长的视频标题，用于检查窄窗口中的文字换行和操作菜单", "第一部分  下载后可复制文件、打开文件夹或播放", "", MediaKind.Video, 1, "BV1xx411c7mD", 1, 0, 1, "https://www.bilibili.com/");
-        rows.Add(new(new(Guid.NewGuid(), item, 80, "", state, state == DownloadState.Completed ? 100 : 42, state == DownloadState.Failed ? "请求受限，可登录或稍后重试" : state.ToString(), FailureKind: state == DownloadState.Failed ? BiliErrorKind.RequestRestricted : null)));
+        var task = new DownloadTaskData(Guid.NewGuid(), item, 80, "", state, state == DownloadState.Completed ? 100 : 42,
+            state == DownloadState.Failed ? "请求受限，可登录或稍后重试" : state.ToString(),
+            FailureKind: state == DownloadState.Failed ? BiliErrorKind.RequestRestricted : null)
+        {
+            Transfer = state == DownloadState.Downloading ? new DownloadTelemetry(4.2 * 1024 * 1024, TimeSpan.FromSeconds(12)) : null
+        };
+        rows.Add(new(task));
         Empty.Visibility = Visibility.Collapsed;
         if (completed)
         {
@@ -62,8 +69,15 @@ public sealed partial class QueuePage : Page
         Refresh();
     }
 
-    private void Refresh() => DispatcherQueue.TryEnqueue(() =>
+    private void Refresh()
     {
+        if (Interlocked.Exchange(ref refreshQueued, 1) != 0) return;
+        if (!DispatcherQueue.TryEnqueue(RefreshRows)) Interlocked.Exchange(ref refreshQueued, 0);
+    }
+
+    private void RefreshRows()
+    {
+        Interlocked.Exchange(ref refreshQueued, 0);
         if (smoke) return;
         var all = App.Services.Queue.Snapshot();
         var items = all.Where(t => completed ? t.State == DownloadState.Completed : t.State != DownloadState.Completed).ToArray();
@@ -106,7 +120,7 @@ public sealed partial class QueuePage : Page
         Empty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (completed && items.Length == 0 && selectionMode) selectionMode = false;
         UpdateBatchChrome();
-    });
+    }
 
     private void Row_SelectionChanged(object? sender, EventArgs e) => UpdateBatchChrome();
 

@@ -4,7 +4,8 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
 
-# Download extras use named SharedPreferences boolean entries from DownloadExtraPreferences.
+# Download extras and performance settings use named SharedPreferences entries.
+# Download telemetry is held in memory by DownloadEngine.
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 -keep class io.github.bilidownload.MediaItem { *; }

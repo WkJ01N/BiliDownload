@@ -21,12 +21,13 @@ public sealed class MediaDownloader : IDisposable
         catch (System.ComponentModel.Win32Exception) { throw new BiliException("找不到 FFmpeg，请到“设置 → 组件管理”下载安装，或配置已有 ffmpeg.exe 的路径。"); }
     }
 
-    public async Task DownloadPartAsync(StreamPart part, string file, Action<double> progress, CancellationToken ct)
+    public async Task DownloadPartAsync(StreamPart part, string file, Action<double> progress, CancellationToken ct,
+        DownloadTransfer? transfer = null, long? estimatedBytes = null, bool moreParts = false)
     {
         Exception? last = null;
         foreach (var url in new[] { part.Url }.Concat(part.Backups))
         {
-            try { await TransferAsync(part.Key, url, file, progress, ct); return; }
+            try { await TransferAsync(part.Key, url, file, progress, ct, transfer, estimatedBytes, moreParts); return; }
             catch (HttpRequestException ex) { last = ex; }
         }
         if (last is HttpRequestException { StatusCode: HttpStatusCode.PreconditionFailed })
@@ -34,7 +35,8 @@ public sealed class MediaDownloader : IDisposable
         throw last ?? new BiliException("没有可用的视频下载地址。");
     }
 
-    private async Task TransferAsync(string key, string url, string file, Action<double> progress, CancellationToken ct)
+    private async Task TransferAsync(string key, string url, string file, Action<double> progress, CancellationToken ct,
+        DownloadTransfer? transfer, long? estimatedBytes, bool moreParts)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new BiliException("视频源地址无效。");
@@ -77,14 +79,31 @@ public sealed class MediaDownloader : IDisposable
         while (true)
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(60));
-            var count = await source.ReadAsync(buffer, deadline.Token);
+            var count = await source.ReadAsync(buffer.AsMemory(0, ReadSize(buffer.Length, transfer)), deadline.Token);
+            // The idle network timeout covers only the read, so a configured limit cannot trigger it.
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             if (count == 0) break;
-            await output.WriteAsync(buffer.AsMemory(0, count), ct); received += count;
+            received += count;
+            if (transfer != null)
+            {
+                var remaining = RemainingBytes(received, total, estimatedBytes, moreParts);
+                await transfer.ReadAsync(count, remaining, ct);
+            }
+            await output.WriteAsync(buffer.AsMemory(0, count), ct);
             progress(total is > 0 ? (double)received / total.Value : 0);
         }
         if (total.HasValue && received != total.Value) throw new HttpRequestException("下载中断，收到的文件长度与服务器不符。");
         if (received == 0) throw new BiliException("服务器返回了空视频文件。");
         progress(1);
+    }
+
+    internal static int ReadSize(int capacity, DownloadTransfer? transfer) =>
+        transfer?.SpeedLimitKbPerSecond is > 0 and var limit ? (int)Math.Min(capacity, (long)limit * 512) : capacity;
+
+    private static long? RemainingBytes(long received, long? total, long? estimate, bool moreParts)
+    {
+        if (!moreParts && total.HasValue) return Math.Max(0, total.Value - received);
+        return estimate is { } size && size > received && (!total.HasValue || size > total.Value) ? size - received : null;
     }
 
     public static async Task MergeAsync(string ffmpeg, IReadOnlyList<string> videos, string? audio, string output, CancellationToken ct)

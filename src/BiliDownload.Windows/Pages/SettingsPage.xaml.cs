@@ -39,6 +39,8 @@ public sealed partial class SettingsPage : Page
         SaveNeteaseLyricsSwitch.IsOn = settings.SaveNeteaseLyrics;
         EmbedNeteaseLyricsSwitch.IsOn = settings.EmbedNeteaseLyrics;
         DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
+        ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
+        TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
 
         var registryAutoStart = StartupManager.IsEnabled();
         var effectiveAutoStart = registryAutoStart || settings.AutoStartOnBoot;
@@ -201,6 +203,38 @@ public sealed partial class SettingsPage : Page
             EmbedNeteaseLyrics = EmbedNeteaseLyricsSwitch.IsOn,
             DownloadVideoSubtitles = DownloadVideoSubtitlesSwitch.IsOn,
         });
+    }
+
+    private void ConcurrentDownloads_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls || ConcurrentDownloadsBox.SelectedIndex < 0) return;
+        var count = ConcurrentDownloadsBox.SelectedIndex + 1;
+        if (count != App.Services.Settings.ConcurrentDownloads)
+            PersistInstant(settings => settings with { ConcurrentDownloads = count });
+
+        syncingControls = true;
+        ConcurrentDownloadsBox.SelectedIndex = App.Services.Settings.ConcurrentDownloads - 1;
+        syncingControls = false;
+    }
+
+    private void TaskSpeedLimit_Changed(NumberBox sender, NumberBoxValueChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var value = e.NewValue;
+        if (double.IsFinite(value) && value >= 0 && value <= int.MaxValue && value == Math.Truncate(value))
+        {
+            var limit = (int)value;
+            if (limit != App.Services.Settings.TaskSpeedLimitKbPerSecond)
+                PersistInstant(settings => settings with { TaskSpeedLimitKbPerSecond = limit });
+        }
+        else if (!double.IsNaN(value))
+        {
+            Show("单任务限速请输入非负整数。", InfoBarSeverity.Warning);
+        }
+
+        syncingControls = true;
+        sender.Value = App.Services.Settings.TaskSpeedLimitKbPerSecond;
+        syncingControls = false;
     }
 
     private void CloseBehaviorBox_SelectionChanged(object sender, SelectionChangedEventArgs e)

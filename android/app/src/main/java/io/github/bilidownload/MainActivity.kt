@@ -1238,10 +1238,13 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         BiliApplication.store.queueEntries
                                     }).collectAsStateWithLifecycle()
+                                    val downloadMetrics = if (isCompletedTab) null else
+                                        BiliApplication.engine.downloadMetrics.collectAsStateWithLifecycle()
                                     QueueScreen(
                                         completedOnly = isCompletedTab,
                                         listState = listStates[activeTab],
                                         entries = scopedEntries,
+                                        downloadMetrics = downloadMetrics,
                                         listDensity = listDensity,
                                         selectionMode = isCompletedTab && completedSelectionMode,
                                         selectedIds = selectedCompleted,
@@ -1334,6 +1337,7 @@ class MainActivity : ComponentActivity() {
                                     saveNeteaseLyrics = saveNeteaseLyrics,
                                     embedNeteaseLyrics = embedNeteaseLyrics,
                                     downloadVideoSubtitles = downloadVideoSubtitles,
+                                    downloadPerformance = BiliApplication.engine.performanceSettings.collectAsStateWithLifecycle().value,
                                     directory = directory,
                                     namingDraft = namingDraft,
                                     onLogin = { launchLogin(LoginPlatform.Bilibili) },
@@ -1424,6 +1428,12 @@ class MainActivity : ComponentActivity() {
                                     onDownloadVideoSubtitlesChange = { enabled ->
                                         downloadVideoSubtitles = enabled
                                         prefs.edit().putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, enabled).apply()
+                                    },
+                                    onConcurrentDownloadsChange = { count ->
+                                        BiliApplication.engine.configureDownloads { it.copy(concurrentDownloads = count) }
+                                    },
+                                    onTaskSpeedLimitChange = { limit ->
+                                        BiliApplication.engine.configureDownloads { it.copy(taskSpeedLimitKbPerSecond = limit) }
                                     },
                                     onPickDirectory = { picker.launch(null) },
                                     onResetDirectory = { directory = null; prefs.edit().remove("directory").apply() },

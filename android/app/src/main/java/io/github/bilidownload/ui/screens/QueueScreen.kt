@@ -108,10 +108,11 @@ private fun CompactQueueProgressStatusText(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun QueueScreen(
+internal fun QueueScreen(
     completedOnly: Boolean,
     listState: LazyListState,
     entries: List<DownloadEntry>,
+    downloadMetrics: State<Map<String, DownloadTelemetry>>?,
     listDensity: String,
     selectionMode: Boolean,
     selectedIds: Set<String>,
@@ -259,6 +260,12 @@ fun QueueScreen(
                 remember(animatedProgressState) { { animatedProgressState.value } }
             }
             val fileName = entry.finalFileName ?: entry.outputFileName
+            val downloadStatus = if (entry.state == "Downloading") {
+                val status by remember(entry.id, downloadMetrics) {
+                    derivedStateOf { downloadMetrics?.value?.get(entry.id)?.format() }
+                }
+                status
+            } else null
             val statusMessage = if (entry.state == "Failed" && entry.message.contains("扩展")) {
                 when (entry.failureKind) {
                     "YoutubeComponent", "YoutubeConnect", "XComponent" ->
@@ -301,6 +308,7 @@ fun QueueScreen(
                         progressProvider = progressProvider,
                         fileName = fileName,
                         statusMessage = statusMessage,
+                        downloadStatus = downloadStatus,
                         sessionState = sessionState,
                         onToggleSelect = { onToggleSelect(entry.id) },
                         onOpenFile = { onOpenFile(entry) },
@@ -324,7 +332,7 @@ fun QueueScreen(
                         tone = tone,
                         progressProvider = progressProvider,
                         fileName = fileName,
-                        statusMessage = statusMessage,
+                        statusMessage = downloadStatus ?: statusMessage,
                         sessionState = sessionState,
                         onToggleSelect = { onToggleSelect(entry.id) },
                         onOpenFile = { onOpenFile(entry) },
@@ -349,7 +357,7 @@ fun QueueScreen(
                         tone = tone,
                         progressProvider = progressProvider,
                         fileName = fileName,
-                        statusMessage = statusMessage,
+                        statusMessage = downloadStatus ?: statusMessage,
                         sessionState = sessionState,
                         onToggleSelect = { onToggleSelect(entry.id) },
                         onOpenFile = { onOpenFile(entry) },
@@ -380,6 +388,7 @@ private fun CompactQueueCardContent(
     progressProvider: () -> Float,
     fileName: String?,
     statusMessage: String,
+    downloadStatus: String?,
     sessionState: SessionState,
     onToggleSelect: () -> Unit,
     onOpenFile: () -> Unit,
@@ -581,15 +590,17 @@ private fun CompactQueueCardContent(
                 enter = expandVertically(QueueExpandSpec) + fadeIn(tween(160)),
                 exit = shrinkVertically(QueueShrinkSpec) + fadeOut(tween(130)),
             ) {
-                LinearProgressIndicator(
-                    progress = progressProvider,
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(ProgressClip2),
-                    trackColor = saltColors().subCard,
-                )
+                Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = progressProvider,
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(ProgressClip2),
+                        trackColor = saltColors().subCard,
+                    )
+                    if (downloadStatus != null) {
+                        Text(downloadStatus, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }

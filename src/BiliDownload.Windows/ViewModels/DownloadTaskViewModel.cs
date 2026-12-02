@@ -20,6 +20,8 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
             : Visibility.Collapsed;
     public double Progress => Data.Progress;
     public string ProgressText => $"{Math.Clamp((int)Math.Round(Data.Progress), 0, 100)}%";
+    public string TransferText => Data.State == DownloadState.Downloading ? DownloadTelemetry.Format(Data.Transfer) ?? "" : "";
+    public Visibility TransferVisibility => TransferText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string Message
     {
         get
@@ -218,8 +220,24 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 
     public void Update(DownloadTaskData value)
     {
+        var previous = Data;
+        if (previous == value) return;
         Data = value;
-        PropertyChanged?.Invoke(this, new(null));
+        if ((previous with { Progress = value.Progress, Transfer = value.Transfer }) != value)
+        {
+            PropertyChanged?.Invoke(this, new(null));
+            return;
+        }
+        if (previous.Progress != value.Progress)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(Progress)));
+            PropertyChanged?.Invoke(this, new(nameof(ProgressText)));
+        }
+        if (previous.Transfer != value.Transfer)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(TransferText)));
+            PropertyChanged?.Invoke(this, new(nameof(TransferVisibility)));
+        }
     }
 
     public void RefreshTheme() => PropertyChanged?.Invoke(this, new(null));

@@ -4,10 +4,11 @@ import android.content.Context
 import android.media.MediaMuxer
 import android.net.Uri
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -23,9 +24,26 @@ internal object DownloadExtraPreferences {
 class DownloadEngine(private val context: Context) {
     private val publisher = MediaPublisher(context)
     private val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val limit = Semaphore(2)
+    private val settings = MutableStateFlow(DownloadPerformanceSettings.load(preferences::getInt))
+    internal val performanceSettings = settings.asStateFlow()
+    private val limit = DownloadSlots(settings.value.concurrentDownloads)
+    private val metrics = MutableStateFlow<Map<String, DownloadTelemetry>>(emptyMap())
+    internal val downloadMetrics = metrics.asStateFlow()
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val running = ConcurrentHashMap<String, Job>()
+
+    internal fun configureDownloads(change: (DownloadPerformanceSettings) -> DownloadPerformanceSettings) {
+        synchronized(settings) {
+            val next = change(settings.value).normalized()
+            if (next == settings.value) return
+            val edit = preferences.edit()
+            next.save { key, value -> edit.putInt(key, value) }
+            edit.apply()
+            settings.value = next
+            limit.resize(next.concurrentDownloads)
+        }
+    }
+
     suspend fun pause(id: String, canceled: Boolean = false) {
         running[id]?.cancelAndJoin()
         BiliApplication.store.update(id) { if (it.state == "Completed") it else it.copy(state = if(canceled) "Canceled" else "Paused", message = if(canceled) "已取消" else "已暂停") }
@@ -36,19 +54,37 @@ class DownloadEngine(private val context: Context) {
         finishDocuments(id)
     }
     suspend fun run(id: String, notify: (DownloadEntry) -> Unit) {
-        try { limit.withPermit { runEntry(id,notify) } }
+        try { runEntry(id, notify) }
         finally { withContext(NonCancellable + Dispatchers.IO) { coroutineScope { finishDocuments(id) } } }
     }
     private suspend fun finishDocuments(dependency: String) {
         val rows = BiliApplication.store.entries.value
         for(row in rows) {
             if(row.state == "Queued" && dependency in row.xDestination?.dependencies.orEmpty() && !row.waitsForAttachments(rows))
-                limit.withPermit { runEntry(row.id) {} }
+                runEntry(row.id) {}
         }
     }
     private suspend fun runEntry(id: String, notify: (DownloadEntry) -> Unit) {
         locks.getOrPut(id) { Mutex() }.withLock {
             val job = currentCoroutineContext().job; running[id] = job
+            try { limit.withPermit { executeEntry(id, notify) } }
+            finally { running.remove(id, job) }
+        }
+    }
+
+    private suspend fun executeEntry(id: String, notify: (DownloadEntry) -> Unit) {
+        coroutineScope {
+            val entry = BiliApplication.store.get(id) ?: return@coroutineScope
+            if (entry.state != "Queued") return@coroutineScope
+            val transfer = DownloadTransfer({ settings.value.taskSpeedLimitKbPerSecond }, { value ->
+                metrics.update { if (value == null) it - id else it + (id to value) }
+            })
+            val metricTicker = launch {
+                while (isActive) {
+                    delay(500)
+                    transfer.refresh()
+                }
+            }
             var lastProgressEmitMs = 0L
             fun update(state: String = "Downloading", progress: Float? = null, message: String) {
                 val now = android.os.SystemClock.uptimeMillis()
@@ -58,8 +94,6 @@ class DownloadEngine(private val context: Context) {
                 lastProgressEmitMs = now
                 BiliApplication.store.updateProgress(id, state, progress, message)?.let(notify)
             }
-            val entry = BiliApplication.store.get(id) ?: return@withLock
-            if (entry.state != "Queued") { running.remove(id, job); return@withLock }
             val directory = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
             fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
@@ -85,7 +119,8 @@ class DownloadEngine(private val context: Context) {
                         File(directory,"post.md").apply { writeText(document.markdown(files),Charsets.UTF_8) }
                     } else {
                         if(name.endsWith(".gif")) BiliApplication.audio.requireGif()
-                        val (source,_) = BiliApplication.youtube.fetch(entry,directory) { update(progress=it*.95f,message="正在下载 X 附件") }
+                        val (source,_) = BiliApplication.youtube.fetch(entry, directory, transfer) { update(progress=it*.95f,message="正在下载 X 附件") }
+                        transfer.finish()
                         when {
                             selection != null -> File(directory,"audio"+selection.extension).also { exportAudio(listOf(source),it,selection,entry.item) }
                             name.endsWith(".gif") -> File(directory,"animation.gif").also { update("Merging", .96f,"正在转换 GIF"); BiliApplication.audio.convertGif(source,it) }
@@ -97,11 +132,11 @@ class DownloadEngine(private val context: Context) {
                     complete(uri, name)
                     directory.deleteRecursively()
                     if(document == null) BiliApplication.youtube.clean(id)
-                    return@withLock
+                    return@coroutineScope
                 }
                 val song = entry.item.netease
                 if(song != null) {
-                    val download = BiliApplication.netease.fetchSong(entry, entry.quality, directory) { fraction, message ->
+                    val download = BiliApplication.netease.fetchSong(entry, entry.quality, directory, transfer) { fraction, message ->
                         update(progress = fraction * .92f, message = message)
                     }
                     currentCoroutineContext().ensureActive()
@@ -140,26 +175,31 @@ class DownloadEngine(private val context: Context) {
                     publisher.publish(file, filename, mime, null, null, sidecar = sidecar) { uri ->
                         complete(uri, filename, resolvedOutput)
                     }
-                    return@withLock
+                    return@coroutineScope
                 }
                 var videos = emptyList<File>(); var audio: File? = null
                 if (entry.item.youtubeId != null) {
-                    val tracks = BiliApplication.youtube.fetch(entry, directory) { fraction -> update(progress = fraction * .95f, message = if(selection != null) "正在下载音轨" else "正在下载 YouTube 视频") }
+                    val tracks = BiliApplication.youtube.fetch(entry, directory, transfer) { fraction -> update(progress = fraction * .95f, message = if(selection != null) "正在下载音轨" else "正在下载 YouTube 视频") }
                     videos = listOf(tracks.first); audio = tracks.second
                 } else for (attempt in 0..2) {
                     try {
                         val plan = if(selection != null) BiliApplication.api.audioPlan(entry.item, selection) else BiliApplication.api.plan(entry.item, entry.quality)
                         val parts = plan.video + listOfNotNull(plan.audio)
                         val files = mutableListOf<File>()
+                        var precedingBytes = 0L
                         for ((index, part) in parts.withIndex()) {
                             val file = File(directory, Links.safeName(part.key) + ".part")
-                            transfer(part, file) { fraction -> update(progress = (index + fraction) / parts.size * .95f, message = "正在下载  ${plan.variant.label}") }
+                            transferPart(part, file, transfer, plan.variant.estimatedBytes?.minus(precedingBytes), index == parts.lastIndex) { fraction ->
+                                update(progress = (index + fraction) / parts.size * .95f, message = "正在下载  ${plan.variant.label}")
+                            }
+                            precedingBytes += file.length()
                             files += file
                         }
                         videos = files.take(plan.video.size); audio = if(plan.audio != null) files.last() else null
                         break
                     } catch (e: IOException) { if(attempt == 2) throw e; update(message = "连接中断，刷新地址后重试"); delay(2000L shl attempt) }
                 }
+                transfer.finish()
                 val filename = entry.outputFileName ?: (Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4")
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
@@ -184,19 +224,17 @@ class DownloadEngine(private val context: Context) {
                 throw e
             }
             catch (e: Exception) {
-                if (BiliApplication.store.get(id)?.state == "Completed") return@withLock
+                if (BiliApplication.store.get(id)?.state == "Completed") return@coroutineScope
                 if(!currentCoroutineContext().isActive) { update("Paused", message = "已暂停，可继续"); throw CancellationException("下载已停止", e) }
                 update("Failed", message = if(e is BiliException) e.message.orEmpty() else if(e is IOException) "网络或文件写入失败，请检查网络、空间和目录权限。" else "媒体处理失败，请重试或更换画质。")
                 BiliApplication.store.update(id) { it.copy(failureKind = (e as? BiliException)?.kind?.name) }
             }
             finally {
-                try {
-                    if (BiliApplication.store.get(id)?.state == "Completed") {
-                        directory.deleteRecursively()
-                        if (entry.item.youtubeId != null) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
-                    }
-                } finally {
-                    running.remove(id, job)
+                metricTicker.cancel()
+                transfer.finish()
+                if (BiliApplication.store.get(id)?.state == "Completed") {
+                    directory.deleteRecursively()
+                    if (entry.item.youtubeId != null) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
                 }
             }
         }
@@ -284,16 +322,19 @@ class DownloadEngine(private val context: Context) {
     }
 
     private class MediaHttpException(val status: Int) : IOException("HTTP $status")
-    private suspend fun transfer(part: StreamPart, file: File, progress: (Float) -> Unit) {
+    private suspend fun transferPart(part: StreamPart, file: File, transfer: DownloadTransfer, estimatedBytes: Long?,
+                                     lastPart: Boolean, progress: (Float) -> Unit) {
         var last: IOException? = null
         for (url in listOf(part.url) + part.backups) {
-            try { transferUrl(part.key, url, file, progress); return } catch (e: IOException) { last = e }
+            try { transferUrl(part.key, url, file, transfer, estimatedBytes, lastPart, progress); return }
+            catch (e: IOException) { last = e }
         }
         if ((last as? MediaHttpException)?.status == 412)
             throw BiliException(AuthRecovery.message(BiliErrorKind.RequestRestricted, BiliApplication.session.state), BiliErrorKind.RequestRestricted, httpStatus = 412)
         throw last ?: IOException("没有可用媒体源")
     }
-    private suspend fun transferUrl(key: String, url: String, file: File, progress: (Float) -> Unit) {
+    private suspend fun transferUrl(key: String, url: String, file: File, transfer: DownloadTransfer,
+                                    estimatedBytes: Long?, lastPart: Boolean, progress: (Float) -> Unit) {
         val secureUrl = url.replaceFirst("http://", "https://")
         if (Uri.parse(secureUrl).scheme != "https") throw BiliException("视频源不是 HTTPS，无法下载。")
         val metaFile = File(file.path + ".json")
@@ -313,16 +354,20 @@ class DownloadEngine(private val context: Context) {
             val range = conn.getHeaderField("Content-Range")
             if(code == 206 && range?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull() != offset) throw BiliException("断点位置不匹配，请重试。")
             val total = range?.substringAfter('/')?.toLongOrNull() ?: conn.contentLengthLong.takeIf { it >= 0 }?.plus(offset) ?: -1
+            val taskBytes = if (lastPart && total > 0) total else estimatedBytes?.takeIf { it > 0 && it >= total }
             val etag = conn.getHeaderField("ETag").orEmpty().takeUnless { it.startsWith("W/") }.orEmpty()
             var count = offset; var last = 0L
+            transfer.report(0, taskBytes?.minus(count)?.takeIf { it >= 0 })
             file.outputStreamFor(offset > 0).use { output ->
                 metaFile.writeText(JSONObject().put("key", key).put("etag", etag).put("modified", conn.getHeaderField("Last-Modified").orEmpty()).put("total", total).toString())
                 conn.inputStream.use { input ->
                     val bytes = ByteArray(65536)
                     while(true) {
                         currentCoroutineContext().ensureActive()
-                        val read = input.read(bytes); if(read < 0) break
+                        val read = input.read(bytes, 0, transfer.readSize(bytes.size)); if(read < 0) break
+                        transfer.pace(read)
                         output.write(bytes, 0, read); count += read
+                        transfer.report(read.toLong(), taskBytes?.minus(count)?.takeIf { it >= 0 })
                         val now = System.currentTimeMillis()
                         if(now - last > 700) { last = now; progress(if(total > 0) count.toFloat()/total else 0f) }
                     }

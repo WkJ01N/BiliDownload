@@ -139,9 +139,15 @@
 
               <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Maximum="100" Height="5" CornerRadius="3"
                            Visibility="{x:Bind ProgressVisibility, Mode=OneWay}"/>
-              <TextBlock Text="{x:Bind Message, Mode=OneWay}" FontSize="12"
-                         Foreground="{x:Bind MessageForeground, Mode=OneWay}"
-                         Visibility="{x:Bind MessageVisibility, Mode=OneWay}" TextWrapping="Wrap"/>
+              <controls:SaltWrapPanel HorizontalSpacing="12" VerticalSpacing="3"
+                                      Visibility="{x:Bind MessageVisibility, Mode=OneWay}">
+                <TextBlock Text="{x:Bind Message, Mode=OneWay}" FontSize="12"
+                           Foreground="{x:Bind MessageForeground, Mode=OneWay}" TextWrapping="Wrap"/>
+                <TextBlock Text="{x:Bind TransferText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold"
+                           Foreground="{ThemeResource RadixSecondaryTextBrush}" TextWrapping="Wrap"
+                           Visibility="{x:Bind TransferVisibility, Mode=OneWay}"
+                           AutomationProperties.AutomationId="TransferStatusText"/>
+              </controls:SaltWrapPanel>
 
               <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0" Visibility="{x:Bind DividerVisibility, Mode=OneWay}"/>
 

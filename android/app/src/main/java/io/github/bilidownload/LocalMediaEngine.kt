@@ -20,7 +20,7 @@ internal class LocalMediaEngine(
     private val requireArchive: (Boolean) -> File = { BiliApplication.components.requireArchive(it) },
     private val testDiagnostics: ((String) -> Unit)? = null
 ) {
-    private val slots = Semaphore(3)
+    private val slots = Semaphore(4)
     private val nativeDir = File(context.applicationInfo.nativeLibraryDir)
     private val ytDlpCacheDir = File(context.cacheDir, "yt-dlp-cache")
     private val workerMutex = Mutex()
@@ -235,7 +235,7 @@ internal class LocalMediaEngine(
         }
     }
 
-    suspend fun run(request: JSONObject, directory: File?, progress: (Float) -> Unit,
+    suspend fun run(request: JSONObject, directory: File?, progress: (Float) -> Unit, transfer: DownloadTransfer? = null,
                     error: (String) -> BiliException): JSONObject = slots.withPermit {
         val x = request.optString("platform") == "x"
         val archive = requireArchive(x)
@@ -252,6 +252,12 @@ internal class LocalMediaEngine(
                 .directory(directory ?: context.cacheDir)
                 .redirectError(ProcessBuilder.Redirect.to(diagnostics ?: File("/dev/null")))
             configureEnvironment(builder.environment(), home, diagnostics)
+            val rateFile = if (transfer != null && directory != null) File(directory, ".bilidownload-rate") else null
+            val initialLimit = transfer?.speedLimitKbPerSecond ?: 0
+            if (rateFile != null) {
+                rateFile.writeText(initialLimit.toString(), Charsets.US_ASCII)
+                request.put("taskSpeedLimitKbPerSecond", initialLimit)
+            }
             val process = builder.start()
             try {
                 coroutineScope {
@@ -259,6 +265,19 @@ internal class LocalMediaEngine(
                     val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
                         try { awaitCancellation() } finally { process.destroyForcibly() }
                     }
+                    val rateUpdates = if (rateFile != null && transfer != null) launch(Dispatchers.IO) {
+                        var previousLimit = initialLimit
+                        while (isActive) {
+                            delay(100)
+                            val limit = transfer.speedLimitKbPerSecond
+                            if (limit != previousLimit) {
+                                try {
+                                    rateFile.writeText(limit.toString(), Charsets.US_ASCII)
+                                    previousLimit = limit
+                                } catch (_: IOException) { }
+                            }
+                        }
+                    } else null
                     try {
                         ensureActive()
                         process.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(request.toString()); it.newLine() }
@@ -269,6 +288,10 @@ internal class LocalMediaEngine(
                                 val event = JSONObject(line)
                                 if (event.has("error")) throw error(event.getString("error"))
                                 if (event.has("progress")) progress(event.getDouble("progress").toFloat().coerceIn(0f, 1f))
+                                if (transfer != null && event.has("transferBytes")) {
+                                    val remaining = if (event.isNull("remainingBytes")) null else event.getLong("remainingBytes")
+                                    transfer.report(event.getLong("transferBytes"), remaining)
+                                }
                                 event.optJSONObject("result")?.let { result = it }
                             }
                         }
@@ -276,6 +299,7 @@ internal class LocalMediaEngine(
                         if (process.waitFor() != 0) throw error("Engine")
                         result ?: throw error("Engine")
                     } finally {
+                        rateUpdates?.cancel()
                         cancellation.cancel()
                     }
                 }

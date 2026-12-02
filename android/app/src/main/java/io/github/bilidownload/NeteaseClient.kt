@@ -367,10 +367,11 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
      * download the plain audio file and build the real [AudioTrack]. Never returns `.ncm` bytes:
      * online downloads are plain mp3/flac/wav; encrypted payloads only come from local files.
      */
-    suspend fun fetchSong(
+    internal suspend fun fetchSong(
         entry: DownloadEntry,
         quality: Int,
         directory: File,
+        transfer: DownloadTransfer? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): NeteaseDownload = withContext(Dispatchers.IO) {
         val item = entry.item
@@ -410,7 +411,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         onProgress(0.05f, "正在下载（${level.label}）…")
         var extension = extensionOf(urlResult.type, level)
         val target = File(directory, "netease-${song.songId}$extension")
-        downloadToFile(url, target, onProgress)
+        downloadToFile(url, target, transfer, onProgress)
+        transfer?.finish()
         onProgress(0.9f, "正在校验音频…")
         var file = target
         var decoded: DecodedAudioMeta? = null
@@ -531,7 +533,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         }
     }.getOrDefault(ByteArray(0))
 
-    private suspend fun downloadToFile(url: String, destination: File, onProgress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
+    private suspend fun downloadToFile(url: String, destination: File, transfer: DownloadTransfer?,
+                                       onProgress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
         var existing = if (destination.isFile) destination.length() else 0L
         var currentUrl = upgradeToHttps(url)
         var connection: HttpURLConnection? = null
@@ -574,15 +577,18 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             val total = if (active.contentLengthLong > 0) active.contentLengthLong + existing else -1L
             var read = existing
             var lastEmit = 0L
+            transfer?.report(0, (total - read).takeIf { total > 0 && it >= 0 })
             active.inputStream.use { input ->
                 FileOutputStream(destination, existing > 0).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
+                        val count = input.read(buffer, 0, transfer?.readSize(buffer.size) ?: buffer.size)
                         if (count < 0) break
+                        transfer?.pace(count)
                         output.write(buffer, 0, count)
                         read += count
+                        transfer?.report(count.toLong(), (total - read).takeIf { total > 0 && it >= 0 })
                         val now = System.currentTimeMillis()
                         if (now - lastEmit >= 200L) {
                             lastEmit = now

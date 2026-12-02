@@ -10,6 +10,10 @@ public interface INeteaseService
     Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct = default);
 
+    Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
+        Action<double>? progress, CancellationToken ct, DownloadTransfer transfer) =>
+        FetchSongAsync(item, quality, workDirectory, progress, ct);
+
     Task<string?> GetLyricsAsync(string songId, CancellationToken ct = default) => Task.FromResult<string?>(null);
 }
 
@@ -544,7 +548,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     }
 
     public async Task<NeteaseDownload> FetchAsync(MediaItem item, int quality, string workDirectory,
-        Action<double>? progress = null, CancellationToken ct = default)
+        Action<double>? progress = null, CancellationToken ct = default, DownloadTransfer? transfer = null)
     {
         var song = item.Netease ?? throw new BiliException("该条目不是网易云音乐歌曲。", BiliErrorKind.Unknown);
         if (string.IsNullOrWhiteSpace(workDirectory)) throw new ArgumentException("下载目录不能为空。", nameof(workDirectory));
@@ -599,7 +603,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         Directory.CreateDirectory(workDirectory);
         var path = Path.Combine(workDirectory, "song" + extension);
         var url = result.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "https://" + result.Url[7..] : result.Url;
-        await DownloadAsync(url, path, progress, ct);
+        await DownloadAsync(url, path, progress, ct, transfer, result.Size);
         path = await DecodeEncryptedAsync(path, ct);
         var fileInfo = new FileInfo(path);
         var bytes = fileInfo.Length;
@@ -627,6 +631,10 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct) =>
         await FetchAsync(item, quality, workDirectory, progress, ct);
+
+    Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
+        Action<double>? progress, CancellationToken ct, DownloadTransfer transfer) =>
+        FetchAsync(item, quality, workDirectory, progress, ct, transfer);
 
     private sealed record UrlResult(string Url, long Size, int Br, string Type, string Level, int Code, bool Trial);
 
@@ -696,7 +704,8 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         return NeteaseQuality.ExtensionFor(code);
     }
 
-    private async Task DownloadAsync(string url, string path, Action<double>? progress, CancellationToken ct)
+    private async Task DownloadAsync(string url, string path, Action<double>? progress, CancellationToken ct,
+        DownloadTransfer? transfer, long estimatedSize)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(DownloadTimeout);
@@ -740,6 +749,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 if (!response.IsSuccessStatusCode)
                     throw new BiliException($"音频下载失败（HTTP {(int)response.StatusCode}），请稍后重试。", BiliErrorKind.RequestRestricted);
                 var total = response.Content.Headers.ContentLength ?? 0;
+                var etaSize = total > 0 ? total : estimatedSize;
                 try
                 {
                     await using var source = await response.Content.ReadAsStreamAsync(cts.Token);
@@ -747,14 +757,19 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                     var buffer = new byte[81920];
                     long copied = 0;
                     var reported = -1;
-                    int read;
-                    while ((read = await source.ReadAsync(buffer, cts.Token)) > 0)
+                    while (true)
                     {
-                        await destination.WriteAsync(buffer.AsMemory(0, read), cts.Token);
+                        cts.CancelAfter(DownloadTimeout);
+                        var read = await source.ReadAsync(buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), cts.Token);
+                        cts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        if (read == 0) break;
                         copied += read;
+                        if (transfer != null)
+                            await transfer.ReadAsync(read, etaSize > 0 && etaSize >= copied ? etaSize - copied : null, ct);
+                        await destination.WriteAsync(buffer.AsMemory(0, read), ct);
                         if (total > 0)
                         {
-                            var percent = (int)(copied * 100 / total);
+                            var percent = (int)Math.Min(100, copied / (double)total * 100);
                             if (percent != reported)
                             {
                                 reported = percent;

@@ -38,7 +38,8 @@ public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Q
 
 public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies, Func<string?>? xCookies = null)
 {
-    public async Task<JsonElement> RunAsync(object request, CancellationToken ct, string? work = null, Action<double>? progress = null)
+    public async Task<JsonElement> RunAsync(object request, CancellationToken ct, string? work = null,
+        Action<double>? progress = null, DownloadTransfer? transfer = null)
     {
         var payload = JsonSerializer.SerializeToNode(request)!.AsObject();
         bool x = (string?)payload["platform"] == "x";
@@ -50,10 +51,19 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         foreach (string arg in new[] { "-I", "-B", "-X", "utf8", script, Path.Combine(directory, "yt-dlp"), Path.Combine(directory, "qjs.exe") })
             start.ArgumentList.Add(arg);
         payload["cookies"] = x ? xCookies?.Invoke() : cookies();
+        var rateFile = work != null && transfer != null ? Path.Combine(work, ".bilidownload-rate") : null;
+        var limit = transfer?.SpeedLimitKbPerSecond ?? 0;
+        if (rateFile != null)
+        {
+            payload["taskSpeedLimitKbPerSecond"] = limit;
+            await File.WriteAllTextAsync(rateFile, limit.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+        }
         using var process = Process.Start(start) ?? throw new BiliException("YouTube 组件无法启动。", BiliErrorKind.YoutubeComponent);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (work == null) deadline.CancelAfter(TimeSpan.FromMinutes(2));
         using var registration = deadline.Token.Register(() => { try { process.Kill(true); } catch (InvalidOperationException) { } });
+        using var rateUpdates = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var watch = rateFile != null ? WatchRateAsync(rateFile, limit, transfer!, rateUpdates.Token) : Task.CompletedTask;
         try
         {
             var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
@@ -66,6 +76,12 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
                 var data = doc.RootElement;
                 if (data.TryGetProperty("error", out var failure)) throw (x ? XFailure(failure.GetString()) : Failure(failure.GetString()));
                 if (data.TryGetProperty("progress", out var fraction)) progress?.Invoke(Math.Clamp(fraction.GetDouble(), 0, 1));
+                if (transfer != null && data.TryGetProperty("transferBytes", out var bytes) && bytes.TryGetInt64(out var count))
+                {
+                    long? remaining = data.TryGetProperty("remainingBytes", out var length) &&
+                        length.ValueKind == JsonValueKind.Number && length.TryGetInt64(out var remainingCount) ? remainingCount : null;
+                    transfer.Report(count, remaining);
+                }
                 if (data.TryGetProperty("result", out var value)) result = value.Clone();
             }
             await process.WaitForExitAsync(deadline.Token); await errors;
@@ -73,7 +89,32 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             return result ?? throw (x ? XFailure("Engine") : Failure("Engine"));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new BiliException((x ? "X" : "YouTube") + " 响应超时，请稍后重试。"); }
-        finally { try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { } }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { }
+            rateUpdates.Cancel();
+            await watch;
+        }
+    }
+
+    private static async Task WatchRateAsync(string path, int previous, DownloadTransfer transfer, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var limit = transfer.SpeedLimitKbPerSecond;
+                if (limit == previous) continue;
+                try
+                {
+                    await File.WriteAllTextAsync(path, limit.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+                    previous = limit;
+                }
+                catch (IOException) { }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
     internal static BiliException XFailure(string? code) => code switch {
         "SessionRequired" => new("此帖子需要登录 X，请导入自己的 X 会话后重试。", BiliErrorKind.XSession),
@@ -203,24 +244,30 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
         Action<double>? progress, CancellationToken ct) =>
         await (netease ?? throw new InvalidOperationException("网易云音乐组件尚未初始化。"))
             .FetchAsync(item, quality, workDirectory, progress, ct);
+    Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
+        Action<double>? progress, CancellationToken ct, DownloadTransfer transfer) =>
+        (netease ?? throw new InvalidOperationException("网易云音乐组件尚未初始化。"))
+            .FetchAsync(item, quality, workDirectory, progress, ct, transfer);
     Task<string?> INeteaseService.GetLyricsAsync(string songId, CancellationToken ct) =>
         netease?.GetLyricsAsync(songId, ct) ?? Task.FromResult<string?>(null);
-    public async Task<string> FetchXAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct)
+    public async Task<string> FetchXAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct,
+        DownloadTransfer? transfer = null)
     {
         var x = task.Item.X!;
         var result = await youtube.RunAsync(new { platform = "x", op = "fetch", id = x.PostId, attachment = x.Key,
-            format = task.FormatId, height = task.AudioOutput != null ? null : (int?)task.Quality }, ct, work, progress);
+            format = task.FormatId, height = task.AudioOutput != null ? null : (int?)task.Quality }, ct, work, progress, transfer);
         if (result.Str("extension") != x.Extension) throw YoutubeEngine.XFailure("TrackChanged");
         return Path.Combine(work, "x.track");
     }
-    public async Task<DownloadedTracks> FetchAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct)
+    public async Task<DownloadedTracks> FetchAsync(DownloadTaskData task, string work, Action<double> progress, CancellationToken ct,
+        DownloadTransfer? transfer = null)
     {
         if (task.AudioOutput is { } audio)
         {
-            await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, mode = "audio", format = audio.Track.Id, mixed = audio.Track.Mixed }, ct, work, progress);
+            await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, mode = "audio", format = audio.Track.Id, mixed = audio.Track.Mixed }, ct, work, progress, transfer);
             return new([Path.Combine(work, "audio.track")], null, 0, audio.Track.Id);
         }
-        var result = await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, height = task.Quality, format = task.FormatId }, ct, work, progress);
+        var result = await youtube.RunAsync(new { op = "fetch", id = task.Item.YoutubeId, height = task.Quality, format = task.FormatId }, ct, work, progress, transfer);
         return new([Path.Combine(work, "video.track")], result.GetProperty("audio").GetBoolean() ? Path.Combine(work, "audio.track") : null,
             (int)result.Num("height"), result.Str("format"));
     }

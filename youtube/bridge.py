@@ -21,6 +21,99 @@ class EngineError(Exception):
 VIDEO = re.compile(r"[\w-]{11}", re.ASCII)
 PLAYLIST = re.compile(r"[\w-]{2,128}", re.ASCII)
 PAGE_SIZE = 40
+RATE_CONTROL_FILE = ".bilidownload-rate"
+
+
+class TransferControl:
+    """Apply the host's per-task cap and report newly transferred bytes."""
+
+    def __init__(self, work, initial_limit, report, clock=time.monotonic, sleep=time.sleep):
+        self.path = work / RATE_CONTROL_FILE
+        self.limit = max(0, initial_limit) * 1024
+        self.report = report
+        self.clock = clock
+        self.sleep = sleep
+        self.checked_at = -math.inf
+        self.reported_at = -math.inf
+        self.bucket_time = clock()
+        self.bucket_rate = 0
+        self.tokens = 0.0
+        self.unreported = 0
+        self.remaining = None
+
+    def rate(self, now):
+        if now - self.checked_at >= .1:
+            self.checked_at = now
+            try:
+                value = int(self.path.read_text(encoding="ascii"))
+                if 0 <= value <= 2**31 - 1:
+                    self.limit = value * 1024
+            except (OSError, ValueError):
+                # The host can be writing a new value. Keep the last valid cap.
+                pass
+        return self.limit
+
+    def read_size(self, capacity):
+        rate = self.rate(self.clock())
+        return min(capacity, max(256, rate // 4)) if rate else capacity
+
+    def flush(self, force=False):
+        now = self.clock()
+        if force or self.unreported and now - self.reported_at >= .5:
+            self.report(transferBytes=self.unreported, remainingBytes=self.remaining)
+            self.reported_at = now
+            self.unreported = 0
+
+    def consume(self, size):
+        while size > 0:
+            now = self.clock()
+            rate = self.rate(now)
+            if rate != self.bucket_rate:
+                self.bucket_rate = rate
+                self.tokens = 0
+                self.bucket_time = now
+            if rate:
+                self.tokens = min(rate / 4, self.tokens + (now - self.bucket_time) * rate)
+                self.bucket_time = now
+                accepted = min(size, int(self.tokens))
+                self.tokens -= accepted
+            else:
+                accepted = size
+            size -= accepted
+            self.unreported += accepted
+            if self.remaining is not None:
+                self.remaining = max(0, self.remaining - accepted)
+            self.flush()
+            if size:
+                self.sleep(max(.001, min(.1, size / rate)))
+
+    def attach(self, downloader):
+        # yt-dlp calls slow_down for each native HTTP block, excluding resumed bytes.
+        previous_start = None
+        previous_count = 0
+        best_block_size = downloader.best_block_size
+
+        def pace(start, _now, byte_counter):
+            nonlocal previous_start, previous_count
+            delta = byte_counter - previous_count if start == previous_start and byte_counter >= previous_count else byte_counter
+            previous_start, previous_count = start, byte_counter
+            self.consume(max(0, delta))
+
+        def block_size(elapsed, size):
+            return self.read_size(min(64 * 1024, best_block_size(elapsed, size)))
+
+        downloader.slow_down = pace
+        downloader.best_block_size = block_size
+        if prepare_fragments := getattr(downloader, "_prepare_frag_download", None):
+            def prepare(ctx):
+                prepare_fragments(ctx)
+                self.attach(ctx["dl"])
+            downloader._prepare_frag_download = prepare
+
+
+def transfer_control(request, work, report):
+    initial_limit = request.get("taskSpeedLimitKbPerSecond")
+    return TransferControl(work, initial_limit, report) if isinstance(initial_limit, int) else None
 
 
 def emit(**data):
@@ -174,6 +267,8 @@ def fetch_tracks(ydl, info, choices, request, work, report):
         if not candidates:
             raise EngineError("NoFormat")
         choice, formats = next((c for c in candidates if c[0]["format"] == request.get("format")), candidates[-1])
+    transfer = transfer_control(request, work, report)
+    sizes = [byte_size(fmt, info.get("duration")) for fmt in formats]
     for index, fmt in enumerate(formats):
         # Both filenames are fixed. A changed or unverifiable stream starts
         # fresh even when the old signed URL happened to use the same itag.
@@ -194,14 +289,27 @@ def fetch_tracks(ydl, info, choices, request, work, report):
         staging.write_text(json.dumps(identity))
         staging.replace(marker)
         last = 0.0
+        future = sizes[index + 1:]
+        future_bytes = sum(future) if all(future) else None
+        expected = sizes[index]
+        if transfer:
+            part = track.with_name(track.name + ".part")
+            resumed = next((p.stat().st_size for p in (track, part) if p.is_file()), 0)
+            transfer.remaining = max(0, expected - resumed) + future_bytes if expected and future_bytes is not None else None
+            transfer.flush(force=True)
 
         def progress(status):
             nonlocal last
-            if time.monotonic() - last < .5 and status.get("status") != "finished":
+            finished = status.get("status") == "finished"
+            total = status.get("total_bytes") or status.get("total_bytes_estimate") or expected or 0
+            downloaded = status.get("downloaded_bytes") or (total if finished else 0)
+            if transfer:
+                transfer.remaining = max(0, total - downloaded) + future_bytes if total and future_bytes is not None else None
+                transfer.flush(force=finished)
+            if time.monotonic() - last < .5 and not finished:
                 return
             last = time.monotonic()
-            total = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
-            fraction = min(1, status.get("downloaded_bytes", 0) / total) if total else 0
+            fraction = 1 if finished else min(1, downloaded / total) if total else 0
             report(progress=(index + fraction) / len(formats))
 
         # yt-dlp's downloader owns HTTPS chunking and HLS/DASH fragments.
@@ -210,6 +318,8 @@ def fetch_tracks(ydl, info, choices, request, work, report):
         data.update(fmt)
         downloader_cls = ydl_module.downloader.get_suitable_downloader(data, ydl.params)
         downloader = downloader_cls(ydl, ydl.params)
+        if transfer:
+            transfer.attach(downloader)
         downloader.add_progress_hook(progress)
         ok, _ = downloader.download(str(track), data)
         if not ok or not track.is_file() or not track.stat().st_size:
@@ -292,7 +402,8 @@ def execute(request, qjs, work, state=None):
             sys.path.append(script_dir)
         from xpost import XError, execute_x
         try:
-            return execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit)
+            return execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit,
+                             transfer_control(request, work, emit) if request.get("op") == "fetch" else None)
         except XError as error:
             raise EngineError(str(error)) from None
     operation = request["op"]

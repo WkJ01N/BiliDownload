@@ -19,6 +19,10 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly Dictionary<Guid, CancellationTokenSource> running = new();
     private readonly Channel<(Guid Id, int Revision)> channel = Channel.CreateUnbounded<(Guid, int)>();
     private readonly CancellationTokenSource shutdown = new();
+    private TaskCompletionSource workerCapacity = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int concurrentDownloads = 2;
+    private int taskSpeedLimitKbPerSecond;
+    private int activeWorkers;
     private readonly Task[] workers;
     public event Action? Changed;
 
@@ -27,6 +31,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     {
         this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
         this.settings = settings;
+        if (settings?.Invoke() is { } initial)
+            UpdateLimits(initial.ConcurrentDownloads, initial.TaskSpeedLimitKbPerSecond);
         foreach (var item in store.Load())
         {
             tasks[item.Id] = item.State is DownloadState.Completed or DownloadState.Canceled or DownloadState.Failed ? item :
@@ -34,9 +40,50 @@ public sealed class DownloadQueue : IAsyncDisposable
             revisions[item.Id] = 0;
             executionGates[item.Id] = new(1);
         }
-        workers = Enumerable.Range(0, 2).Select(_ => Task.Run(WorkerAsync)).ToArray();
+        workers = Enumerable.Range(0, 4).Select(_ => Task.Run(WorkerAsync)).ToArray();
     }
     public IReadOnlyList<DownloadTaskData> Snapshot() { lock (sync) return tasks.Values.OrderByDescending(t => t.CreatedAt).ToArray(); }
+
+    public void UpdateLimits(int concurrentDownloads, int taskSpeedLimitKbPerSecond)
+    {
+        var count = AppSettings.NormalizeConcurrentDownloads(concurrentDownloads);
+        lock (sync)
+        {
+            Volatile.Write(ref this.taskSpeedLimitKbPerSecond, AppSettings.NormalizeTaskSpeedLimit(taskSpeedLimitKbPerSecond));
+            if (this.concurrentDownloads == count) return;
+            this.concurrentDownloads = count;
+            SignalWorkerCapacity();
+        }
+    }
+
+    // Called under sync after the active count or its limit changes.
+    private void SignalWorkerCapacity()
+    {
+        var previous = workerCapacity;
+        workerCapacity = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        previous.TrySetResult();
+    }
+
+    private async Task<(Guid Id, int Revision)?> ReadNextAsync()
+    {
+        while (await channel.Reader.WaitToReadAsync(shutdown.Token))
+        {
+            Task capacity;
+            lock (sync)
+            {
+                if (activeWorkers < concurrentDownloads)
+                {
+                    if (!channel.Reader.TryRead(out var next)) continue;
+                    activeWorkers++;
+                    return next;
+                }
+                capacity = workerCapacity.Task;
+            }
+            await capacity.WaitAsync(shutdown.Token);
+        }
+        return null;
+    }
+
     public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false)
     {
         foreach (var item in items)
@@ -64,7 +111,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             if (state == DownloadState.Queued && old.State is not (DownloadState.Paused or DownloadState.Failed)) return;
             revision = ++revisions[id];
             if (running.Remove(id, out var token)) token.Cancel();
-            data = old with { State = state, FailureKind = null, Message = state switch { DownloadState.Paused => "已暂停", DownloadState.Canceled => "已取消", _ => "等待下载" } };
+            data = old with { State = state, Transfer = null, FailureKind = null, Message = state switch { DownloadState.Paused => "已暂停", DownloadState.Canceled => "已取消", _ => "等待下载" } };
             tasks[id] = data; waitingForAttachments.Remove(id);
             store.SaveAsync(data).GetAwaiter().GetResult();
             if (state != DownloadState.Queued) WakeDocuments(id);
@@ -102,24 +149,41 @@ public sealed class DownloadQueue : IAsyncDisposable
         lock (sync)
         {
             if (revisions[id] != revision || !tasks.ContainsKey(id)) return;
-            data = update(tasks[id]); tasks[id] = data;
+            data = update(tasks[id]);
+            if (data.State != DownloadState.Downloading && data.Transfer != null) data = data with { Transfer = null };
+            tasks[id] = data;
             // Serialize persistent state transitions before a newer pause/resume can be persisted.
             if (persist) store.SaveAsync(data).GetAwaiter().GetResult();
             if (data.State is DownloadState.Completed or DownloadState.Failed) WakeDocuments(id);
         }
         Changed?.Invoke(); await Task.CompletedTask;
     }
+
+    private void UpdateTransfer(Guid id, int revision, DownloadTelemetry transfer)
+    {
+        lock (sync)
+        {
+            if (revisions[id] != revision || !tasks.TryGetValue(id, out var task) || task.State != DownloadState.Downloading) return;
+            if (task.Transfer == transfer) return;
+            tasks[id] = task with { Transfer = transfer };
+        }
+        Changed?.Invoke();
+    }
+
     private async Task WorkerAsync()
     {
         try
         {
-            await foreach (var (id, revision) in channel.Reader.ReadAllAsync(shutdown.Token))
+            while (await ReadNextAsync() is { } next)
             {
+                var (id, revision) = next;
+                SemaphoreSlim? heldExecution = null;
+                try
+                {
                 SemaphoreSlim execution;
                 lock (sync) execution = executionGates[id];
                 await execution.WaitAsync(shutdown.Token);
-                try
-                {
+                heldExecution = execution;
                 DownloadTaskData item; CancellationTokenSource token;
                 lock (sync)
                 {
@@ -135,6 +199,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                 }
                 using (token)
                 {
+                    using var tickerStop = CancellationTokenSource.CreateLinkedTokenSource(token.Token);
+                    var transfer = new DownloadTransfer(() => Volatile.Read(ref taskSpeedLimitKbPerSecond),
+                        sample => UpdateTransfer(id, revision, sample));
+                    var ticker = transfer.RunTickerAsync(tickerStop.Token);
                     try
                     {
                         var ct = token.Token;
@@ -165,7 +233,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                             } else {
                                 if (media is not MediaRouter router) throw YoutubeEngine.XFailure("Engine");
                                 var file = await router.FetchXAsync(item,work, fraction => UpdateAsync(id,revision,t => t with {
-                                    Progress = fraction * 95, Message = "正在下载 X 附件" }, false).GetAwaiter().GetResult(),ct);
+                                    Progress = fraction * 95, Message = "正在下载 X 附件" }, false).GetAwaiter().GetResult(), ct, transfer);
                                 if (item.AudioOutput != null) videoFiles = [file];
                                 else if (x.ExportGif) {
                                     await UpdateAsync(id,revision,t => t with { State = DownloadState.Merging, Message = "转换 GIF" });
@@ -178,7 +246,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         {
                             if (media is not MediaRouter router) throw new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent);
                             var tracks = await router.FetchAsync(item, work, fraction => UpdateAsync(id, revision, t => t with {
-                                Progress = fraction * 95, Message = item.AudioOutput == null ? "正在下载 YouTube 视频" : "正在下载音轨" }, false).GetAwaiter().GetResult(), ct);
+                                Progress = fraction * 95, Message = item.AudioOutput == null ? "正在下载 YouTube 视频" : "正在下载音轨" }, false).GetAwaiter().GetResult(), ct, transfer);
                             videoFiles = tracks.Video; audioFile = tracks.Audio; actualQuality = tracks.Quality;
                             await UpdateAsync(id, revision, t => t with { FormatId = tracks.Format });
                         }
@@ -187,7 +255,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                             if (netease == null) throw new BiliException("请安装网易云音乐下载组件。", BiliErrorKind.NeteaseSession);
                             var requestedOutput = item.AudioOutput ?? new AudioOutput(NeteaseQuality.TrackFor(item.Item, item.Quality), 0);
                             var song = await netease.FetchSongAsync(item.Item, item.Quality, work, fraction => UpdateAsync(id, revision, t => t with {
-                                Progress = fraction * 85, Message = "正在下载网易云音频" }, false).GetAwaiter().GetResult(), ct);
+                                Progress = fraction * 85, Message = "正在下载网易云音频" }, false).GetAwaiter().GetResult(), ct, transfer);
                             videoFiles = [song.Path]; audioFile = null; actualQuality = item.Quality;
                             item = item with { AudioOutput = new AudioOutput(song.Track, requestedOutput.Mp3Kbps), FormatId = null };
                             temporary = Path.Combine(work, "merged" + item.AudioOutput.Extension);
@@ -207,6 +275,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 actualQuality = plan.Variant.Quality;
                                 var parts = plan.Video.Concat(plan.Audio is { } a ? [a] : []).ToArray();
                                 var files = new List<string>(); videoFiles = files; audioFile = null;
+                                long? estimatedBytes = plan.Variant.EstimatedBytes;
                                 for (var p = 0; p < parts.Length; p++)
                                 {
                                     var index = p; var part = parts[p];
@@ -218,7 +287,8 @@ public sealed class DownloadQueue : IAsyncDisposable
                                         last = DateTime.UtcNow;
                                         UpdateAsync(id, revision, t => t with { Progress = (index + fraction) / parts.Length * 95,
                                             Message = $"正在下载  {plan.Variant.Label}" }, false).GetAwaiter().GetResult();
-                                    }, ct);
+                                    }, ct, transfer, estimatedBytes, p + 1 < parts.Length);
+                                    if (estimatedBytes.HasValue) estimatedBytes -= new FileInfo(file).Length;
                                     if (p < plan.Video.Count) files.Add(file); else audioFile = file;
                                 }
                                 break;
@@ -283,10 +353,24 @@ public sealed class DownloadQueue : IAsyncDisposable
                             ex is HttpRequestException ? "网络请求失败，可稍后重试。" : "下载失败，请重试或检查源视频是否仍可播放。";
                         await UpdateAsync(id, revision, t => t with { State = DownloadState.Failed, Message = message, FailureKind = (ex as BiliException)?.Kind });
                     }
-                    finally { lock (sync) { if (revisions[id] == revision) running.Remove(id); } }
+                    finally
+                    {
+                        tickerStop.Cancel();
+                        try { await ticker; }
+                        catch (OperationCanceledException) when (tickerStop.IsCancellationRequested) { }
+                        lock (sync) { if (revisions[id] == revision) running.Remove(id); }
+                    }
                 }
                 }
-                finally { execution.Release(); }
+                finally
+                {
+                    heldExecution?.Release();
+                    lock (sync)
+                    {
+                        activeWorkers--;
+                        SignalWorkerCapacity();
+                    }
+                }
             }
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }

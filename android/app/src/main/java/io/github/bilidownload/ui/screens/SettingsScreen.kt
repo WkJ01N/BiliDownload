@@ -28,16 +28,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.bilidownload.*
 import io.github.bilidownload.R
@@ -74,6 +81,7 @@ internal fun SettingsScreen(
     saveNeteaseLyrics: Boolean,
     embedNeteaseLyrics: Boolean,
     downloadVideoSubtitles: Boolean,
+    downloadPerformance: DownloadPerformanceSettings,
     directory: String?,
     namingDraft: String,
     onLogin: () -> Unit,
@@ -108,6 +116,8 @@ internal fun SettingsScreen(
     onSaveNeteaseLyricsChange: (Boolean) -> Unit,
     onEmbedNeteaseLyricsChange: (Boolean) -> Unit,
     onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
+    onConcurrentDownloadsChange: (Int) -> Unit,
+    onTaskSpeedLimitChange: (Int) -> Unit,
     onPickDirectory: () -> Unit,
     onResetDirectory: () -> Unit,
     onNamingDraftChange: (String) -> Unit,
@@ -748,7 +758,10 @@ internal fun SettingsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("存储、命名与解析", onBack = { onSubPageChange("Overview") }) }
+                item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("下载与存储", onBack = { onSubPageChange("Overview") }) }
+                item(key = "download_performance", contentType = "card") {
+                    DownloadPerformanceControls(downloadPerformance, onConcurrentDownloadsChange, onTaskSpeedLimitChange)
+                }
                 item(key = "download_storage", contentType = "card") {
                     SaltSectionTitle("存储位置")
                     SaltCard {
@@ -997,7 +1010,7 @@ internal fun SettingsScreen(
 
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_folder,
-                            title = "存储、命名与解析",
+                            title = "下载与存储",
                             subtitle = "${if (directory == null) "默认存储目录" else "自定义目录"} · 剪贴板${if (detectClipboard) "已开启" else "已关闭"}",
                             onClick = { onSubPageChange("Download") },
                         )
@@ -1038,6 +1051,50 @@ internal fun SettingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DownloadPerformanceControls(
+    settings: DownloadPerformanceSettings,
+    onConcurrentDownloadsChange: (Int) -> Unit,
+    onTaskSpeedLimitChange: (Int) -> Unit,
+) {
+    var rateText by rememberSaveable { mutableStateOf(settings.taskSpeedLimitKbPerSecond.toString()) }
+    var rateFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(settings.taskSpeedLimitKbPerSecond, rateFocused) {
+        if (!rateFocused) rateText = settings.taskSpeedLimitKbPerSecond.toString()
+    }
+    val invalidRate = rateText.isNotEmpty() && rateText.toIntOrNull() == null
+
+    SaltCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("同时下载数量", style = MaterialTheme.typography.titleMedium)
+            SaltSegmentedControl(
+                options = (1..4).map { it.toString() to it.toString() },
+                selectedValue = settings.concurrentDownloads.toString(),
+                onSelect = { onConcurrentDownloadsChange(it.toInt()) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = rateText,
+                onValueChange = { value ->
+                    if (value.length <= 10 && value.all { it in '0'..'9' }) {
+                        rateText = value
+                        (if (value.isEmpty()) 0 else value.toIntOrNull())?.let(onTaskSpeedLimitChange)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().onFocusChanged { rateFocused = it.isFocused },
+                label = { Text("单任务限速") },
+                supportingText = { Text(if (invalidRate) "请输入 0–2147483647 的整数" else "KB/s，0 表示不限速") },
+                isError = invalidRate,
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            )
         }
     }
 }

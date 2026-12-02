@@ -194,7 +194,7 @@ class CdnRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, extension, work, report):
+def download(url, extension, work, report, transfer=None):
     host = "video.twimg.com" if extension == ".mp4" else "pbs.twimg.com"
     if not cdn(url, host):
         raise XError("Network")
@@ -208,10 +208,15 @@ def download(url, extension, work, report):
             length = int(response.headers.get("Content-Length") or 0)
             size = 0
             last = 0
+            if transfer:
+                transfer.remaining = length or None
+                transfer.flush(force=True)
             with part.open("wb") as output:
-                while block := response.read(256 * 1024):
+                while block := response.read(transfer.read_size(64 * 1024) if transfer else 256 * 1024):
                     if not size and not media_signature(block, extension):
                         raise XError("Network")
+                    if transfer:
+                        transfer.consume(len(block))
                     output.write(block)
                     size += len(block)
                     if 0 < size < length and time.monotonic() - last >= .5:
@@ -224,6 +229,8 @@ def download(url, extension, work, report):
         raise XError("Restricted" if getattr(error, "code", None) == 429 else "Network") from None
     finally:
         part.unlink(missing_ok=True)
+    if transfer:
+        transfer.flush(force=True)
     report(progress=1.0)
     return {"extension": extension, "bytes": size}
 
@@ -238,7 +245,7 @@ def media_signature(block, extension):
     return extension == ".webp" and block.startswith(b"RIFF") and block[8:12] == b"WEBP"
 
 
-def execute_x(request, work, client_factory, logger, report):
+def execute_x(request, work, client_factory, logger, report, transfer=None):
     op, post_id = request.get("op"), request.get("id")
     if op not in ("inspect", "fetch") or not isinstance(post_id, str) or not POST_ID.fullmatch(post_id):
         raise XError("InvalidLink")
@@ -277,4 +284,4 @@ def execute_x(request, work, client_factory, logger, report):
                 raise XError("TrackChanged")
         else:
             source = options[-1][1]
-    return download(source, item["extension"], Path(work), report)
+    return download(source, item["extension"], Path(work), report, transfer)

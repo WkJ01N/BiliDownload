@@ -448,8 +448,42 @@
           </StackPanel>
         </StackPanel>
 
-        <!-- TAB 3: Storage & File Naming -->
+        <!-- TAB 3: Downloads & Storage -->
         <StackPanel x:Name="PanelStorage" Visibility="Collapsed" Spacing="16">
+          <Border Style="{StaticResource SaltGroupCardStyle}">
+            <StackPanel>
+              <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="同时下载数量" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                <ComboBox x:Name="ConcurrentDownloadsBox" Grid.Column="1" MinWidth="74"
+                          AutomationProperties.AutomationId="ConcurrentDownloadsBox" AutomationProperties.Name="同时下载数量"
+                          SelectionChanged="ConcurrentDownloads_Changed">
+                  <ComboBoxItem Content="1"/>
+                  <ComboBoxItem Content="2"/>
+                  <ComboBoxItem Content="3"/>
+                  <ComboBoxItem Content="4"/>
+                </ComboBox>
+              </Grid>
+              <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+              <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="单任务限速" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <TextBlock Text="KB/s，0 表示不限速" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <NumberBox x:Name="TaskSpeedLimitBox" Grid.Column="1" Width="132" Minimum="0" Maximum="2147483647"
+                           AutomationProperties.AutomationId="TaskSpeedLimitBox" AutomationProperties.Name="单任务限速"
+                           AutomationProperties.HelpText="KB/s，0 表示不限速" VerticalAlignment="Center"
+                           ValueChanged="TaskSpeedLimit_Changed"/>
+              </Grid>
+            </StackPanel>
+          </Border>
           <StackPanel>
             <TextBlock Text="存储目录与命名规则" Style="{StaticResource SaltSectionTitleStyle}"/>
             <Border Style="{StaticResource SaltGroupCardStyle}">
