@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace BiliDownload.Core;
 
 /// <summary>单个本地加密音频文件的解锁结果。</summary>
@@ -15,12 +17,19 @@ public sealed record LocalUnlockResult(IReadOnlyList<LocalUnlockFileResult> File
 
     /// <summary>失败数量。</summary>
     public int FailureCount => Files.Count - SuccessCount;
+    public int TotalCount { get; init; } = Files.Count;
+    public bool Canceled { get; init; }
 }
+
+/// <summary>批量解锁的扫描阶段与当前文件进度。</summary>
+public sealed record LocalUnlockProgress(int CompletedCount, int TotalCount, string? CurrentFile,
+    bool IsScanning = false, double? CurrentFileFraction = null);
 
 /// <summary>本地加密音频文件批量解锁（离线，不需要登录）。</summary>
 public static class LocalAudioUnlock
 {
     private const int BufferSize = 64 * 1024;
+    private static readonly HashSet<string> KnownExtensions = new(EncryptedAudio.SelectableExtensions, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>解锁一批本地加密音频文件到目标目录，并写入 NCM 元数据/封面标签。</summary>
     public static Task<LocalUnlockResult> UnlockAsync(IReadOnlyList<string> files, string directory,
@@ -28,47 +37,151 @@ public static class LocalAudioUnlock
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
-        return Task.Run(() => Unlock(files, directory, progress, ct), ct);
+        return Task.Run(() =>
+        {
+            var results = new List<LocalUnlockFileResult>(files.Count);
+            UnlockFiles(files, directory, results, progress, null, ct);
+            return new LocalUnlockResult(results);
+        }, ct);
     }
 
-    private static LocalUnlockResult Unlock(IReadOnlyList<string> files, string directory,
-        IProgress<LocalUnlockFileResult>? progress, CancellationToken ct)
+    /// <summary>扫描选中的文件和目录，批量解锁，取消时返回已经处理的结果。</summary>
+    public static Task<LocalUnlockResult> UnlockPathsAsync(IReadOnlyList<string> paths, string directory,
+        IProgress<LocalUnlockProgress>? progress = null, CancellationToken ct = default)
     {
-        Directory.CreateDirectory(directory);
-        var results = new List<LocalUnlockFileResult>(files.Count);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        return Task.Run(() =>
+        {
+            var results = new List<LocalUnlockFileResult>();
+            var total = 0;
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                progress?.Report(new LocalUnlockProgress(0, 0, null, IsScanning: true));
+                var files = FindFiles(paths, ct);
+                total = files.Count;
+                UnlockFiles(files, directory, results, null, progress, ct);
+                return new LocalUnlockResult(results);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return new LocalUnlockResult(results) { Canceled = true, TotalCount = total };
+            }
+        });
+    }
+
+    private static IReadOnlyList<string> FindFiles(IReadOnlyList<string> paths, CancellationToken ct)
+    {
+        var files = new List<string>();
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pendingDirectories = new Stack<string>();
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+
+        void AddFile(string path)
+        {
+            if ((KnownExtensions.Contains(Path.GetExtension(path)) || QmcDecoder.IsQmcName(path)) && seenFiles.Add(path))
+                files.Add(path);
+        }
+
+        foreach (var path in paths)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string fullPath;
+            try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
+            catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException) { continue; }
+
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(fullPath); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                AddFile(fullPath);
+                continue;
+            }
+
+            if (!attributes.HasFlag(FileAttributes.Directory))
+            {
+                AddFile(fullPath);
+                continue;
+            }
+            if (attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+
+            pendingDirectories.Push(fullPath);
+            while (pendingDirectories.TryPop(out var directory))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!seenDirectories.Add(directory)) continue;
+                try
+                {
+                    foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (item is DirectoryInfo) pendingDirectories.Push(item.FullName);
+                        else AddFile(item.FullName);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        return files;
+    }
+
+    private static void UnlockFiles(IReadOnlyList<string> files, string directory, List<LocalUnlockFileResult> results,
+        IProgress<LocalUnlockFileResult>? progress, IProgress<LocalUnlockProgress>? batchProgress, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (files.Count != 0) Directory.CreateDirectory(directory);
         foreach (var source in files)
         {
             ct.ThrowIfCancellationRequested();
-            var result = UnlockOne(source, directory);
+            var current = new LocalUnlockProgress(results.Count, files.Count, source);
+            batchProgress?.Report(current);
+            Action<double>? fileProgress = batchProgress == null ? null :
+                fraction => batchProgress.Report(current with { CurrentFileFraction = fraction });
+            var result = UnlockOne(source, directory, fileProgress, ct);
             results.Add(result);
             progress?.Report(result);
         }
-
-        return new LocalUnlockResult(results);
+        batchProgress?.Report(new LocalUnlockProgress(results.Count, files.Count, null));
     }
 
-    private static LocalUnlockFileResult UnlockOne(string source, string directory)
+    private static LocalUnlockFileResult UnlockOne(string source, string directory, Action<double>? progress, CancellationToken ct)
     {
         var temporary = Path.Combine(directory, $".unlock-{Guid.NewGuid():N}.tmp");
         try
         {
-            if (!File.Exists(source)) return new LocalUnlockFileResult(source, null, "文件不存在。");
-
+            ct.ThrowIfCancellationRequested();
             DecodedAudio decoded;
-            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize))
-            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize))
+            using (var input = Open(source, FileMode.Open, FileAccess.Read, ct))
             {
+                var length = input.Length;
+                long lastUpdate = 0;
+                using var output = Open(temporary, FileMode.CreateNew, FileAccess.Write, ct, progress == null ? null : bytes =>
+                {
+                    if (length <= 0) return;
+                    var now = Stopwatch.GetTimestamp();
+                    if (lastUpdate != 0 && Stopwatch.GetElapsedTime(lastUpdate, now) < TimeSpan.FromMilliseconds(125)) return;
+                    lastUpdate = now;
+                    progress(Math.Min(1, (double)bytes / length));
+                });
                 decoded = EncryptedAudio.Unlock(input, output, source);
             }
 
+            ApplyTags(temporary, decoded, ct);
+            ct.ThrowIfCancellationRequested();
             var finalName = Path.GetFileNameWithoutExtension(source) + decoded.Extension;
             var outputPath = FileNaming.MoveUnique(temporary, directory, finalName);
-            ApplyTags(outputPath, decoded);
             return new LocalUnlockFileResult(source, outputPath, null);
         }
         catch (BiliException exception)
         {
             return new LocalUnlockFileResult(source, null, exception.Message);
+        }
+        catch (FileNotFoundException)
+        {
+            return new LocalUnlockFileResult(source, null, "文件不存在。");
         }
         catch (IOException)
         {
@@ -84,7 +197,7 @@ public static class LocalAudioUnlock
         }
     }
 
-    private static void ApplyTags(string path, DecodedAudio decoded)
+    private static void ApplyTags(string path, DecodedAudio decoded, CancellationToken ct)
     {
         var tags = decoded.Tags;
         if (string.IsNullOrWhiteSpace(tags.Title) && string.IsNullOrWhiteSpace(tags.Artist)
@@ -92,7 +205,7 @@ public static class LocalAudioUnlock
 
         try
         {
-            using var file = TagLib.File.Create(path);
+            using var file = TagLib.File.Create(new StagedAudio(path, decoded.Extension, ct));
             if (!string.IsNullOrWhiteSpace(tags.Title)) file.Tag.Title = tags.Title;
             if (!string.IsNullOrWhiteSpace(tags.Artist))
                 file.Tag.Performers = tags.Artist.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -114,6 +227,51 @@ public static class LocalAudioUnlock
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // 标签写入失败不影响音频解锁结果。
+        }
+    }
+
+    private static Stream Open(string path, FileMode mode, FileAccess access, CancellationToken ct, Action<long>? progress = null) =>
+        new UnlockStream(new FileStream(path, mode, access, access == FileAccess.Read ? FileShare.Read : FileShare.None, BufferSize), ct, progress);
+
+    private sealed class StagedAudio(string path, string extension, CancellationToken ct) : TagLib.File.IFileAbstraction
+    {
+        public string Name => path + extension;
+        public Stream ReadStream => Open(path, FileMode.Open, FileAccess.Read, ct);
+        public Stream WriteStream => Open(path, FileMode.Open, FileAccess.ReadWrite, ct);
+        public void CloseStream(Stream stream) => stream.Dispose();
+    }
+
+    private sealed class UnlockStream(FileStream file, CancellationToken ct, Action<long>? progress) : Stream
+    {
+        public override bool CanRead => file.CanRead;
+        public override bool CanSeek => file.CanSeek;
+        public override bool CanWrite => file.CanWrite;
+        public override long Length => file.Length;
+        public override long Position { get => file.Position; set => Seek(value, SeekOrigin.Begin); }
+
+        public override void Flush() { ct.ThrowIfCancellationRequested(); file.Flush(); }
+        public override long Seek(long offset, SeekOrigin origin) { ct.ThrowIfCancellationRequested(); return file.Seek(offset, origin); }
+        public override void SetLength(long value) { ct.ThrowIfCancellationRequested(); file.SetLength(value); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer)
+        {
+            ct.ThrowIfCancellationRequested();
+            return file.Read(buffer);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            ct.ThrowIfCancellationRequested();
+            file.Write(buffer);
+            progress?.Invoke(file.Position);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) file.Dispose();
+            base.Dispose(disposing);
         }
     }
 

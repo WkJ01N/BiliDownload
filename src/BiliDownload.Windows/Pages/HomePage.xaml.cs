@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using BiliDownload_Windows.Controls;
 using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -20,6 +21,7 @@ public sealed partial class HomePage : Page
     private readonly Queue<PlaylistCursor> pages = new();
     private string? qualityReference;
     private bool updatingQuality;
+    private bool unlockingLocalAudio;
     private bool youtubeRecovery, audioRecovery, xAccountRecovery, youtubeSessionRecovery, neteaseSessionRecovery;
     private BiliErrorKind? recoveryKind;
     private CancellationTokenSource? noticeCts;
@@ -101,6 +103,12 @@ public sealed partial class HomePage : Page
         LinkInput.Text = url;
         await ParseAsync(false);
         if (audio) ModeBox.SelectedIndex = 2;
+    }
+
+    internal Task ParseDroppedTextAsync(string text)
+    {
+        CancelPending();
+        return ReparseAsync(text, false);
     }
 
     private readonly Dictionary<string, IReadOnlyList<MediaVariant>> estimates = new();
@@ -674,31 +682,35 @@ public sealed partial class HomePage : Page
         else App.Main.OpenSettings();
     }
 
-    private async void UnlockAudio_Click(object sender, RoutedEventArgs e)
+    private async void UnlockAudio_Click(object sender, RoutedEventArgs e) => await RunLocalUnlockAsync(async () =>
     {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        foreach (var extension in EncryptedAudio.SelectableExtensions)
+            picker.FileTypeFilter.Add(extension);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
+        var files = await picker.PickMultipleFilesAsync();
+        return files?.Select(file => file.Path).ToArray() ?? [];
+    });
+
+    internal Task UnlockLocalAudioAsync(IReadOnlyList<string> paths) => RunLocalUnlockAsync(() => Task.FromResult(paths));
+
+    private async Task RunLocalUnlockAsync(Func<Task<IReadOnlyList<string>>> selectPaths)
+    {
+        var root = XamlRoot ?? (App.Main.Content as FrameworkElement)?.XamlRoot;
+        if (unlockingLocalAudio || root == null) return;
+        unlockingLocalAudio = true;
         UnlockAudioButton.IsEnabled = false;
-        Busy.IsActive = true;
         try
         {
-            var picker = new Windows.Storage.Pickers.FileOpenPicker();
-            foreach (var extension in EncryptedAudio.SelectableExtensions)
-                picker.FileTypeFilter.Add(extension);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-            var files = await picker.PickMultipleFilesAsync();
-            if (files == null || files.Count == 0) return;
-            var result = await LocalAudioUnlock.UnlockAsync(files.Select(f => f.Path).ToArray(), App.Services.Settings.DownloadDirectory);
-            if (result.FailureCount == 0)
-                Show($"已解锁 {result.SuccessCount} 个音频文件，可在下载目录查看。", InfoBarSeverity.Success);
-            else
-            {
-                var failures = result.Files.Where(f => !f.Success).Take(2)
-                    .Select(f => $"{Path.GetFileName(f.SourcePath)}：{f.Message}");
-                Show($"已解锁 {result.SuccessCount} 个，失败 {result.FailureCount} 个：{string.Join("；", failures)}",
-                    result.SuccessCount == 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning);
-            }
+            var paths = await selectPaths();
+            if (paths.Count > 0) await LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory);
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "解锁失败，请检查文件或目录权限。", InfoBarSeverity.Error); }
-        finally { Busy.IsActive = false; UnlockAudioButton.IsEnabled = true; }
+        finally
+        {
+            unlockingLocalAudio = false;
+            UnlockAudioButton.IsEnabled = true;
+        }
     }
 
     private void ResultContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs args)

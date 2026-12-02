@@ -1,0 +1,26 @@
+<UserControl x:Class="BiliDownload_Windows.Controls.LocalAudioUnlockDialog"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:BiliDownload_Windows.Controls">
+  <StackPanel Spacing="12">
+    <Grid x:Name="ProgressHeader" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <TextBlock x:Name="CurrentFile" Text="正在查找加密音频…" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="FileCount" Grid.Column="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <ProgressBar x:Name="UnlockProgress" IsIndeterminate="True" AutomationProperties.Name="本地音频解锁进度"/>
+    <TextBlock x:Name="Summary" Visibility="Collapsed" TextWrapping="Wrap"/>
+    <ListView x:Name="Results" Visibility="Collapsed" MaxHeight="300" SelectionMode="None"
+              AutomationProperties.Name="逐文件解锁结果">
+      <ListView.ItemTemplate>
+        <DataTemplate x:DataType="controls:LocalAudioUnlockRow">
+          <StackPanel Spacing="3" Padding="0,6" ToolTipService.ToolTip="{x:Bind SourcePath}">
+            <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{x:Bind Outcome}" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListView.ItemTemplate>
+    </ListView>
+    <TextBlock x:Name="FolderError" Text="无法打开输出目录。" Visibility="Collapsed" TextWrapping="Wrap"/>
+  </StackPanel>
+</UserControl>

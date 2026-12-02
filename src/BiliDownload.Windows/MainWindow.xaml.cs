@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     private Guid? pendingClipboard;
     private string? lastClipboard;
     private int clipboardRevision;
+    private int dropRevision;
     private SystemLifetime? lifetime;
     private readonly Queue<ActivationRequest> activations = new();
     private bool processingActivation;
@@ -55,6 +56,9 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Editable controls can handle drag events before they reach the window's root.
+        Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Root_DragOver), true);
+        Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Root_Drop), true);
         VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.4.4";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
@@ -209,6 +213,80 @@ public sealed partial class MainWindow : Window
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
         if (currentPageIndex != 0 || ContentFrame.Content is not HomePage)
             ContentFrame.Navigate(typeof(HomePage), "home", SlideTransitionTo(0));
+    }
+
+    private static DataPackageOperation SupportedDropOperation(DragEventArgs args)
+    {
+        var data = args.DataView;
+        var hasWebLink = data.Contains(StandardDataFormats.WebLink);
+        var hasFiles = data.Contains(StandardDataFormats.StorageItems);
+        var hasText = data.Contains(StandardDataFormats.Text);
+        if (!hasWebLink && !hasFiles && !hasText)
+            return DataPackageOperation.None;
+        if ((args.AllowedOperations & DataPackageOperation.Copy) != 0) return DataPackageOperation.Copy;
+        return hasWebLink || hasText && !hasFiles ? args.AllowedOperations & DataPackageOperation.Link : DataPackageOperation.None;
+    }
+
+    private void Root_DragOver(object sender, DragEventArgs args)
+    {
+        if (exiting) return;
+        var operation = SupportedDropOperation(args);
+        if (operation == DataPackageOperation.None) return;
+        args.AcceptedOperation = operation;
+        var data = args.DataView;
+        args.DragUIOverride.Caption = data.Contains(StandardDataFormats.StorageItems) && !data.Contains(StandardDataFormats.WebLink)
+            ? "解锁本地音频" : "解析链接";
+        args.DragUIOverride.IsCaptionVisible = true;
+        args.Handled = true;
+    }
+
+    private async void Root_Drop(object sender, DragEventArgs args)
+    {
+        if (exiting) return;
+        var operation = SupportedDropOperation(args);
+        if (operation == DataPackageOperation.None) return;
+        args.AcceptedOperation = operation;
+        args.Handled = true;
+        var revision = ++dropRevision;
+
+        try
+        {
+            string? text = null;
+            string[] paths = [];
+            var deferral = args.GetDeferral();
+            try
+            {
+                var data = args.DataView;
+                // Browser link drags can also advertise a shortcut file.
+                if (data.Contains(StandardDataFormats.WebLink) &&
+                    await data.GetWebLinkAsync() is { Scheme: "http" or "https" } link)
+                    text = link.AbsoluteUri;
+                if (text == null && data.Contains(StandardDataFormats.StorageItems))
+                    paths = (await data.GetStorageItemsAsync()).Select(item => item.Path).Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
+                if (text == null && paths.Length == 0 && data.Contains(StandardDataFormats.Text))
+                    text = await data.GetTextAsync();
+            }
+            finally { deferral.Complete(); }
+
+            if (revision != dropRevision || exiting) return;
+            if (paths.Length == 0 && string.IsNullOrWhiteSpace(text))
+            {
+                ShowMessage("无法读取拖入的文本、链接或本地文件。");
+                return;
+            }
+
+            await DialogCoordinator.WaitForIdleAsync();
+            if (revision != dropRevision || exiting) return;
+            OpenHome();
+            if (ContentFrame.Content is not HomePage home) return;
+            if (paths.Length != 0) await home.UnlockLocalAudioAsync(paths);
+            else await home.ParseDroppedTextAsync(text!);
+        }
+        catch (Exception)
+        {
+            if (revision == dropRevision && !exiting)
+                ShowMessage("无法处理拖入的内容，请重新拖放或从链接解析页打开文件。");
+        }
     }
 
     public void OpenXSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectXAccount(); }

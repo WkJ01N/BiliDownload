@@ -1,5 +1,5 @@
 <Window x:Class="BiliDownload_Windows.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="BiliDownload">
-  <Grid x:Name="Root" Background="{ThemeResource SaltCanvasBackgroundBrush}">
+  <Grid x:Name="Root" AllowDrop="True" Background="{ThemeResource SaltCanvasBackgroundBrush}">
     <Grid.RowDefinitions>
       <RowDefinition Height="44"/>
       <RowDefinition Height="Auto"/>

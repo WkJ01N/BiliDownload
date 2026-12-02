@@ -11,6 +11,7 @@ public sealed partial class SettingsPage : Page
 {
     private CancellationTokenSource? componentDownload;
     private CancellationTokenSource? noticeCts;
+    private CancellationTokenSource? neteaseValidation;
     private string selectedAccent = "Pink";
     private string selectedTheme = "Default";
     private string selectedDensity = "Standard";
@@ -71,7 +72,7 @@ public sealed partial class SettingsPage : Page
         RefreshNeteaseAccount();
 
         initialized = true;
-        Unloaded += (_, _) => { componentDownload?.Cancel(); noticeCts?.Cancel(); };
+        Unloaded += (_, _) => { componentDownload?.Cancel(); noticeCts?.Cancel(); neteaseValidation?.Cancel(); };
         Loaded += async (_, _) => { await RefreshAccountAsync(); await ValidateNeteaseAsync(); };
     }
 
@@ -414,10 +415,14 @@ public sealed partial class SettingsPage : Page
 
     private async Task ValidateNeteaseAsync()
     {
-        if (!App.Services.HasNeteaseSession()) return;
+        if (XamlRoot == null || !NeteaseLoginButton.IsEnabled || !App.Services.HasNeteaseSession()) return;
+        neteaseValidation?.Cancel();
+        using var validation = new CancellationTokenSource();
+        neteaseValidation = validation;
         try
         {
-            var account = await App.Services.ValidateNeteaseAsync();
+            var account = await App.Services.ValidateNeteaseAsync(validation.Token);
+            validation.Token.ThrowIfCancellationRequested();
             if (account is { } value)
             {
                 NeteaseStatus.Text = $"已登录 · {value.Nickname}" + (value.IsVip ? " · VIP" : "");
@@ -432,20 +437,38 @@ public sealed partial class SettingsPage : Page
                 NeteaseRemoveMenuItem.Visibility = Visibility.Collapsed;
             }
         }
-        catch (Exception) { NeteaseStatus.Text = "暂时无法验证网易云音乐登录状态"; }
+        catch (Exception)
+        {
+            if (!validation.IsCancellationRequested) NeteaseStatus.Text = "暂时无法验证网易云音乐登录状态";
+        }
+        finally { if (ReferenceEquals(neteaseValidation, validation)) neteaseValidation = null; }
     }
 
-    private async void NeteaseLogin_Click(object sender, RoutedEventArgs e)
+    private async void NeteaseLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(web: false);
+    private async void NeteaseWebLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(web: true);
+
+    private async Task ShowNeteaseLoginAsync(bool web)
     {
+        if (!NeteaseLoginButton.IsEnabled) return;
+        neteaseValidation?.Cancel();
         NeteaseLoginButton.IsEnabled = false;
+        NeteaseMoreButton.IsEnabled = false;
         try
         {
-            var result = await NeteaseLoginFlow.ShowAsync(XamlRoot);
+            var result = web ? await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease) : await NeteaseLoginFlow.ShowAsync(XamlRoot);
             RefreshNeteaseAccount();
             if (result.Outcome == LoginOutcome.Success) Show(result.Message ?? "网易云音乐登录成功，可返回重试。", InfoBarSeverity.Success);
             else if (result.Outcome == LoginOutcome.Failed) Show(result.Message ?? "登录失败，请重试。", InfoBarSeverity.Warning);
         }
-        finally { NeteaseLoginButton.IsEnabled = true; }
+        catch (Exception ex)
+        {
+            Show(ex is BiliException ? ex.Message : "无法启动网易云音乐登录，请重试。", InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            NeteaseLoginButton.IsEnabled = true;
+            NeteaseMoreButton.IsEnabled = true;
+        }
     }
 
     private async void NeteaseImport_Click(object sender, RoutedEventArgs e)
@@ -455,6 +478,7 @@ public sealed partial class SettingsPage : Page
             var picker = new FileOpenPicker(); picker.FileTypeFilter.Add(".txt"); picker.FileTypeFilter.Add("*");
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
             var file = await picker.PickSingleFileAsync(); if (file == null) return;
+            neteaseValidation?.Cancel();
             App.Services.ImportNeteaseSession(file.Path);
             RefreshNeteaseAccount();
             Show("网易云会话已导入，正在验证登录状态…", InfoBarSeverity.Success);
@@ -465,6 +489,7 @@ public sealed partial class SettingsPage : Page
 
     private void NeteaseRemove_Click(object sender, RoutedEventArgs e)
     {
+        neteaseValidation?.Cancel();
         try { App.Services.ClearNeteaseSession(); RefreshNeteaseAccount(); Show("网易云音乐会话已移除。", InfoBarSeverity.Success); }
         catch (IOException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
     }

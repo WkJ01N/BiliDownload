@@ -17,6 +17,28 @@ public static class NeteaseSession
         return Join(cookies);
     }
 
+    /// <summary>读取可用于网易云音乐站点根路径的浏览器会话。</summary>
+    public static string FromBrowserCookies(IEnumerable<BrowserCookie> cookies, long? now = null)
+    {
+        var current = now ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var cookie in cookies.OrderBy(c => c.Domain.Length))
+        {
+            if ((!cookie.Domain.Equals("music.163.com", StringComparison.OrdinalIgnoreCase) &&
+                 !cookie.Domain.Equals(".music.163.com", StringComparison.OrdinalIgnoreCase) &&
+                 !cookie.Domain.Equals(".163.com", StringComparison.OrdinalIgnoreCase)) || cookie.Path != "/") continue;
+            if (cookie.ExpiresUnix != 0 && cookie.ExpiresUnix <= current) continue;
+            if (string.IsNullOrWhiteSpace(cookie.Name) || string.IsNullOrWhiteSpace(cookie.Value) ||
+                cookie.Name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '=' or ';') ||
+                cookie.Value.Any(c => char.IsControl(c) || c == ';')) continue;
+            values[cookie.Name] = cookie.Value;
+        }
+
+        if (!values.ContainsKey("MUSIC_U"))
+            throw new BiliException("尚未检测到网易云音乐登录状态，请先完成网页登录。", BiliErrorKind.NeteaseSession);
+        return Join(values.Select(pair => (pair.Key, pair.Value)));
+    }
+
     /// <summary>从 Netscape cookies.txt 中过滤网易云记录并返回请求头格式。</summary>
     public static string FromNetscape(string input)
     {
