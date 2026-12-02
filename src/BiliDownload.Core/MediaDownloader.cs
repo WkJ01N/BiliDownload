@@ -122,7 +122,11 @@ public sealed class MediaDownloader : IDisposable
         await RunAsync(ffmpeg, args, ct);
         if (!File.Exists(output) || new FileInfo(output).Length == 0) throw new BiliException("合并未生成有效文件。");
     }
-    internal static async Task RunAsync(string executable, IEnumerable<string> arguments, CancellationToken ct, bool requireAudio = false)
+    internal static Task RunAsync(string executable, IEnumerable<string> arguments, CancellationToken ct, bool requireAudio = false) =>
+        RunWithDiagnosticsAsync(executable, arguments, ct, requireAudio);
+
+    internal static async Task<string> RunWithDiagnosticsAsync(string executable, IEnumerable<string> arguments, CancellationToken ct,
+        bool requireAudio = false)
     {
         using var process = new Process { StartInfo = new ProcessStartInfo(executable) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true } };
@@ -137,6 +141,7 @@ public sealed class MediaDownloader : IDisposable
             throw new BiliException("此视频没有音轨，可返回解析页保存视频。", BiliErrorKind.NoAudio);
         // Do not surface stderr: it can contain signed source URLs or local sensitive paths.
         if (process.ExitCode != 0) throw new BiliException("FFmpeg 处理失败，请确认媒体源完整、目标目录可写且 FFmpeg 可运行。");
+        return diagnostic;
     }
     public void Dispose() => http.Dispose();
 }

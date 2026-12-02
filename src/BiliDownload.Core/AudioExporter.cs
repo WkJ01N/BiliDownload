@@ -12,7 +12,7 @@ public static class AudioExporter
         new(NetworkSettings.CreateHandler(network)) { Timeout = TimeSpan.FromSeconds(8) };
     private static BiliException NeedTool() => new("此格式需要完整版 FFmpeg，请在设置的组件管理中安装后重试。", BiliErrorKind.AudioComponent);
 
-    private static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct)
+    internal static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct)
     {
         using var p = new Process { StartInfo = new(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };
         p.StartInfo.ArgumentList.Add("-hide_banner"); p.StartInfo.ArgumentList.Add(option);

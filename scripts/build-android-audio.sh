@@ -56,11 +56,11 @@ for abi in "${@:-arm64-v8a armeabi-v7a x86_64 x86}"; do for arch in $abi; do
    ./configure --target-os=android --arch="$cpu" "${arch_options[@]}" --enable-cross-compile --cc="$CC" --ar="$AR" --nm="$NM" --ranlib="$RANLIB" --strip="$STRIP" \
      --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-x86asm --disable-ffplay --disable-ffprobe --disable-avdevice \
      --enable-ffmpeg --enable-small --enable-static --disable-shared --enable-protocol=file \
-     --enable-demuxer=mov,matroska,ogg,flac,aac,mp3,flv,mpegts,concat,eac3,ac3 \
-     --enable-muxer=mp4,mp3,opus,flac,gif --enable-parser=aac,ac3,flac,h264,mpegaudio,opus \
-     --enable-decoder=aac,aac_fixed,opus,flac,eac3,ac3,h264,mp3,vorbis \
-     --enable-encoder=libmp3lame,gif --enable-libmp3lame \
-     --enable-filter=aresample,aformat,anull,format,fps,null,palettegen,paletteuse,scale,split --enable-bsf=aac_adtstoasc \
+     --enable-demuxer=mov,matroska,ogg,flac,aac,mp3,flv,mpegts,concat,eac3,ac3,wav \
+     --enable-muxer=mp4,mp3,opus,ogg,flac,wav,gif,null --enable-parser=aac,ac3,flac,h264,mpegaudio,opus \
+     --enable-decoder=aac,aac_fixed,alac,opus,flac,eac3,ac3,h264,mp3,vorbis,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_s64le,pcm_f32le,pcm_f64le,pcm_alaw,pcm_mulaw,adpcm_ima_wav,adpcm_ms \
+     --enable-encoder=libmp3lame,aac,flac,pcm_s16le,vorbis,gif --enable-libmp3lame \
+     --enable-filter=aresample,aformat,anull,loudnorm,format,fps,null,palettegen,paletteuse,scale,split --enable-bsf=aac_adtstoasc \
      --extra-cflags="-Os -fPIC -I$prefix/include" --extra-ldflags="-L$prefix/lib -Wl,-z,max-page-size=16384 -pie"
    "$make_cmd" -j"${BUILD_JOBS:-6}" ffmpeg
    llvm-strip -o "$stamp.tmp" ffmpeg

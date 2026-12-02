@@ -3,14 +3,22 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:BiliDownload_Windows.Controls">
   <StackPanel Spacing="12">
-    <Grid x:Name="ProgressHeader" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-      <TextBlock x:Name="CurrentFile" Text="正在查找加密音频…" TextTrimming="CharacterEllipsis"/>
+    <StackPanel x:Name="Options" Spacing="8">
+      <TextBlock x:Name="InputCount" Style="{StaticResource SaltCaptionStyle}"/>
+      <ComboBox x:Name="OutputFormat" Header="输出格式" HorizontalAlignment="Stretch"
+                AutomationProperties.AutomationId="LocalAudioOutputFormat"/>
+      <CheckBox x:Name="ReplayGain" Content="写入音量均衡信息（ReplayGain）"
+                AutomationProperties.AutomationId="LocalAudioReplayGain"/>
+    </StackPanel>
+    <Grid x:Name="ProgressHeader" ColumnDefinitions="*,Auto" ColumnSpacing="12" Visibility="Collapsed">
+      <TextBlock x:Name="CurrentFile" TextTrimming="CharacterEllipsis"/>
       <TextBlock x:Name="FileCount" Grid.Column="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </Grid>
-    <ProgressBar x:Name="UnlockProgress" IsIndeterminate="True" AutomationProperties.Name="本地音频解锁进度"/>
+    <ProgressBar x:Name="UnlockProgress" IsIndeterminate="True" Visibility="Collapsed"
+                 AutomationProperties.Name="本地音频处理进度"/>
     <TextBlock x:Name="Summary" Visibility="Collapsed" TextWrapping="Wrap"/>
     <ListView x:Name="Results" Visibility="Collapsed" MaxHeight="300" SelectionMode="None"
-              AutomationProperties.Name="逐文件解锁结果">
+              AutomationProperties.Name="逐文件处理结果">
       <ListView.ItemTemplate>
         <DataTemplate x:DataType="controls:LocalAudioUnlockRow">
           <StackPanel Spacing="3" Padding="0,6" ToolTipService.ToolTip="{x:Bind SourcePath}">

@@ -25,6 +25,28 @@ class AudioProcessor(private val context: Context) {
 
     fun requireGif() = requireInstalled()
 
+    internal suspend fun requireLocalTools(format: LocalAudioFormat, replayGain: Boolean) {
+        if (format != LocalAudioFormat.Original &&
+            (!supports("-encoders", format.encoder) || !supports("-muxers", format.muxer))
+        ) throw BiliException("此格式需要完整版 FFmpeg，请更新应用的音频组件或选择原格式。", BiliErrorKind.AudioComponent)
+        if (replayGain && (!supports("-filters", "loudnorm") || !supports("-muxers", "null")))
+            throw BiliException("音量均衡测算需要完整版 FFmpeg，请更新应用的音频组件或关闭此选项。", BiliErrorKind.AudioComponent)
+    }
+
+    internal suspend fun transcodeLocal(source: File, output: File, format: LocalAudioFormat) =
+        process(listOf(source), output, format.muxer, format.ffmpegOptions())
+
+    internal suspend fun replayGain(source: File): LocalReplayGain? =
+        commandOutput(listOf("-hide_banner", "-nostdin", "-loglevel", "info", "-nostats", "-protocol_whitelist", "file",
+            "-i", source.absolutePath, "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", LocalReplayGain.FILTER, "-f", "null", "-"))
+            ?.let(LocalReplayGain::parse)
+
+    private suspend fun supports(option: String, name: String): Boolean {
+        if (!executable.isFile) return false
+        val output = commandOutput(listOf("-hide_banner", option)) ?: return false
+        return Regex("(?m)^\\s*\\S+\\s+" + Regex.escape(name) + "(?:\\s|$)").containsMatchIn(output)
+    }
+
     suspend fun convert(files: List<File>, out: File, selection: AudioOutput) {
         val muxer = when (selection.extension) {
             ".m4a" -> "mp4"
@@ -72,32 +94,119 @@ class AudioProcessor(private val context: Context) {
             val staged = File(work, "converted")
             command += options
             command += listOf("-f", muxer, staged.absolutePath)
-            ensureActive()
-            val process = try {
-                ProcessBuilder(command).directory(work).redirectErrorStream(true)
-                    .redirectOutput(File("/dev/null")).start()
-            } catch (_: IOException) {
-                throw BiliException("无法启动媒体转换组件。")
-            }
-            try {
-                while (!process.waitFor(200, TimeUnit.MILLISECONDS)) ensureActive()
-                ensureActive()
-                if (process.exitValue() != 0 || staged.length() == 0L)
-                    throw BiliException("格式转换失败，请检查源文件后重试。")
-                Files.move(staged.toPath(), out.toPath(), REPLACE_EXISTING)
-            } finally {
-                if (process.isAlive) {
-                    process.destroyForcibly()
-                    process.waitFor(2, TimeUnit.SECONDS)
-                }
-            }
+            if (run(command, work, File("/dev/null")) != 0 || staged.length() == 0L)
+                throw BiliException("格式转换失败，请检查源文件后重试。")
+            Files.move(staged.toPath(), out.toPath(), REPLACE_EXISTING)
         } finally {
             work.deleteRecursively()
+        }
+    }
+
+    private suspend fun commandOutput(args: List<String>): String? = withContext(Dispatchers.IO) {
+        val work = Files.createTempDirectory(context.cacheDir.toPath(), "audio-command-").toFile()
+        try {
+            val log = File(work, "ffmpeg.log")
+            if (run(listOf(executable.path) + args, work, log, limitBytes = 4 * 1024 * 1024) == 0) log.readText()
+            else null
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    private suspend fun run(command: List<String>, work: File, output: File, limitBytes: Long? = null): Int {
+        val coroutine = kotlinx.coroutines.currentCoroutineContext()
+        coroutine.ensureActive()
+        val process = try {
+            ProcessBuilder(command).directory(work).redirectErrorStream(true).redirectOutput(output).start()
+        } catch (_: IOException) {
+            throw BiliException("无法启动媒体转换组件。", BiliErrorKind.AudioComponent)
+        }
+        try {
+            while (!process.waitFor(200, TimeUnit.MILLISECONDS)) {
+                coroutine.ensureActive()
+                if (limitBytes != null && output.length() > limitBytes) return -1
+            }
+            coroutine.ensureActive()
+            return if (limitBytes != null && output.length() > limitBytes) -1 else process.exitValue()
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(2, TimeUnit.SECONDS)
+            }
         }
     }
 }
 
 object AudioTags {
+    internal const val LOCAL_COVER_LIMIT = 8 * 1024 * 1024
+
+    internal fun readLocal(descriptor: ParcelFileDescriptor): LocalAudioTags {
+        val metadata = TagLib.getMetadata(descriptor.dup().detachFd(), true)
+            ?: throw BiliException("无法读取音频标签，请检查文件格式。")
+        val cover = (metadata.pictures.firstOrNull { it.pictureType.equals("Front Cover", ignoreCase = true) }
+            ?: metadata.pictures.firstOrNull())?.data?.takeIf { it.size <= LOCAL_COVER_LIMIT }
+        return LocalAudioTags.from(metadata.propertyMap, cover)
+    }
+
+    internal fun writeLocal(file: File, tags: LocalAudioTags, replacementCover: ByteArray? = null) {
+        val properties = localMetadata(file, withPictures = false)?.propertyMap
+            ?: throw BiliException("无法读取音频标签，请检查文件格式。")
+        tags.applyTo(properties)
+        saveLocalProperties(file, properties)
+        if (replacementCover != null) {
+            val mime = AudioSniff.imageMime(replacementCover)?.takeIf { it == "image/jpeg" || it == "image/png" }
+                ?: throw BiliException("请选择 JPG 或 PNG 封面。")
+            if (replacementCover.size > LOCAL_COVER_LIMIT) throw BiliException("封面不能超过 8 MB。")
+            val existing = localMetadata(file, withPictures = true)?.pictures.orEmpty()
+            val front = existing.indexOfFirst { it.pictureType.equals("Front Cover", ignoreCase = true) }
+                .let { if (it < 0) 0 else it }
+            val pictures = listOf(Picture(replacementCover, "", "Front Cover", mime)) +
+                existing.filterIndexed { index, _ -> index != front }
+            saveLocalPictures(file, pictures.toTypedArray())
+        }
+    }
+
+    internal fun copyLocal(source: File, target: File) {
+        val metadata = localMetadata(source, withPictures = true) ?: return
+        if (metadata.propertyMap.isNotEmpty()) {
+            val properties = localMetadata(target, withPictures = false)?.propertyMap ?: hashMapOf()
+            properties.putAll(metadata.propertyMap)
+            saveLocalProperties(target, properties)
+        }
+        if (metadata.pictures.isNotEmpty()) saveLocalPictures(target, metadata.pictures)
+    }
+
+    internal fun writeReplayGain(file: File, result: LocalReplayGain) {
+        val properties = localMetadata(file, withPictures = false)?.propertyMap
+            ?: throw BiliException("无法读取音频标签，请检查文件格式。")
+        val tags = result.tags()
+        properties.putAll(tags)
+        saveLocalProperties(file, properties)
+        val stored = localMetadata(file, withPictures = false)?.propertyMap
+        if (tags.any { (key, value) -> stored?.get(key)?.contentEquals(value) != true })
+            throw BiliException("此音频格式无法写入音量均衡信息。")
+    }
+
+    private fun localMetadata(file: File, withPictures: Boolean) =
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            TagLib.getMetadata(fd.dup().detachFd(), withPictures)
+        }
+
+    private fun saveLocalProperties(file: File, properties: HashMap<String, Array<String>>) {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
+            if (!TagLib.savePropertyMap(fd.dup().detachFd(), properties)) throw BiliException("无法写入音频标签。")
+        }
+    }
+
+    private fun saveLocalPictures(file: File, pictures: Array<Picture>) {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
+            if (!TagLib.savePictures(fd.dup().detachFd(), pictures)) throw BiliException("无法写入封面。")
+        }
+        val saved = localMetadata(file, withPictures = true)?.pictures.orEmpty()
+        if (pictures.any { original -> saved.none { it.data.contentEquals(original.data) } })
+            throw BiliException("此音频格式无法保存封面。")
+    }
+
     suspend fun writeLyrics(file: File, lyrics: String) = withContext(Dispatchers.IO) {
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
             val props = TagLib.getMetadata(fd.dup().detachFd(), false)?.propertyMap

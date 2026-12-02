@@ -105,6 +105,19 @@
                 <TextBlock Text="解锁本地音频"/>
               </StackPanel>
             </Button>
+            <Button x:Name="AudioToolboxButton" Style="{StaticResource SaltTonalButtonStyle}"
+                    AutomationProperties.Name="音频工具箱">
+              <Button.Flyout>
+                <MenuFlyout>
+                  <MenuFlyoutItem Text="批量转码" Click="ConvertAudio_Click"/>
+                  <MenuFlyoutItem Text="编辑标签与封面" Click="EditAudioTags_Click"/>
+                </MenuFlyout>
+              </Button.Flyout>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="音频工具箱"/>
+                <FontIcon Glyph="&#xE70D;" FontSize="11"/>
+              </StackPanel>
+            </Button>
             <ProgressRing x:Name="Busy" Width="22" Height="22" IsActive="False"/>
           </controls:SaltWrapPanel>
           </StackPanel>

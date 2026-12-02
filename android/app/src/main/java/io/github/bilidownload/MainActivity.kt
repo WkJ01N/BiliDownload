@@ -55,6 +55,7 @@ import io.github.bilidownload.ui.screens.QueueScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
 import io.github.bilidownload.ui.screens.RedownloadSheetHostState
 import io.github.bilidownload.ui.screens.SettingsScreen
+import io.github.bilidownload.ui.screens.rememberAudioToolbox
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.util.UUID
@@ -486,36 +487,9 @@ class MainActivity : ComponentActivity() {
                 neteaseCookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
             }
 
-            val localUnlock = remember { LocalAudioUnlock(this@MainActivity) }
-            var unlocking by remember { mutableStateOf(false) }
-            val unlockPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                if (uris.isEmpty()) return@rememberLauncherForActivityResult
-                scope.launch {
-                    unlocking = true
-                    message = "正在解锁本地音频…"; messageIsError = false
-                    try {
-                        val outcome = localUnlock.unlock(uris) { index, total, name ->
-                            if (index < total) {
-                                message = "正在解锁 ${index + 1}/$total：$name"
-                                messageIsError = false
-                            }
-                        }
-                        message = when {
-                            outcome.failures.isNotEmpty() -> "已解锁 ${outcome.unlocked} 个，失败 ${outcome.failures.size} 个：" +
-                                outcome.failures.take(2).joinToString("；")
-                            outcome.unlocked > 0 -> "已解锁 ${outcome.unlocked} 个音频文件，可在下载目录查看。"
-                            else -> "没有找到可解锁的音频文件。"
-                        }
-                        messageIsError = outcome.unlocked == 0 && outcome.failures.isNotEmpty()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        message = if (e is BiliException) e.message.orEmpty() else "解锁失败，请检查文件或目录权限。"
-                        messageIsError = true
-                    } finally {
-                        unlocking = false
-                    }
-                }
+            val localAudio = rememberAudioToolbox {
+                message = "音频标签已保存。"
+                messageIsError = false
             }
 
             fun retryTask(entry: DownloadEntry) {
@@ -1404,9 +1378,7 @@ class MainActivity : ComponentActivity() {
                                             neteaseQuality = code
                                             trackIds = Bundle()
                                         },
-                                        unlocking = unlocking,
-                                        // SAF filters by MIME, so keep vendor formats visible and validate them after selection.
-                                        onUnlockLocal = { unlockPicker.launch(arrayOf("*/*")) },
+                                        localAudio = localAudio,
                                         sizes = sizes,
                                         sizeLoading = sizeLoading,
                                         gifIds = gifIds,

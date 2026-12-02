@@ -71,8 +71,16 @@ public static class LocalAudioUnlock
         });
     }
 
-    private static IReadOnlyList<string> FindFiles(IReadOnlyList<string> paths, CancellationToken ct)
+    public static Task<LocalUnlockResult> UnlockPathsAsync(IReadOnlyList<string> paths, string directory,
+        LocalAudioOptions options, string ffmpeg, IProgress<LocalUnlockProgress>? progress = null, CancellationToken ct = default) =>
+        options is { Format: LocalAudioFormat.Original, WriteReplayGain: false }
+            ? UnlockPathsAsync(paths, directory, progress, ct)
+            : LocalAudioToolbox.ProcessPathsAsync(paths, directory, options, ffmpeg, true, progress, ct);
+
+    internal static IReadOnlyList<string> FindFiles(IReadOnlyList<string> paths, CancellationToken ct,
+        Func<string, bool>? isCandidate = null)
     {
+        isCandidate ??= static path => KnownExtensions.Contains(Path.GetExtension(path)) || QmcDecoder.IsQmcName(path);
         var files = new List<string>();
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -81,7 +89,7 @@ public static class LocalAudioUnlock
 
         void AddFile(string path)
         {
-            if ((KnownExtensions.Contains(Path.GetExtension(path)) || QmcDecoder.IsQmcName(path)) && seenFiles.Add(path))
+            if (isCandidate(path) && seenFiles.Add(path))
                 files.Add(path);
         }
 
@@ -153,22 +161,7 @@ public static class LocalAudioUnlock
         try
         {
             ct.ThrowIfCancellationRequested();
-            DecodedAudio decoded;
-            using (var input = Open(source, FileMode.Open, FileAccess.Read, ct))
-            {
-                var length = input.Length;
-                long lastUpdate = 0;
-                using var output = Open(temporary, FileMode.CreateNew, FileAccess.Write, ct, progress == null ? null : bytes =>
-                {
-                    if (length <= 0) return;
-                    var now = Stopwatch.GetTimestamp();
-                    if (lastUpdate != 0 && Stopwatch.GetElapsedTime(lastUpdate, now) < TimeSpan.FromMilliseconds(125)) return;
-                    lastUpdate = now;
-                    progress(Math.Min(1, (double)bytes / length));
-                });
-                decoded = EncryptedAudio.Unlock(input, output, source);
-            }
-
+            var decoded = DecodeToFile(source, temporary, progress, ct);
             ApplyTags(temporary, decoded, ct);
             ct.ThrowIfCancellationRequested();
             var finalName = Path.GetFileNameWithoutExtension(source) + decoded.Extension;
@@ -197,7 +190,23 @@ public static class LocalAudioUnlock
         }
     }
 
-    private static void ApplyTags(string path, DecodedAudio decoded, CancellationToken ct)
+    internal static DecodedAudio DecodeToFile(string source, string temporary, Action<double>? progress, CancellationToken ct)
+    {
+        using var input = Open(source, FileMode.Open, FileAccess.Read, ct);
+        var length = input.Length;
+        long lastUpdate = 0;
+        using var output = Open(temporary, FileMode.CreateNew, FileAccess.Write, ct, progress == null ? null : bytes =>
+        {
+            if (length <= 0) return;
+            var now = Stopwatch.GetTimestamp();
+            if (lastUpdate != 0 && Stopwatch.GetElapsedTime(lastUpdate, now) < TimeSpan.FromMilliseconds(125)) return;
+            lastUpdate = now;
+            progress(Math.Min(1, (double)bytes / length));
+        });
+        return EncryptedAudio.Unlock(input, output, source);
+    }
+
+    internal static void ApplyTags(string path, DecodedAudio decoded, CancellationToken ct)
     {
         var tags = decoded.Tags;
         if (string.IsNullOrWhiteSpace(tags.Title) && string.IsNullOrWhiteSpace(tags.Artist)
@@ -275,7 +284,7 @@ public static class LocalAudioUnlock
         }
     }
 
-    private static void TryDelete(string path)
+    internal static void TryDelete(string path)
     {
         try
         {

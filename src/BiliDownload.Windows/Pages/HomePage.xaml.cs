@@ -21,7 +21,6 @@ public sealed partial class HomePage : Page
     private readonly Queue<PlaylistCursor> pages = new();
     private string? qualityReference;
     private bool updatingQuality;
-    private bool unlockingLocalAudio;
     private bool youtubeRecovery, audioRecovery, xAccountRecovery, youtubeSessionRecovery, neteaseSessionRecovery;
     private BiliErrorKind? recoveryKind;
     private CancellationTokenSource? noticeCts;
@@ -719,37 +718,6 @@ public sealed partial class HomePage : Page
         else if (youtubeRecovery) App.Main.OpenYoutubeSettings();
         else if (audioRecovery) App.Main.OpenAudioSettings();
         else App.Main.OpenSettings();
-    }
-
-    private async void UnlockAudio_Click(object sender, RoutedEventArgs e) => await RunLocalUnlockAsync(async () =>
-    {
-        var picker = new Windows.Storage.Pickers.FileOpenPicker();
-        foreach (var extension in EncryptedAudio.SelectableExtensions)
-            picker.FileTypeFilter.Add(extension);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-        var files = await picker.PickMultipleFilesAsync();
-        return files?.Select(file => file.Path).ToArray() ?? [];
-    });
-
-    internal Task UnlockLocalAudioAsync(IReadOnlyList<string> paths) => RunLocalUnlockAsync(() => Task.FromResult(paths));
-
-    private async Task RunLocalUnlockAsync(Func<Task<IReadOnlyList<string>>> selectPaths)
-    {
-        var root = XamlRoot ?? (App.Main.Content as FrameworkElement)?.XamlRoot;
-        if (unlockingLocalAudio || root == null) return;
-        unlockingLocalAudio = true;
-        UnlockAudioButton.IsEnabled = false;
-        try
-        {
-            var paths = await selectPaths();
-            if (paths.Count > 0) await LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory);
-        }
-        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "解锁失败，请检查文件或目录权限。", InfoBarSeverity.Error); }
-        finally
-        {
-            unlockingLocalAudio = false;
-            UnlockAudioButton.IsEnabled = true;
-        }
     }
 
     private void ResultContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs args)

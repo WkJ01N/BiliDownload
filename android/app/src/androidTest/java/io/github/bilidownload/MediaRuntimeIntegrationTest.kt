@@ -27,7 +27,7 @@ class MediaRuntimeIntegrationTest {
             try {
                 withTimeout(30_000) {
                     runtime.run(JSONObject().put("platform", "x").put("op", "inspect").put("id", "invalid"),
-                        null, {}, { code -> BiliException(code) })
+                        null, {}, error = { code -> BiliException(code) })
                 }
                 fail("The bridge should reject the invalid post ID")
             } catch (error: BiliException) {

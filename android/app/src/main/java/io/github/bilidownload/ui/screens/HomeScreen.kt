@@ -74,8 +74,7 @@ internal fun HomeScreen(
     neteaseQuality: Int = 0,
     neteaseLoggedIn: Boolean = false,
     onNeteaseQualitySelect: (Int) -> Unit = {},
-    unlocking: Boolean = false,
-    onUnlockLocal: () -> Unit = {},
+    localAudio: AudioToolboxActions,
     sizes: Map<String, Variant?>,
     sizeLoading: Boolean,
     gifIds: Set<String>,
@@ -239,26 +238,33 @@ internal fun HomeScreen(
                         }
                     }
 
-                    if (!search.active) Row(
+                    if (!search.active) FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SaltTextButton(
-                            enabled = !unlocking,
-                            onClick = onUnlockLocal,
+                            onClick = localAudio.unlock,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
-                            Text(
-                                text = if (unlocking) "解锁中…" else "解锁本地音频",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                            Text("解锁本地音频", style = MaterialTheme.typography.labelLarge)
                         }
-                        Text(
-                            text = EncryptedAudio.SUPPORTED_FORMATS,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Box {
+                            var menuOpen by remember { mutableStateOf(false) }
+                            SaltTextButton(
+                                onClick = { menuOpen = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) { Text("音频工具箱", style = MaterialTheme.typography.labelLarge) }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("批量转码") }, onClick = {
+                                    menuOpen = false
+                                    localAudio.transcode()
+                                })
+                                DropdownMenuItem(text = { Text("编辑标签与封面") }, onClick = {
+                                    menuOpen = false
+                                    localAudio.editTags()
+                                })
+                            }
+                        }
                     }
                 }
             }
