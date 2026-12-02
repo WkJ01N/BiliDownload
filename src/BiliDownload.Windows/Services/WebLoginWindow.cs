@@ -241,7 +241,7 @@ public sealed class WebLoginWindow : Window
         try
         {
             // Keep candidate credentials isolated until the account API confirms the session.
-            using var candidate = new NeteaseClient();
+            using var candidate = new NeteaseClient(network: () => App.Services.Settings.EffectiveNetwork);
             candidate.RestoreSession(header);
             var account = await candidate.FetchAccountAsync(validation.Token);
             validation.Token.ThrowIfCancellationRequested();

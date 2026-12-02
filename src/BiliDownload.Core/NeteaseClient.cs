@@ -64,6 +64,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(10);
 
     private readonly HttpClient _http;
+    private readonly Func<NetworkSettings>? _network;
     private readonly Dictionary<string, SongInfo> _cache = new(StringComparer.Ordinal);
     private readonly object _cacheLock = new();
     private string? _nickname;
@@ -75,14 +76,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     public long UserId => _userId;
     public bool IsLoggedIn => SessionState is SessionState.Saved or SessionState.Authenticated;
 
-    public NeteaseClient(HttpMessageHandler? handler = null)
+    public NeteaseClient(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
     {
-        _http = new HttpClient(handler ?? new HttpClientHandler
-        {
-            UseCookies = false,
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.All
-        })
+        _network = network;
+        _http = new HttpClient(handler ?? NetworkSettings.CreateHandler(network,
+            allowAutoRedirect: false, decompression: DecompressionMethods.All))
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
@@ -839,6 +837,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         request.Headers.TryAddWithoutValidation("Origin", MusicUrl);
         request.Headers.TryAddWithoutValidation("Accept", "*/*");
         request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+        if (_network?.Invoke().RealIpFor(uri) is { } realIp)
+        {
+            request.Headers.Add("X-Real-IP", realIp);
+            request.Headers.Add("X-Forwarded-For", realIp);
+        }
         if (NeteaseSession.IsNeteaseDomain(uri.Host))
         {
             var cookie = Cookies.GetCookieHeader(uri);

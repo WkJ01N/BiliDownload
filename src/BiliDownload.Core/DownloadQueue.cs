@@ -9,7 +9,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly Func<string> ffmpeg;
     private readonly INeteaseService? netease;
     private readonly Func<AppSettings>? settings;
-    private readonly MediaDownloader downloader = new();
+    private readonly MediaDownloader downloader;
+    private readonly HttpClient? coverRequests;
     private readonly string cache;
     private readonly object sync = new();
     private readonly Dictionary<Guid, DownloadTaskData> tasks = new();
@@ -31,6 +32,9 @@ public sealed class DownloadQueue : IAsyncDisposable
     {
         this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
         this.settings = settings;
+        Func<NetworkSettings>? network = settings == null ? null : () => settings().EffectiveNetwork;
+        downloader = new(network: network);
+        coverRequests = network == null ? null : AudioExporter.CreateCoverClient(network);
         if (settings?.Invoke() is { } initial)
             UpdateLimits(initial.ConcurrentDownloads, initial.TaskSpeedLimitKbPerSecond);
         foreach (var item in store.Load())
@@ -375,7 +379,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         ct.ThrowIfCancellationRequested();
                         if (item.Item.X == null || item.AudioOutput != null)
                             await UpdateAsync(id, revision, t => t with { State = DownloadState.Merging, Progress = 96, Message = item.AudioOutput == null ? "合并音视频" : "处理音频" });
-                        if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct);
+                        if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct, coverRequests);
                         else if (item.Item.X == null) await MediaDownloader.MergeAsync(executable, videoFiles, audioFile, temporary, ct);
                         ct.ThrowIfCancellationRequested();
                         var neteaseExtension = item.AudioOutput?.Extension ?? ".mp3";
@@ -559,6 +563,6 @@ public sealed class DownloadQueue : IAsyncDisposable
         await Task.WhenAll(workers);
         foreach (var item in Snapshot().Where(t => t.State is DownloadState.Downloading or DownloadState.Merging or DownloadState.Queued))
             await store.SaveAsync(item with { State = DownloadState.Paused, Message = "上次下载已暂停，可继续" });
-        downloader.Dispose(); shutdown.Dispose();
+        coverRequests?.Dispose(); downloader.Dispose(); shutdown.Dispose();
     }
 }

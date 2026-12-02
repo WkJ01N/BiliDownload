@@ -36,7 +36,8 @@ public sealed record YoutubeLink(string? Video, string? Playlist, bool Music = f
 public sealed record PlaylistCursor(string Id, int Start, bool Music = false, string? CollectionTitle = null);
 public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Quality, string? Format);
 
-public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies, Func<string?>? xCookies = null)
+public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies,
+    Func<string?>? xCookies = null, Func<Uri, string?>? proxy = null)
 {
     public async Task<JsonElement> RunAsync(object request, CancellationToken ct, string? work = null,
         Action<double>? progress = null, DownloadTransfer? transfer = null)
@@ -51,6 +52,13 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         foreach (string arg in new[] { "-I", "-B", "-X", "utf8", script, Path.Combine(directory, "yt-dlp"), Path.Combine(directory, "qjs.exe") })
             start.ArgumentList.Add(arg);
         payload["cookies"] = x ? xCookies?.Invoke() : cookies();
+        if (proxy != null)
+        {
+            var target = new Uri(x ? "https://x.com" : (bool?)payload["music"] == true
+                ? "https://music.youtube.com" : "https://www.youtube.com");
+            var proxyAddress = await Task.Run(() => proxy(target), ct);
+            if (proxyAddress != null) payload["proxy"] = proxyAddress;
+        }
         var rateFile = work != null && transfer != null ? Path.Combine(work, ".bilidownload-rate") : null;
         var limit = transfer?.SpeedLimitKbPerSecond ?? 0;
         if (rateFile != null)
@@ -123,6 +131,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "Forbidden" => new("当前账号没有访问此帖子的权限。"),
         "Deleted" => new("此 X 帖子已删除。"),
         "Network" => new("无法连接 X，请检查网络后重试。"),
+        "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
         "TrackChanged" => new("帖子附件已变更，请重新解析。"),
         "NoFormat" => new("此附件没有可下载的格式。"),
         "Engine" => new("请在设置中安装或更新 YouTube / X 下载组件。", BiliErrorKind.XComponent),
@@ -139,6 +148,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "ReplayProcessing" => new("直播已结束，YouTube 正在处理回放，请稍后重新解析。"),
         "Restricted" => new("YouTube 暂时限制了请求，请稍后重试。"),
         "Network" => new("无法连接 YouTube 媒体服务，请检查网络后重试。"),
+        "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
         "TrackChanged" => new("所选音轨已不可用，请重新解析并选择音质。", BiliErrorKind.TrackChanged),
         "NoAudio" => new("当前没有可下载的音轨。"),
         "NoFormat" => new("没有符合画质上限的 H.264 和 AAC 格式。"),
@@ -147,7 +157,8 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
     };
 }
 
-public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand, NeteaseClient? netease = null)
+public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<bool> expand,
+    NeteaseClient? netease = null, Func<NetworkSettings>? network = null)
     : IMediaService, IAudioPlanSource, INeteaseService
 {
     public async Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default)
@@ -163,7 +174,12 @@ public sealed class MediaRouter(BiliClient bili, YoutubeEngine youtube, Func<boo
                 results.AddRange(await netease.ResolveAsync(uri.AbsoluteUri, ct));
                 continue;
             }
-            var post = XLink.IsShort(uri) ? await XLink.ExpandAsync(uri, ct) : XLink.Parse(uri);
+            var post = XLink.Parse(uri);
+            if (XLink.IsShort(uri))
+            {
+                using var http = network == null ? null : new HttpClient(NetworkSettings.CreateHandler(network, allowAutoRedirect: false));
+                post = await XLink.ExpandAsync(uri, ct, http);
+            }
             if (post != null) {
                 var info = await youtube.RunAsync(new { platform = "x", op = "inspect", id = post.PostId }, ct);
                 results.Add(XPost.Read(info, post)); continue;

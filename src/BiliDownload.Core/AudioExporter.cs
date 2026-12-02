@@ -7,7 +7,9 @@ namespace BiliDownload.Core;
 
 public static class AudioExporter
 {
-    private static readonly HttpClient covers = new(new HttpClientHandler { UseCookies = false }) { Timeout = TimeSpan.FromSeconds(8) };
+    private static readonly HttpClient covers = CreateCoverClient();
+    internal static HttpClient CreateCoverClient(Func<NetworkSettings>? network = null) =>
+        new(NetworkSettings.CreateHandler(network)) { Timeout = TimeSpan.FromSeconds(8) };
     private static BiliException NeedTool() => new("此格式需要完整版 FFmpeg，请在设置的组件管理中安装后重试。", BiliErrorKind.AudioComponent);
 
     private static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct)
@@ -50,7 +52,8 @@ public static class AudioExporter
         }
     }
 
-    public static async Task ExportAsync(string executable, IReadOnlyList<string> inputs, AudioOutput output, MediaItem item, string path, CancellationToken ct)
+    public static async Task ExportAsync(string executable, IReadOnlyList<string> inputs, AudioOutput output, MediaItem item, string path,
+        CancellationToken ct, HttpClient? coverRequests = null)
     {
         var head = new byte[12];
         using (var file = File.OpenRead(inputs[0])) file.ReadExactly(head);
@@ -86,7 +89,7 @@ public static class AudioExporter
         byte[]? image = null;
         if (Uri.TryCreate(tags.Cover, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
             try {
-                using var response = await covers.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var response = await (coverRequests ?? covers).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
                 response.EnsureSuccessStatusCode();
                 await response.Content.LoadIntoBufferAsync(6 * 1024 * 1024, ct);
                 image = await response.Content.ReadAsByteArrayAsync(ct);

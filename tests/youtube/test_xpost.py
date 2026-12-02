@@ -101,6 +101,31 @@ class XPostTests(unittest.TestCase):
             with self.assertRaisesRegex(xpost.XError, "Network"):
                 xpost.CdnRedirects("video.twimg.com").redirect_request(None, None, 302, "", {}, url)
 
+    def test_proxy_reaches_x_lookup_and_cdn_download(self):
+        for proxy in ("", "http://localhost:8888", "socks5://localhost:1080"):
+            with self.subTest(proxy=proxy):
+                module = MagicMock()
+                request = dict(platform="x", op="fetch", id=POST, attachment="11", proxy=proxy)
+                with patch.object(bridge, "ydl_module", module, create=True), \
+                        patch.object(xpost, "read_tweet", return_value=tweet([PHOTO])), \
+                        patch.object(xpost, "download", return_value={}) as download:
+                    bridge.execute(request, "", Path.cwd())
+                self.assertEqual(module.YoutubeDL.call_args.args[0]["proxy"], proxy)
+                self.assertEqual(download.call_args.args[-1], proxy)
+
+    def test_direct_cdn_mode_disables_system_proxies(self):
+        opener = xpost.cdn_opener("pbs.twimg.com", "")
+        self.assertFalse(any(isinstance(handler, (xpost.ProxyHandler, xpost.CdnProxy)) for handler in opener.handlers))
+
+    def test_explicit_http_cdn_proxy_tunnels_to_the_original_host(self):
+        request = xpost.Request("https://pbs.twimg.com/media/image.jpg")
+        handler = xpost.CdnProxy("http://localhost:8888")
+        with patch.object(xpost.HTTPSHandler, "https_open") as open_https:
+            handler.https_open(request)
+        open_https.assert_called_once_with(request)
+        self.assertEqual(request.host, "localhost:8888")
+        self.assertEqual(request._tunnel_host, "pbs.twimg.com")
+
     def test_animation_and_explicit_audio_source_can_use_original_dimensions(self):
         url = "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1440/large.mp4"
         large = {"content_type": "video/mp4", "url": url}

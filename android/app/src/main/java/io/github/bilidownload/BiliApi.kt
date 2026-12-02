@@ -23,7 +23,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.withTimeoutOrNull
 
 class BiliApi(private val session: Session) {
-    private data class PreviewKey(val item: String, val generation: Long)
+    private data class PreviewKey(val item: String, val generation: Long, val network: NetworkSettings)
     private data class Preview(val video: Result<List<Variant>>, val audio: Result<List<AudioTrack>>)
     private val previews = MetadataCache<PreviewKey, Preview>()
     private val catalogs = MetadataCache<PreviewKey, JSONObject>()
@@ -69,7 +69,7 @@ class BiliApi(private val session: Session) {
         signingKeys = keys to System.nanoTime() + 3_600_000_000_000L
         keys
     }
-    fun connection(url: String, cookieOverride: String? = null): HttpURLConnection = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+    fun connection(url: String, cookieOverride: String? = null): HttpURLConnection = BiliApplication.networkSettings.current.openConnection(URI(url)).apply {
         connectTimeout = 30_000; readTimeout = 60_000; instanceFollowRedirects = false
         setRequestProperty("User-Agent", UA); setRequestProperty("Referer", "https://www.bilibili.com/")
         val host = URI(url).host.orEmpty().lowercase()
@@ -115,7 +115,7 @@ class BiliApi(private val session: Session) {
             val video = Regex("/video/(BV[a-zA-Z0-9]{10}|av[0-9]+)").find(path)
             if (video != null) {
                 val id = video.groupValues[1]
-                val data = catalogs.load(PreviewKey(id, session.generation)) {
+                val data = catalogs.load(PreviewKey(id, session.generation, BiliApplication.networkSettings.current)) {
                     api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
                 }
                 val pages = data.getJSONArray("pages")
@@ -220,7 +220,7 @@ class BiliApi(private val session: Session) {
         throw BiliException("没有可下载的兼容视频源，请检查账号权限。")
     }
     private suspend fun preview(item: MediaItem): Preview =
-        previews.load(PreviewKey(item.id, session.generation)) {
+        previews.load(PreviewKey(item.id, session.generation, BiliApplication.networkSettings.current)) {
             val data = info(item, 127)
             Preview(runCatching { variants(data) }, runCatching { AudioMedia.bili(data, item.cid).map { it.first } })
         }

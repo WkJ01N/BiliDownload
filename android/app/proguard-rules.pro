@@ -6,6 +6,7 @@
 
 # Download extras and performance settings use named SharedPreferences entries.
 # Download telemetry is held in memory by DownloadEngine.
+# Network settings use explicit SharedPreferences keys and do not use Gson reflection.
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 # MediaItem.collectionTitle, MediaItem.sourceTags and DownloadEntry.collectionDirectory are optional for old tasks.

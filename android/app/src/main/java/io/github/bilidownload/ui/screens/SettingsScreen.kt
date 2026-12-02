@@ -83,6 +83,7 @@ internal fun SettingsScreen(
     embedNeteaseLyrics: Boolean,
     downloadVideoSubtitles: Boolean,
     downloadPerformance: DownloadPerformanceSettings,
+    networkSettings: NetworkSettings,
     directory: String?,
     namingDraft: String,
     onLogin: () -> Unit,
@@ -120,6 +121,7 @@ internal fun SettingsScreen(
     onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
     onConcurrentDownloadsChange: (Int) -> Unit,
     onTaskSpeedLimitChange: (Int) -> Unit,
+    onSaveNetworkSettings: (NetworkSettings) -> Unit,
     onPickDirectory: () -> Unit,
     onResetDirectory: () -> Unit,
     onNamingDraftChange: (String) -> Unit,
@@ -761,6 +763,19 @@ internal fun SettingsScreen(
                 }
             }
 
+            "Network" -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "network_header", contentType = "sub_header") {
+                    SettingsSubHeader("网络与代理", onBack = { onSubPageChange("Overview") })
+                }
+                item(key = "network_controls", contentType = "card") {
+                    NetworkSettingsControls(networkSettings, onSaveNetworkSettings)
+                }
+            }
+
             "Download" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
@@ -1039,6 +1054,15 @@ internal fun SettingsScreen(
                             subtitle = "${if (directory == null) "默认存储目录" else "自定义目录"} · 剪贴板${if (detectClipboard) "已开启" else "已关闭"}",
                             onClick = { onSubPageChange("Download") },
                         )
+
+                        SaltInsetDivider()
+
+                        SettingsOverviewEntry(
+                            iconRes = R.drawable.ic_link,
+                            title = "网络与代理",
+                            subtitle = networkSettings.mode.label(),
+                            onClick = { onSubPageChange("Network") },
+                        )
                     }
                 }
 
@@ -1078,6 +1102,72 @@ internal fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkSettings) -> Unit) {
+    var mode by remember(settings) { mutableStateOf(settings.mode) }
+    var address by remember(settings) { mutableStateOf(settings.proxyAddress) }
+    var realIp by remember(settings) { mutableStateOf(settings.neteaseRealIp) }
+    var error by remember(settings) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+
+    SaltCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("代理模式", style = MaterialTheme.typography.titleMedium)
+            SaltSegmentedControl(
+                options = ProxyMode.entries.map { it.name to it.label() },
+                selectedValue = mode.name,
+                onSelect = { mode = ProxyMode.valueOf(it); error = null },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (mode == ProxyMode.Custom) {
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it; error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("代理地址") },
+                    placeholder = { Text("http://127.0.0.1:8080") },
+                    supportingText = { Text("支持 http:// 和 socks5://，请输入不含用户名或密码的地址。") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+            OutlinedTextField(
+                value = realIp,
+                onValueChange = { realIp = it; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("网易云 X-Real-IP") },
+                placeholder = { Text("国内 IPv4（可选）") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            SaltButton(onClick = {
+                val proxyAddress = if (mode == ProxyMode.Custom) address else settings.proxyAddress
+                val validated = try {
+                    NetworkSettings.validate(mode, proxyAddress, realIp)
+                } catch (invalid: IllegalArgumentException) {
+                    error = invalid.message
+                    null
+                }
+                if (validated != null) {
+                    focusManager.clearFocus()
+                    onSave(validated)
+                }
+            }) {
+                Text("保存网络设置")
+            }
+        }
+    }
+}
+
+private fun ProxyMode.label(): String = when (this) {
+    ProxyMode.System -> "跟随系统"
+    ProxyMode.Disabled -> "关闭代理"
+    ProxyMode.Custom -> "自定义代理"
 }
 
 @Composable

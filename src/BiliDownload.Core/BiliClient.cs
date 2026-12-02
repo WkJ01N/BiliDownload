@@ -13,10 +13,10 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     public void ConfirmLogin() => SessionState = SessionState.Authenticated;
     public void ClearSession() => SessionState = SessionState.Guest;
     private readonly HttpClient http;
-    public BiliClient(HttpMessageHandler? handler = null)
+    public BiliClient(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
     {
-        http = new HttpClient(handler ?? new HttpClientHandler { CookieContainer = Cookies, AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(30) };
+        http = new HttpClient(handler ?? NetworkSettings.CreateHandler(network, useCookies: true, cookies: Cookies,
+            allowAutoRedirect: false, decompression: DecompressionMethods.All)) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
         http.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
     }

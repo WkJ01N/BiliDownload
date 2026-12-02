@@ -1424,6 +1424,7 @@ class MainActivity : ComponentActivity() {
                                     embedNeteaseLyrics = embedNeteaseLyrics,
                                     downloadVideoSubtitles = downloadVideoSubtitles,
                                     downloadPerformance = BiliApplication.engine.performanceSettings.collectAsStateWithLifecycle().value,
+                                    networkSettings = BiliApplication.networkSettings.values.collectAsStateWithLifecycle().value,
                                     directory = directory,
                                     namingDraft = namingDraft,
                                     onLogin = { launchLogin(LoginPlatform.Bilibili) },
@@ -1524,6 +1525,13 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onTaskSpeedLimitChange = { limit ->
                                         BiliApplication.engine.configureDownloads { it.copy(taskSpeedLimitKbPerSecond = limit) }
+                                    },
+                                    onSaveNetworkSettings = { settings ->
+                                        BiliApplication.networkSettings.save(settings)
+                                        BiliApplication.netease.clearNetworkCache()
+                                        invalidateParseCache()
+                                        sizeCache.clear(); audioCache.clear(); detailAttempt++
+                                        message = "网络设置已保存"; messageIsError = false
                                     },
                                     onPickDirectory = { picker.launch(null) },
                                     onResetDirectory = { directory = null; prefs.edit().remove("directory").apply() },

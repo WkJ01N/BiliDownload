@@ -4,6 +4,7 @@ stdin carries one request. stdout only carries public metadata, progress, or
 a classified error. Signed media URLs and account cookies stay in the process.
 """
 import io
+import ipaddress
 import json
 import math
 import os
@@ -22,6 +23,7 @@ VIDEO = re.compile(r"[\w-]{11}", re.ASCII)
 PLAYLIST = re.compile(r"[\w-]{2,128}", re.ASCII)
 PAGE_SIZE = 40
 RATE_CONTROL_FILE = ".bilidownload-rate"
+PROXY_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
 class TransferControl:
@@ -394,7 +396,50 @@ def fetch_subtitles(ydl, info):
     return []
 
 
+def proxy_option(request):
+    value = request.get("proxy")
+    if value is None or value == "":
+        return value
+    if not isinstance(value, str) or any(not 32 < ord(char) < 127 or char in "@%?#\\" for char in value):
+        raise EngineError("InvalidProxy")
+    try:
+        uri = urlsplit(value)
+        host = uri.hostname
+        if uri.scheme not in ("http", "socks5") or not host or uri.path not in ("", "/"):
+            raise ValueError
+        if uri.netloc.startswith("["):
+            ipaddress.IPv6Address(host)
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", uri.netloc):
+                raise ValueError
+        elif len(host) > 253 or not all(PROXY_HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
+            raise ValueError
+        if uri.netloc.endswith(":") or uri.port == 0:
+            raise ValueError
+    except ValueError:
+        raise EngineError("InvalidProxy") from None
+    port = uri.port if uri.port is not None else (1080 if uri.scheme == "socks5" else 80)
+    endpoint = f"[{host}]" if ":" in host else host
+    return f"{uri.scheme}://{endpoint}:{port}"
+
+
 def execute(request, qjs, work, state=None):
+    proxy = proxy_option(request)
+    if not proxy or not proxy.startswith("http://"):
+        return execute_request(request, qjs, work, state, proxy)
+    # urllib also checks the process bypass list for explicit HTTP proxies.
+    # Each bridge worker handles one request at a time, so restore it before the next request.
+    previous_bypass = os.environ.get("no_proxy")
+    os.environ["no_proxy"] = "localhost.invalid"
+    try:
+        return execute_request(request, qjs, work, state, proxy)
+    finally:
+        if previous_bypass is None:
+            os.environ.pop("no_proxy", None)
+        else:
+            os.environ["no_proxy"] = previous_bypass
+
+
+def execute_request(request, qjs, work, state, proxy):
     if request.get("platform") == "x":
         # Isolated Windows Python omits the installed script directory from sys.path.
         script_dir = str(Path(__file__).resolve().parent)
@@ -402,8 +447,8 @@ def execute(request, qjs, work, state=None):
             sys.path.append(script_dir)
         from xpost import XError, execute_x
         try:
-            return execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit,
-                             transfer_control(request, work, emit) if request.get("op") == "fetch" else None)
+            transfer = transfer_control(request, work, emit) if request.get("op") == "fetch" else None
+            return execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit, transfer, proxy=proxy)
         except XError as error:
             raise EngineError(str(error)) from None
     operation = request["op"]
@@ -423,6 +468,8 @@ def execute(request, qjs, work, state=None):
             "js_runtimes": {"quickjs": {"path": qjs}}, "remote_components": set(),
             "extract_flat": "in_playlist", "playlist_items": f"{start}:{start + PAGE_SIZE}",
             "noplaylist": not listing}
+    if proxy is not None:
+        opts["proxy"] = proxy
     if operation == "subtitles":
         opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
     cookies = request.get("cookies")

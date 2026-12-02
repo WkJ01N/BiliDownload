@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 class BiliApplication : Application() {
     override fun onCreate() {
         super.onCreate(); app = this
+        networkSettings = NetworkSettingsStore(getSharedPreferences("settings", MODE_PRIVATE))
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("downloads", "媒体下载", NotificationManager.IMPORTANCE_LOW))
         components = MediaComponents(this)
         audio = AudioProcessor(this)
@@ -40,6 +41,7 @@ class BiliApplication : Application() {
         lateinit var store: TaskStore; private set
         lateinit var engine: DownloadEngine; private set
         lateinit var netease: NeteaseClient; private set
+        internal lateinit var networkSettings: NetworkSettingsStore; private set
     }
 }
 class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 1) {

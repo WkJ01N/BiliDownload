@@ -9,9 +9,9 @@ public sealed class MediaDownloader : IDisposable
 {
     private readonly HttpClient http;
     private record Checkpoint(string Key, string? ETag, DateTimeOffset? Modified, long? Total);
-    public MediaDownloader(HttpMessageHandler? handler = null)
+    public MediaDownloader(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
     {
-        http = new(handler ?? new HttpClientHandler { UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
+        http = new(handler ?? NetworkSettings.CreateHandler(network)) { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(BiliClient.UserAgent);
         http.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
     }

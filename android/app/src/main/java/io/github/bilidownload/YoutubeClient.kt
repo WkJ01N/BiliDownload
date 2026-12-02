@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 
 @Immutable
 data class PlaylistPage(val id: String, val start: Int, val music: Boolean = false, val collectionTitle: String? = null)
@@ -16,7 +17,7 @@ data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null
 class YoutubeClient(private val context: Context, val session: Session) {
     private val engine = LocalMediaEngine(context.applicationContext)
     val xSession = Session(context,"x-session","BiliDownloadXSession")
-    private data class MetadataKey(val request: String, val generation: Long)
+    private data class MetadataKey(val request: String, val generation: Long, val proxy: String)
     private val previews = MetadataCache<MetadataKey, JSONObject>()
 
     suspend fun import(uri: Uri, x: Boolean = false) = withContext(Dispatchers.IO) {
@@ -46,13 +47,25 @@ class YoutubeClient(private val context: Context, val session: Session) {
         "NoFormat" -> BiliException("没有符合画质上限的 H.264 和 AAC 格式。")
         "Engine" -> BiliException("下载组件无法运行，请在设置中检查组件。", BiliErrorKind.YoutubeComponent)
         "Network" -> BiliException("无法连接 YouTube 媒体服务，请检查网络后重试。")
+        "InvalidProxy" -> BiliException("代理地址格式无效，请检查网络与代理设置。")
         else -> BiliException("YouTube 视频或播放列表不可用。")
     }
+    private fun proxyFor(request: JSONObject): String {
+        val target = when {
+            request.optString("platform") == "x" -> "https://x.com"
+            request.optBoolean("music") -> "https://music.youtube.com"
+            else -> "https://www.youtube.com"
+        }
+        return BiliApplication.networkSettings.current.bridgeProxy(URI(target))
+    }
+
     private suspend fun execute(request: JSONObject, directory: File? = null, progress: (Float) -> Unit = {},
-                                transfer: DownloadTransfer? = null): JSONObject = withContext(Dispatchers.IO) {
+                                transfer: DownloadTransfer? = null,
+                                proxy: String? = null): JSONObject = withContext(Dispatchers.IO) {
         val x = request.optString("platform") == "x"
         val cookies = if (x) xSession.get() else session.get()
         if (cookies.isNotEmpty()) request.put("cookies", cookies)
+        request.put("proxy", proxy ?: proxyFor(request))
         engine.run(request, directory, progress, transfer) { code -> if (x) xError(code) else error(code) }
     }
     private fun xError(code: String) = when(code) {
@@ -62,6 +75,7 @@ class YoutubeClient(private val context: Context, val session: Session) {
         "Deleted" -> BiliException("帖子已删除。")
         "TrackChanged" -> BiliException("帖子附件已更改，请重新解析。")
         "Network" -> BiliException("无法连接 X，请检查网络后重试。")
+        "InvalidProxy" -> BiliException("代理地址格式无效，请检查网络与代理设置。")
         "NoFormat" -> BiliException("此附件没有可下载的格式。")
         "Engine" -> BiliException("下载组件无法运行，请在设置中检查组件。", BiliErrorKind.XComponent)
         else -> BiliException("X 帖子或附件不可用。")
@@ -72,9 +86,10 @@ class YoutubeClient(private val context: Context, val session: Session) {
     }
     private suspend fun metadata(request: JSONObject): JSONObject {
         val account = if (request.optString("platform") == "x") xSession else session
-        val key = MetadataKey(request.toString(), account.generation)
+        val proxy = withContext(Dispatchers.IO) { proxyFor(request) }
+        val key = MetadataKey(request.toString(), account.generation, proxy)
         return previews.load(key) {
-            withTimeoutOrNull(40_000) { execute(request) }
+            withTimeoutOrNull(40_000) { execute(request, proxy = proxy) }
                 ?: throw BiliException("解析超时，请检查网络后重试。")
         }
     }

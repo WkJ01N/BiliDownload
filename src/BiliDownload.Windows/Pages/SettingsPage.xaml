@@ -212,6 +212,37 @@
               </StackPanel>
             </Border>
           </StackPanel>
+
+          <StackPanel>
+            <TextBlock Text="网络与代理" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <StackPanel Padding="18,14" Spacing="12">
+                <ComboBox x:Name="NetworkProxyModeBox" Header="代理模式" SelectedValuePath="Tag"
+                          HorizontalAlignment="Stretch" AutomationProperties.AutomationId="NetworkProxyModeBox"
+                          SelectionChanged="NetworkProxyMode_Changed">
+                  <ComboBoxItem Content="跟随系统" Tag="System"/>
+                  <ComboBoxItem Content="关闭代理" Tag="Disabled"/>
+                  <ComboBoxItem Content="自定义代理" Tag="Custom"/>
+                </ComboBox>
+                <StackPanel x:Name="NetworkProxyAddressRow" Spacing="4" Visibility="Collapsed">
+                  <TextBox x:Name="NetworkProxyAddressBox" Header="代理地址" PlaceholderText="http://127.0.0.1:8080"
+                           IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                           AutomationProperties.AutomationId="NetworkProxyAddressBox" TextChanged="NetworkInput_Changed"/>
+                  <TextBlock Text="支持 http:// 和 socks5://，请输入不含用户名或密码的地址。"
+                             Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <TextBox x:Name="NetworkRealIpBox" Header="网易云 X-Real-IP" PlaceholderText="国内 IPv4（可选）"
+                         IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                         AutomationProperties.AutomationId="NetworkRealIpBox" TextChanged="NetworkInput_Changed"/>
+                <TextBlock x:Name="NetworkValidationText" Style="{StaticResource SaltCaptionStyle}"
+                           Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                <Button Content="保存网络设置" Style="{StaticResource SaltPillAccentButtonStyle}"
+                        HorizontalAlignment="Right" AutomationProperties.AutomationId="SaveNetworkSettingsButton"
+                        Click="SaveNetworkSettings_Click"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
         </StackPanel>
 
         <!-- TAB 1: Appearance & Personalization -->

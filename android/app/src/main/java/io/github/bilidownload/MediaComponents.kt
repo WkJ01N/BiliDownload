@@ -209,7 +209,7 @@ class MediaComponents(context: Context) {
         repeat(5) {
             if (location.scheme != "https" || location.host?.lowercase() !in allowedHosts ||
                 location.userInfo != null || location.port !in setOf(-1, 443)) throw IOException("Unexpected component host")
-            val connection = location.toURL().openConnection() as HttpURLConnection
+            val connection = BiliApplication.networkSettings.current.openConnection(location)
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000

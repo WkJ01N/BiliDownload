@@ -60,6 +60,10 @@ public sealed partial class SettingsPage : Page
         DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
         ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
         TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
+        NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
+        NetworkProxyAddressBox.Text = settings.EffectiveNetwork.ProxyAddress;
+        NetworkRealIpBox.Text = settings.EffectiveNetwork.NeteaseRealIp;
+        UpdateNetworkProxyAddressRow();
 
         var registryAutoStart = StartupManager.IsEnabled();
         var effectiveAutoStart = registryAutoStart || settings.AutoStartOnBoot;
@@ -212,6 +216,56 @@ public sealed partial class SettingsPage : Page
             ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
             StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
         });
+    }
+
+    private ProxyMode SelectedProxyMode => NetworkProxyModeBox.SelectedValue is string value && Enum.TryParse<ProxyMode>(value, out var mode)
+        ? mode : ProxyMode.System;
+
+    private void UpdateNetworkProxyAddressRow() => NetworkProxyAddressRow.Visibility = SelectedProxyMode == ProxyMode.Custom
+        ? Visibility.Visible : Visibility.Collapsed;
+
+    private void NetworkProxyMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized) return;
+        UpdateNetworkProxyAddressRow();
+        NetworkValidationText.Visibility = Visibility.Collapsed;
+    }
+
+    private void NetworkInput_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (initialized) NetworkValidationText.Visibility = Visibility.Collapsed;
+    }
+
+    private void SaveNetworkSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = App.Services.Settings;
+        var mode = SelectedProxyMode;
+        var address = mode == ProxyMode.Custom ? NetworkProxyAddressBox.Text : settings.EffectiveNetwork.ProxyAddress;
+        NetworkSettings network;
+        try
+        {
+            network = new NetworkSettings(mode, address, NetworkRealIpBox.Text).Validate();
+        }
+        catch (BiliException ex)
+        {
+            NetworkValidationText.Text = ex.Message;
+            NetworkValidationText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        try
+        {
+            App.Services.SaveSettings(settings with { Network = network });
+            NetworkProxyAddressBox.Text = network.ProxyAddress;
+            NetworkRealIpBox.Text = network.NeteaseRealIp;
+            NetworkValidationText.Visibility = Visibility.Collapsed;
+            Show("网络设置已保存", InfoBarSeverity.Success);
+        }
+        catch (Exception)
+        {
+            NetworkValidationText.Text = "网络设置保存失败，请检查本地目录权限。";
+            NetworkValidationText.Visibility = Visibility.Visible;
+        }
     }
 
     private void AutoCollectionDirectory_Changed(object sender, RoutedEventArgs e)

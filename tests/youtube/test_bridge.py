@@ -1,10 +1,12 @@
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.request import proxy_bypass
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "youtube"))
 import bridge
@@ -53,6 +55,44 @@ class EngineTests(unittest.TestCase):
     def test_public_stays_anonymous(self):
         _, client = self.call([self.info])
         client.cookiejar.load.assert_not_called()
+
+    def test_proxy_option_reaches_youtube_client(self):
+        for value, expected in [(None, None), ("", ""), ("HTTP://localhost/", "http://localhost:80"),
+                                ("socks5://[::1]:1081", "socks5://[::1]:1081")]:
+            with self.subTest(value=value):
+                module = MagicMock()
+                module.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = self.info
+                request = dict(op="inspect", id=self.info["id"])
+                if value is not None:
+                    request["proxy"] = value
+                with patch.object(bridge, "ydl_module", module, create=True):
+                    bridge.execute(request, "", Path.cwd())
+                options = module.YoutubeDL.call_args.args[0]
+                if value is None:
+                    self.assertNotIn("proxy", options)
+                else:
+                    self.assertEqual(options["proxy"], expected)
+
+    def test_proxy_rejects_credentials_and_malformed_addresses(self):
+        invalid = ["http://user:secret@localhost:80", "http://localhost/%40secret", "http://localhost:",
+                   "socks5://localhost:65536", "http://localhost:0", "https://localhost", "http://localhost?",
+                   " http://localhost", "http://localhost\n:80", "http://[::1]extra:80", [], 1, False]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaisesRegex(bridge.EngineError, "^InvalidProxy$"):
+                bridge.execute(dict(op="inspect", id=self.info["id"], proxy=value), "", Path.cwd())
+
+    def test_explicit_http_proxy_overrides_and_restores_system_bypass(self):
+        request = dict(op="inspect", id=self.info["id"], proxy="http://localhost:8080")
+        with patch.dict(os.environ, {"no_proxy": "www.youtube.com"}):
+            self.assertTrue(proxy_bypass("www.youtube.com"))
+            with patch.object(bridge, "execute_request") as execute_request:
+                def inspect_proxy(*args):
+                    self.assertFalse(proxy_bypass("www.youtube.com"))
+                    raise bridge.EngineError("Network")
+                execute_request.side_effect = inspect_proxy
+                with self.assertRaisesRegex(bridge.EngineError, "^Network$"):
+                    bridge.execute(request, "", Path.cwd())
+            self.assertTrue(proxy_bypass("www.youtube.com"))
 
     def test_caption_order_prefers_chinese_english_then_original(self):
         def caption(language):

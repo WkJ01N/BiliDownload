@@ -3,7 +3,6 @@ package io.github.bilidownload
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import org.json.JSONObject
@@ -28,7 +27,7 @@ data class XLink(val id: String, val index: Int? = null, val selector: String? =
             val seen = mutableSetOf<URI>()
             repeat(3) {
                 if(!short(current.toString()) || !seen.add(current)) throw BiliException("短链接未指向 X 帖子。")
-                val conn = URI("https://t.co" + current.rawPath).toURL().openConnection() as HttpURLConnection
+                val conn = BiliApplication.networkSettings.current.openConnection(URI("https://t.co" + current.rawPath))
                 try {
                     conn.connectTimeout = 3000; conn.readTimeout = 3000; conn.instanceFollowRedirects = false
                     val code = conn.responseCode

@@ -11,8 +11,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.TimeUnit
@@ -114,7 +113,7 @@ object AudioTags {
         } else {
             val url = tags.cover.replaceFirst("http://", "https://")
             if (url.startsWith("https://")) try {
-                val conn = URL(url).openConnection() as HttpURLConnection
+                val conn = BiliApplication.networkSettings.current.openConnection(URI(url))
                 try {
                     conn.connectTimeout = 4000; conn.readTimeout = 4000
                     conn.inputStream.use { input ->

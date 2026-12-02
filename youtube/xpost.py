@@ -4,11 +4,11 @@ import io
 import re
 import time
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies, proxy_bypass
 
 
 class XError(Exception):
@@ -194,12 +194,38 @@ class CdnRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, extension, work, report, transfer=None):
+class CdnProxy(HTTPSHandler):
+    def __init__(self, proxy):
+        super().__init__()
+        self.proxy = proxy
+
+    def https_open(self, request):
+        endpoint = urlsplit(self.proxy)
+        if endpoint.scheme == "http":
+            request.set_proxy(endpoint.netloc, "http")
+            return super().https_open(request)
+        from yt_dlp.networking._urllib import make_socks_conn_class
+        connection = make_socks_conn_class(HTTPSConnection, self.proxy)
+        return self.do_open(connection, request, context=self._context)
+
+
+def cdn_opener(host, proxy):
+    if proxy is None:
+        system_proxy = getproxies().get("https", "")
+        if system_proxy.startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")) and not proxy_bypass(host):
+            return build_opener(CdnRedirects(host), ProxyHandler({}), CdnProxy(system_proxy))
+        return build_opener(CdnRedirects(host))
+    if not proxy:
+        return build_opener(CdnRedirects(host), ProxyHandler({}))
+    return build_opener(CdnRedirects(host), ProxyHandler({}), CdnProxy(proxy))
+
+
+def download(url, extension, work, report, transfer=None, proxy=None):
     host = "video.twimg.com" if extension == ".mp4" else "pbs.twimg.com"
     if not cdn(url, host):
         raise XError("Network")
     # CDN requests are independent of the post lookup session, including on redirects.
-    opener = build_opener(CdnRedirects(host))
+    opener = cdn_opener(host, proxy)
     part = work / "x.track.part"
     try:
         with opener.open(Request(url), timeout=15) as response:
@@ -245,13 +271,15 @@ def media_signature(block, extension):
     return extension == ".webp" and block.startswith(b"RIFF") and block[8:12] == b"WEBP"
 
 
-def execute_x(request, work, client_factory, logger, report, transfer=None):
+def execute_x(request, work, client_factory, logger, report, transfer=None, proxy=None):
     op, post_id = request.get("op"), request.get("id")
     if op not in ("inspect", "fetch") or not isinstance(post_id, str) or not POST_ID.fullmatch(post_id):
         raise XError("InvalidLink")
     cookies = request.get("cookies")
     options = {"quiet": True, "no_warnings": True, "logger": logger, "cachedir": False,
                "socket_timeout": 12, "extractor_retries": 0}
+    if proxy is not None:
+        options["proxy"] = proxy
     for signed in ([False, True] if cookies else [False]):
         try:
             with client_factory(options) as ydl:
@@ -284,4 +312,4 @@ def execute_x(request, work, client_factory, logger, report, transfer=None):
                 raise XError("TrackChanged")
         else:
             source = options[-1][1]
-    return download(source, item["extension"], Path(work), report, transfer)
+    return download(source, item["extension"], Path(work), report, transfer, proxy)

@@ -43,7 +43,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -139,7 +138,7 @@ private object CoverCache {
         val secure = if (url.startsWith("//")) "https:$url" else url.replaceFirst("http://", "https://")
         val uri = URI(secure)
         val conn = if (uri.host == "i.ytimg.com" || uri.host == "pbs.twimg.com") {
-            (uri.toURL().openConnection() as HttpURLConnection).apply {
+            BiliApplication.networkSettings.current.openConnection(uri).apply {
                 connectTimeout = 6000
                 readTimeout = 8000
                 instanceFollowRedirects = false

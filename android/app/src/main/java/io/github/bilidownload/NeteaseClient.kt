@@ -43,7 +43,9 @@ data class NeteaseDownload(val audio: File, val output: AudioOutput, val extensi
 class NeteaseClient(@Suppress("unused") private val context: Context, val session: Session) {
     private val anonymousCookie: String by lazy { NeteaseCookies.anonymous() }
     private val songCache = ConcurrentHashMap<Long, SongInfo>()
-    private val urlCache = ConcurrentHashMap<String, CachedUrl>()
+    private val urlCache = ConcurrentHashMap<UrlCacheKey, CachedUrl>()
+
+    private data class UrlCacheKey(val songId: Long, val code: Int, val network: NetworkSettings)
 
     private data class CachedUrl(val result: UrlResult, val expiresAt: Long)
 
@@ -387,7 +389,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         var chosenLevel: NeteaseQuality.Level? = null
         var chosen: UrlResult? = null
         for (level in NeteaseQuality.downgradeChain(requested)) {
-            cachedUrl(song.songId, level.code)?.let { result ->
+            val cacheKey = UrlCacheKey(song.songId, level.code, BiliApplication.networkSettings.current)
+            cachedUrl(cacheKey)?.let { result ->
                 chosenLevel = level
                 chosen = result
             }
@@ -398,7 +401,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             if (result != null && !result.url.isNullOrBlank()) {
                 chosenLevel = level
                 chosen = result
-                rememberUrl(song.songId, level.code, result)
+                if (cacheKey.network === BiliApplication.networkSettings.current) rememberUrl(cacheKey, result)
                 break
             }
             val error = probeResult.error
@@ -513,13 +516,12 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         else -> if (level.container == "audio/flac") ".flac" else ".mp3"
     }
 
-    private fun rememberUrl(songId: Long, code: Int, result: UrlResult) {
+    private fun rememberUrl(key: UrlCacheKey, result: UrlResult) {
         val ttl = if (result.expi > 0) (result.expi * 1000L).coerceAtMost(URL_CACHE_MS) else URL_CACHE_MS
-        urlCache["$songId:$code"] = CachedUrl(result, System.currentTimeMillis() + ttl)
+        urlCache[key] = CachedUrl(result, System.currentTimeMillis() + ttl)
     }
 
-    private fun cachedUrl(songId: Long, code: Int): UrlResult? {
-        val key = "$songId:$code"
+    private fun cachedUrl(key: UrlCacheKey): UrlResult? {
         val cached = urlCache[key] ?: return null
         if (cached.expiresAt <= System.currentTimeMillis()) {
             urlCache.remove(key)
@@ -545,7 +547,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             var status = 0
             for (hop in 0 until 5) {
                 val uri = URI(currentUrl)
-                val conn = uri.toURL().openConnection() as HttpURLConnection
+                val network = BiliApplication.networkSettings.current
+                val conn = network.openConnection(uri)
                 connection = conn
                 conn.connectTimeout = CONNECT_TIMEOUT
                 conn.readTimeout = READ_TIMEOUT
@@ -556,6 +559,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
                     val cookie = cookieHeader()
                     if (cookie.isNotBlank()) conn.setRequestProperty("Cookie", cookie)
                 }
+                conn.applyRealIp(network, uri)
                 if (existing > 0) conn.setRequestProperty("Range", "bytes=$existing-")
                 status = conn.responseCode
                 if (status in 301..308) {
@@ -614,6 +618,14 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         return value == "163.com" || value.endsWith(".163.com")
     }
 
+    private fun HttpURLConnection.applyRealIp(network: NetworkSettings, uri: URI) {
+        val ip = network.neteaseHeaderIp(uri) ?: return
+        setRequestProperty("X-Real-IP", ip)
+        setRequestProperty("X-Forwarded-For", ip)
+    }
+
+    internal fun clearNetworkCache() = urlCache.clear()
+
     // ------------------------------------------------------------------------------------------
     // HTTP plumbing (HttpURLConnection; research §C.1 headers)
     // ------------------------------------------------------------------------------------------
@@ -624,19 +636,21 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         body: String?,
         cookie: String,
         referer: String = REFERER,
-        followRedirects: Boolean = false
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val connection = URI(url).toURL().openConnection() as HttpURLConnection
+        val uri = URI(url)
+        val network = BiliApplication.networkSettings.current
+        val connection = network.openConnection(uri)
         try {
             connection.requestMethod = method
             connection.connectTimeout = CONNECT_TIMEOUT
             connection.readTimeout = READ_TIMEOUT
-            connection.instanceFollowRedirects = followRedirects
+            connection.instanceFollowRedirects = false
             connection.setRequestProperty("User-Agent", UA)
             connection.setRequestProperty("Referer", referer)
             connection.setRequestProperty("Accept", "application/json, text/plain, */*")
             connection.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-            if (cookie.isNotBlank()) connection.setRequestProperty("Cookie", cookie)
+            if (cookie.isNotBlank() && isNeteaseHost(uri.host) && uri.scheme == "https") connection.setRequestProperty("Cookie", cookie)
+            connection.applyRealIp(network, uri)
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", FORM)

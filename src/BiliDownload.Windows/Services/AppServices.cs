@@ -12,12 +12,13 @@ public sealed class AppServices : IAsyncDisposable
     public BiliClient Bili { get; }
     public NeteaseClient Netease { get; }
     public MediaRouter Media { get; }
-    public AppSettings Settings { get; private set; }
+    private AppSettings settings = null!;
+    public AppSettings Settings { get => Volatile.Read(ref settings); private set => Volatile.Write(ref settings, value); }
     public bool ClipboardMigrationNotice { get; }
     public ClipboardRequestStore ClipboardRequests { get; }
     public NotificationService Notifications { get; } = new();
     public DownloadQueue Queue { get; }
-    private readonly HttpClient componentHttp = new(new HttpClientHandler { UseCookies = false }) { Timeout = TimeSpan.FromMinutes(15) };
+    private readonly HttpClient componentHttp;
     public ComponentInstaller Components { get; }
     public IReadOnlyList<ComponentPackage> ComponentPackages { get; private set; }
     private ComponentPackage? activeYoutube;
@@ -28,12 +29,15 @@ public sealed class AppServices : IAsyncDisposable
     {
         DataDirectory = dataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BiliDownload");
         Directory.CreateDirectory(DataDirectory);
-        Bili = App.IsAutomationTest ? new(new AutomationHttpHandler()) : new();
-        Netease = App.IsAutomationTest ? new(new AutomationHttpHandler()) : new();
         Settings = new(App.IsAutomationTest ? Path.Combine(DataDirectory, "output") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "BiliDownload"), FindFfmpeg());
+        NetworkSettings Network() => Settings.EffectiveNetwork;
+        Bili = new(App.IsAutomationTest ? new AutomationHttpHandler() : null, Network);
+        Netease = new(App.IsAutomationTest ? new AutomationHttpHandler() : null, Network);
+        componentHttp = new(NetworkSettings.CreateHandler(Network)) { Timeout = TimeSpan.FromMinutes(15) };
         try
         {
-            if (File.Exists(SettingsFile)) Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile)) ?? Settings;
+            if (File.Exists(SettingsFile) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile)) is { } stored)
+                Settings = stored with { Network = stored.Network?.RecoverStoredSettings() };
             var credentials = Path.Combine(DataDirectory, "session.dat");
             if (File.Exists(credentials))
             {
@@ -58,8 +62,9 @@ public sealed class AppServices : IAsyncDisposable
         } catch (Exception ex) when (ex is JsonException or IOException) { }
         activeYoutube ??= ComponentPackages.FirstOrDefault(p => p.Id == "youtube" && Components.InstalledPath(p) != null);
         var youtube = new YoutubeEngine(() => activeYoutube == null ? null : Components.InstalledPath(activeYoutube),
-            Path.Combine(AppContext.BaseDirectory, "Assets", "youtube_bridge.py"), () => ReadCookies(false), () => ReadCookies(true));
-        Media = new(Bili, youtube, () => Settings.ExpandRelatedItems, Netease);
+            Path.Combine(AppContext.BaseDirectory, "Assets", "youtube_bridge.py"), () => ReadCookies(false), () => ReadCookies(true),
+            proxy: target => Network().BridgeProxyFor(target));
+        Media = new(Bili, youtube, () => Settings.ExpandRelatedItems, Netease, network: Network);
         Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease, () => Settings);
     }
     private static Version? EngineVersion(ComponentPackage p) => Version.TryParse(p.Version?.Replace('-', '.'), out var value) ? value : null;
@@ -121,7 +126,8 @@ public sealed class AppServices : IAsyncDisposable
         settings = settings with
         {
             ConcurrentDownloads = AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
-            TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)
+            TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond),
+            Network = settings.Network?.Validate()
         };
         var temp = SettingsFile + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings)); File.Move(temp, SettingsFile, true);
