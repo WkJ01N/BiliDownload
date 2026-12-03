@@ -12,15 +12,23 @@ public static class AudioExporter
         new(NetworkSettings.CreateHandler(network)) { Timeout = TimeSpan.FromSeconds(8) };
     private static BiliException NeedTool() => new("此格式需要完整版 FFmpeg，请在设置的组件管理中安装后重试。", BiliErrorKind.AudioComponent);
 
-    internal static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct)
+    internal static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct) =>
+        HasCapability(await ReadCapabilitiesAsync(executable, option, ct), name);
+
+    internal static bool HasCapability(string? listing, string name) =>
+        listing != null && Regex.IsMatch(listing, @"(?m)^\s*\S+\s+" + Regex.Escape(name) + @"\s");
+
+    internal static async Task<string?> ReadCapabilitiesAsync(string executable, string option, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         using var p = new Process { StartInfo = new(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };
         p.StartInfo.ArgumentList.Add("-hide_banner"); p.StartInfo.ArgumentList.Add(option);
-        try { p.Start(); } catch (System.ComponentModel.Win32Exception) { return false; }
-        using var registration = ct.Register(() => { try { p.Kill(true); } catch (InvalidOperationException) { } });
+        try { p.Start(); } catch (System.ComponentModel.Win32Exception) { return null; }
+        using var registration = ct.Register(() => MediaDownloader.KillProcess(p));
         var output = p.StandardOutput.ReadToEndAsync(ct); var errors = p.StandardError.ReadToEndAsync(ct);
-        await p.WaitForExitAsync(ct); await errors;
-        return p.ExitCode == 0 && Regex.IsMatch(await output, @"(?m)^\s*\S+\s+" + Regex.Escape(name) + @"\s");
+        await Task.WhenAll(p.WaitForExitAsync(), output, errors);
+        ct.ThrowIfCancellationRequested();
+        return p.ExitCode == 0 ? await output : null;
     }
 
     public static async Task CheckGifAsync(string executable, CancellationToken ct)

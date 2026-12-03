@@ -51,6 +51,19 @@ class PortableBackupTest {
         assertEquals(encoded, encode(read("\ufeff$encoded")))
     }
 
+    @Test fun embeddedDanmakuRoundTripsAndWindowsBurnInUsesMkv() {
+        val mkv = read(crossPlatformJson.replace("\"Ass\"", "\"EmbedMkv\""))
+        assertEquals(BiliDanmakuFormat.EmbedMkv, mkv.settings.biliDanmaku)
+        val reexported = encode(mkv)
+        assertTrue(reexported.contains("\"biliDanmaku\":\"EmbedMkv\""))
+        assertEquals(BiliDanmakuFormat.EmbedMkv, read(reexported).settings.biliDanmaku)
+
+        val burnIn = read(crossPlatformJson.replace("\"Ass\"", "\"BurnMp4\""))
+        assertEquals(BiliDanmakuFormat.EmbedMkv, burnIn.settings.biliDanmaku)
+        assertEquals(mkv.pending, burnIn.pending)
+        assertEquals(reexported, encode(burnIn))
+    }
+
     @Test fun exportOmitsTaskMetadataTrackingAndCanceledEntries() {
         val settings = read(crossPlatformJson).settings
         val normal = MediaItem("task-secret", "title-secret", "part-secret", "video", 1, "BV1xx411c7mD", 1, 0, 2,

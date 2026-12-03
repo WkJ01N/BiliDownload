@@ -27,6 +27,7 @@ public sealed class BiliDanmakuTests
 
         var ass = Assert.IsType<string>(BiliDanmaku.ToAss(xml));
         Assert.Contains("PlayResX: 1280\nPlayResY: 720", ass.ReplaceLineEndings("\n"));
+        Assert.Contains("Style: Danmaku,Microsoft YaHei,25,", ass);
         var events = ass.Split('\n').Where(line => line.StartsWith("Dialogue:", StringComparison.Ordinal)).ToArray();
         Assert.Equal(new[]
         {
@@ -100,12 +101,25 @@ public sealed class BiliDanmakuTests
     }
 
     [Fact]
-    public void LoadsLegacySettingsWithDanmakuOffAndPersistsChosenFormat()
+    public void LoadsLegacySettingsWithDanmakuOff()
     {
         var settings = Assert.IsType<AppSettings>(JsonSerializer.Deserialize<AppSettings>("""{"DownloadDirectory":"downloads"}"""));
         Assert.Equal(BiliDanmakuFormat.Disabled, settings.BiliDanmaku);
-        var updated = settings with { BiliDanmaku = BiliDanmakuFormat.Ass };
-        Assert.Equal(BiliDanmakuFormat.Ass, JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(updated))!.BiliDanmaku);
+    }
+
+    [Theory]
+    [InlineData(0, BiliDanmakuFormat.Disabled)]
+    [InlineData(1, BiliDanmakuFormat.Xml)]
+    [InlineData(2, BiliDanmakuFormat.Ass)]
+    [InlineData(3, BiliDanmakuFormat.EmbedMkv)]
+    [InlineData(4, BiliDanmakuFormat.BurnMp4)]
+    public void KeepsStoredDanmakuModeValuesStable(int storedValue, BiliDanmakuFormat expected)
+    {
+        var json = $$"""{"DownloadDirectory":"downloads","BiliDanmaku":{{storedValue}}}""";
+        var settings = Assert.IsType<AppSettings>(JsonSerializer.Deserialize<AppSettings>(json));
+        Assert.Equal(expected, settings.BiliDanmaku);
+        using var serialized = JsonDocument.Parse(JsonSerializer.Serialize(settings));
+        Assert.Equal(storedValue, serialized.RootElement.GetProperty("BiliDanmaku").GetInt32());
     }
 
     private static MemoryStream Xml(string source) => new(Encoding.UTF8.GetBytes(source));

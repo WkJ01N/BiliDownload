@@ -11,6 +11,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly INeteaseService? netease;
     private readonly Func<AppSettings>? settings;
     private readonly MediaDownloader downloader;
+    private readonly IDanmakuMuxer danmakuMuxer;
+    private readonly Func<string, IReadOnlyList<string>, string?, string, CancellationToken, Task> mergeVideo;
     private readonly HttpClient? coverRequests;
     private readonly string cache;
     private readonly object sync = new();
@@ -30,11 +32,18 @@ public sealed class DownloadQueue : IAsyncDisposable
 
     public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null,
         Func<AppSettings>? settings = null)
+        : this(media, store, cache, ffmpeg, netease, settings, new DanmakuMuxer()) { }
+
+    internal DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease,
+        Func<AppSettings>? settings, IDanmakuMuxer danmakuMuxer, MediaDownloader? downloader = null,
+        Func<string, IReadOnlyList<string>, string?, string, CancellationToken, Task>? mergeVideo = null)
     {
         this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
         this.settings = settings;
         Func<NetworkSettings>? network = settings == null ? null : () => settings().EffectiveNetwork;
-        downloader = new(network: network);
+        this.downloader = downloader ?? new(network: network);
+        this.danmakuMuxer = danmakuMuxer;
+        this.mergeVideo = mergeVideo ?? MediaDownloader.MergeAsync;
         coverRequests = network == null ? null : AudioExporter.CreateCoverClient(network);
         if (settings?.Invoke() is { } initial)
             UpdateLimits(initial.ConcurrentDownloads, initial.TaskSpeedLimitKbPerSecond);
@@ -330,15 +339,21 @@ public sealed class DownloadQueue : IAsyncDisposable
                     var transfer = new DownloadTransfer(() => Volatile.Read(ref taskSpeedLimitKbPerSecond),
                         sample => UpdateTransfer(id, revision, sample));
                     var ticker = transfer.RunTickerAsync(tickerStop.Token);
+                    string? danmakuOutput = null;
                     try
                     {
                         var ct = token.Token;
                         var downloadSettings = settings?.Invoke();
+                        var isBiliVideo = !item.Item.UsesBridge && item.Item.Netease == null && item.Item.X == null && item.AudioOutput == null;
+                        var danmakuFormat = isBiliVideo ? downloadSettings?.BiliDanmaku ?? BiliDanmakuFormat.Disabled : BiliDanmakuFormat.Disabled;
+                        var inVideoDanmaku = danmakuFormat is BiliDanmakuFormat.EmbedMkv or BiliDanmakuFormat.BurnMp4;
+                        var downloadProgressLimit = danmakuFormat == BiliDanmakuFormat.BurnMp4 ? 90 : 95;
                         var related = item.Item.X?.Related ?? [];
                         var executable = item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif ? "" : ffmpeg();
                         if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
                         else if (item.Item.X?.ExportGif == true) await AudioExporter.CheckGifAsync(executable, ct);
-                        else if (item.Item.X == null && item.Item.Netease == null) await MediaDownloader.CheckFfmpegAsync(executable, ct);
+                        else if (item.Item.X == null && item.Item.Netease == null && !inVideoDanmaku)
+                            await MediaDownloader.CheckFfmpegAsync(executable, ct);
                         Directory.CreateDirectory(item.Directory);
                         var work = Path.Combine(cache, id.ToString("N")); Directory.CreateDirectory(work);
                         await UpdateAsync(id, revision, t => t with { State = DownloadState.Downloading, Message = "获取媒体源" });
@@ -417,7 +432,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                                     {
                                         if ((DateTime.UtcNow - last).TotalMilliseconds < 700 && fraction < 1) return;
                                         last = DateTime.UtcNow;
-                                        UpdateAsync(id, revision, t => t with { Progress = (index + fraction) / parts.Length * 95,
+                                        UpdateAsync(id, revision, t => t with { Progress = (index + fraction) / parts.Length * downloadProgressLimit,
                                             Message = $"正在下载  {plan.Variant.Label}" }, false).GetAwaiter().GetResult();
                                     }, ct, transfer, estimatedBytes, p + 1 < parts.Length);
                                     if (estimatedBytes.HasValue) estimatedBytes -= new FileInfo(file).Length;
@@ -432,10 +447,30 @@ public sealed class DownloadQueue : IAsyncDisposable
                             }
                         }
                         ct.ThrowIfCancellationRequested();
+                        var danmakuAss = inVideoDanmaku
+                            ? await FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, BiliDanmakuFormat.Ass, token), ct)
+                            : null;
+                        var hasDanmaku = danmakuAss is { Length: > 0 };
+                        var burnDanmaku = hasDanmaku && danmakuFormat == BiliDanmakuFormat.BurnMp4;
                         if (item.Item.X == null || item.AudioOutput != null)
-                            await UpdateAsync(id, revision, t => t with { State = DownloadState.Merging, Progress = 96, Message = item.AudioOutput == null ? "合并音视频" : "处理音频" });
+                            await UpdateAsync(id, revision, t => t with
+                            {
+                                State = DownloadState.Merging, Progress = burnDanmaku ? 90 : 96,
+                                Message = burnDanmaku ? "正在烧录弹幕…" : item.AudioOutput == null ? "合并音视频" : "处理音频"
+                            });
                         if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct, coverRequests);
-                        else if (item.Item.X == null) await MediaDownloader.MergeAsync(executable, videoFiles, audioFile, temporary, ct);
+                        else if (hasDanmaku)
+                        {
+                            if (danmakuFormat == BiliDanmakuFormat.EmbedMkv) temporary = Path.ChangeExtension(temporary, ".mkv");
+                            danmakuOutput = temporary;
+                            Func<double?, bool, Task>? progress = burnDanmaku ? (fraction, hardware) => UpdateAsync(id, revision, t => t with
+                            {
+                                Progress = fraction is { } value ? Math.Max(t.Progress, 90 + Math.Clamp(value, 0, 1) * 9) : t.Progress,
+                                Message = hardware ? "正在烧录弹幕（硬件加速）…" : "正在烧录弹幕…"
+                            }, false) : null;
+                            await danmakuMuxer.MuxAsync(executable, danmakuFormat, videoFiles, audioFile, danmakuAss!, work, temporary, progress, ct);
+                        }
+                        else if (item.Item.X == null) await mergeVideo(executable, videoFiles, audioFile, temporary, ct);
                         ct.ThrowIfCancellationRequested();
                         var filename = item.Item.Netease != null
                             ? NeteaseFileName(item, actualQuality, downloadSettings?.FileNameTemplate)
@@ -444,6 +479,14 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 quality: actualQuality, audio: item.AudioOutput)
                                 : item.Item.X is {} post ? FileNaming.Render(item.Item,extension: item.AudioOutput?.Extension ?? post.OutputExtension) : (LinkParser.SafeName($"{item.Item.Title} P{item.Item.Index} {item.Item.PartTitle}") +
                                 $" [{item.Item.Id.Replace(':', '-')}-{actualQuality}].mp4"));
+                        if (isBiliVideo)
+                        {
+                            var extension = Path.GetExtension(temporary);
+                            var previousExtension = Path.GetExtension(filename);
+                            filename = previousExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                previousExtension.Equals(".mkv", StringComparison.OrdinalIgnoreCase)
+                                ? Path.ChangeExtension(filename, extension) : FileNaming.Normalize(filename, extension);
+                        }
                         var (lyrics, sidecars) = await GetDownloadExtrasAsync(item, downloadSettings, ct);
                         var staging = Path.Combine(item.Directory, $".bilidownload-{id:N}.tmp" +
                             (lyrics == null ? "" : Path.GetExtension(temporary)));
@@ -486,6 +529,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                     }
                     finally
                     {
+                        if (danmakuOutput != null) DeleteOptionalStaging(danmakuOutput);
                         tickerStop.Cancel();
                         try { await ticker; }
                         catch (OperationCanceledException) when (tickerStop.IsCancellationRequested) { }

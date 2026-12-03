@@ -4,7 +4,7 @@ using System.Xml;
 
 namespace BiliDownload.Core;
 
-public enum BiliDanmakuFormat { Disabled, Xml, Ass }
+public enum BiliDanmakuFormat { Disabled, Xml, Ass, EmbedMkv, BurnMp4 }
 
 public static class BiliDanmaku
 {
@@ -27,7 +27,7 @@ public static class BiliDanmaku
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: Danmaku,Arial,25,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1
+        Style: Danmaku,Microsoft YaHei,25,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

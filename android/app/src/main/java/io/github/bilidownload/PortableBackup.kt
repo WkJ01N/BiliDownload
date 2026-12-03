@@ -172,7 +172,8 @@ internal object PortableBackup {
             "embedNeteaseLyrics", "downloadVideoSubtitles", "biliDanmaku", "concurrentDownloads", "taskSpeedLimitKbPerSecond",
         )
         val formatName = downloads.string("biliDanmaku")
-        val danmaku = BiliDanmakuFormat.entries.firstOrNull { it.wireName() == formatName } ?: invalid()
+        val danmaku = if (formatName == "BurnMp4") BiliDanmakuFormat.EmbedMkv
+        else BiliDanmakuFormat.entries.firstOrNull { it.wireName() == formatName } ?: invalid()
         val count = downloads.integer("concurrentDownloads").also { require(it in 1..4) { formatError } }
         val speed = downloads.integer("taskSpeedLimitKbPerSecond").also { require(it >= 0) { formatError } }
         return PortableSettings(theme, accent, density, template, networkSettings,

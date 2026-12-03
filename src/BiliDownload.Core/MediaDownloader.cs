@@ -7,6 +7,7 @@ namespace BiliDownload.Core;
 
 public sealed class MediaDownloader : IDisposable
 {
+    private const string MissingFfmpeg = "找不到 FFmpeg，请到“设置 → 组件管理”下载安装，或配置已有 ffmpeg.exe 的路径。";
     private readonly HttpClient http;
     private record Checkpoint(string Key, string? ETag, DateTimeOffset? Modified, long? Total);
     public MediaDownloader(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
@@ -18,7 +19,7 @@ public sealed class MediaDownloader : IDisposable
     public static async Task CheckFfmpegAsync(string executable, CancellationToken ct)
     {
         try { await RunAsync(executable, ["-version"], ct); }
-        catch (System.ComponentModel.Win32Exception) { throw new BiliException("找不到 FFmpeg，请到“设置 → 组件管理”下载安装，或配置已有 ffmpeg.exe 的路径。"); }
+        catch (System.ComponentModel.Win32Exception) { throw new BiliException(MissingFfmpeg); }
     }
 
     public async Task DownloadPartAsync(StreamPart part, string file, Action<double> progress, CancellationToken ct,
@@ -119,34 +120,71 @@ public sealed class MediaDownloader : IDisposable
         }
         if (audio != null) args.AddRange(["-i", audio, "-map", "0:v:0", "-map", "1:a:0"]);
         args.AddRange(["-c", "copy", "-movflags", "+faststart", "-f", "mp4", output]);
-        await RunAsync(ffmpeg, args, ct);
+        try { await RunAsync(ffmpeg, args, ct); }
+        catch (System.ComponentModel.Win32Exception) { throw new BiliException(MissingFfmpeg); }
         if (!File.Exists(output) || new FileInfo(output).Length == 0) throw new BiliException("合并未生成有效文件。");
     }
     internal static Task RunAsync(string executable, IEnumerable<string> arguments, CancellationToken ct, bool requireAudio = false) =>
         RunWithDiagnosticsAsync(executable, arguments, ct, requireAudio);
 
     internal static async Task<string> RunWithDiagnosticsAsync(string executable, IEnumerable<string> arguments, CancellationToken ct,
-        bool requireAudio = false)
+        bool requireAudio = false, string? workingDirectory = null, Func<string, Task>? onOutputLine = null,
+        Action<string>? onDiagnosticLine = null)
     {
+        ct.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = new ProcessStartInfo(executable) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true } };
+        if (workingDirectory != null) process.StartInfo.WorkingDirectory = workingDirectory;
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
         process.Start();
-        using var registration = ct.Register(() => { try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { } });
-        var errors = ReadBoundedTextAsync(process.StandardError, 4 * 1024 * 1024, ct);
-        var output = DrainTextAsync(process.StandardOutput, ct);
-        await process.WaitForExitAsync(ct); await output;
+        using var registration = ct.Register(() => KillProcess(process));
+        var errors = ReadBoundedTextAsync(process.StandardError, 4 * 1024 * 1024, ct, onDiagnosticLine);
+        var output = onOutputLine == null ? DrainTextAsync(process.StandardOutput, ct) : ReadOutputLinesAsync();
+        // A cancelled run must release files before the caller removes the partial output.
+        await Task.WhenAll(process.WaitForExitAsync(), output, errors);
+        ct.ThrowIfCancellationRequested();
         var diagnostic = await errors;
         if (process.ExitCode != 0 && requireAudio && diagnostic.Contains("matches no streams", StringComparison.OrdinalIgnoreCase))
             throw new BiliException("此视频没有音轨，可返回解析页保存视频。", BiliErrorKind.NoAudio);
         // Do not surface stderr: it can contain signed source URLs or local sensitive paths.
         if (process.ExitCode != 0) throw new BiliException("FFmpeg 处理失败，请确认媒体源完整、目标目录可写且 FFmpeg 可运行。");
         return diagnostic;
+
+        async Task ReadOutputLinesAsync()
+        {
+            try
+            {
+                while (await process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+                    await onOutputLine!(line).ConfigureAwait(false);
+            }
+            catch
+            {
+                KillProcess(process);
+                throw;
+            }
+        }
     }
 
-    private static async Task<string> ReadBoundedTextAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    internal static void KillProcess(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(true); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private static async Task<string> ReadBoundedTextAsync(StreamReader reader, int maxChars, CancellationToken ct,
+        Action<string>? onLine)
     {
         var sb = new System.Text.StringBuilder();
+        if (onLine != null)
+        {
+            while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            {
+                onLine(line);
+                var remaining = maxChars - sb.Length;
+                if (remaining > 0) sb.AppendLine(line[..Math.Min(line.Length, remaining)]);
+            }
+            return sb.ToString();
+        }
         var buffer = new char[8192];
         while (true)
         {

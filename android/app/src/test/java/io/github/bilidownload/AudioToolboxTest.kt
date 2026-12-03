@@ -7,8 +7,24 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class AudioToolboxTest {
+    @Test
+    fun muxesOptionalAudioAndAssByCopyIntoMatroska() {
+        val video = File("输入 文件.mp4")
+        val ass = File("弹幕 文件.ass")
+        val output = File("内嵌 弹幕.mkv")
+        assertEquals(listOf(
+            "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-protocol_whitelist", "file", "-i", video.absolutePath,
+            "-protocol_whitelist", "file", "-i", ass.absolutePath,
+            "-map", "0:v:0", "-map", "0:a?", "-map", "1:s:0", "-c", "copy",
+            "-metadata:s:s:0", "language=chi", "-metadata:s:s:0", "title=B站弹幕",
+            "-disposition:s:0", "default", "-f", "matroska", output.absolutePath,
+        ), mkvDanmakuArguments(video, ass, output))
+    }
+
     @Test
     fun buildsLocalTranscodeOptionsForEveryOutput() {
         val base = listOf("-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "0", "-c:a")

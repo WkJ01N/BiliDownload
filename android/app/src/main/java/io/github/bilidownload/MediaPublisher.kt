@@ -30,6 +30,16 @@ internal suspend fun copyMediaFile(file: File, output: OutputStream) {
     }
 }
 
+internal const val MKV_VIDEO_MIME = "video/x-matroska"
+
+internal fun videoContainerFilename(filename: String, extension: String): String {
+    if (filename.endsWith(extension, ignoreCase = true)) return filename
+    val stem = if (filename.endsWith(".mp4", ignoreCase = true) || filename.endsWith(".mkv", ignoreCase = true)) {
+        filename.dropLast(4)
+    } else filename
+    return stem + extension
+}
+
 internal enum class SidecarFormat(val extension: String, val mime: String) {
     Lyrics(".lrc", "application/lrc"),
     Subtitles(".srt", "application/x-subrip"),

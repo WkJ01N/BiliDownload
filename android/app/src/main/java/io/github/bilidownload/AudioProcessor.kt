@@ -7,6 +7,8 @@ import com.kyant.taglib.TagLib
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -16,9 +18,20 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.TimeUnit
 
+internal fun mkvDanmakuArguments(mp4: File, ass: File, output: File): List<String> = listOf(
+    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+    "-protocol_whitelist", "file", "-i", mp4.absolutePath,
+    "-protocol_whitelist", "file", "-i", ass.absolutePath,
+    "-map", "0:v:0", "-map", "0:a?", "-map", "1:s:0", "-c", "copy",
+    "-metadata:s:s:0", "language=chi", "-metadata:s:s:0", "title=B站弹幕",
+    "-disposition:s:0", "default", "-f", "matroska", output.absolutePath,
+)
+
 class AudioProcessor(context: Context) {
     private val executable = File(context.applicationInfo.nativeLibraryDir, "libaudio-ffmpeg.so")
     private val cacheDirectory = context.cacheDir.toPath()
+    private val mkvDanmakuProbe = Mutex()
+    private var mkvDanmakuSupported: Boolean? = null
 
     fun requireInstalled() {
         if (!executable.isFile) throw BiliException("当前安装包缺少媒体转换组件，请重新安装 BiliDownload。")
@@ -72,16 +85,22 @@ class AudioProcessor(context: Context) {
         process(listOf(video), output, "mp4", listOf("-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-sn", "-dn"), audio)
     }
 
+    suspend fun supportsMkvDanmaku(): Boolean = mkvDanmakuProbe.withLock {
+        mkvDanmakuSupported ?: (supports("-muxers", "matroska") && supports("-demuxers", "ass"))
+            .also { mkvDanmakuSupported = it }
+    }
+
+    suspend fun muxMkvWithDanmaku(mp4File: File, assFile: File, outputMkv: File) {
+        convertTo(outputMkv) { _, staged -> mkvDanmakuArguments(mp4File, assFile, staged) }
+    }
+
     private suspend fun process(files: List<File>, out: File, muxer: String, options: List<String>,
-                                audio: File? = null) = withContext(Dispatchers.IO) {
-        requireInstalled()
+                                audio: File? = null) {
         require(files.isNotEmpty())
-        val work = Files.createTempDirectory(cacheDirectory, "convert-").toFile()
-        try {
-            val command = mutableListOf(executable.path, "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-y", "-protocol_whitelist", "file")
+        convertTo(out) { work, staged ->
+            val args = mutableListOf("-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file")
             if (files.size == 1) {
-                command += listOf("-i", files.single().absolutePath)
+                args += listOf("-i", files.single().absolutePath)
             } else {
                 val playlist = File(work, "segments.txt")
                 playlist.writeText(files.joinToString("\n") { file ->
@@ -89,12 +108,19 @@ class AudioProcessor(context: Context) {
                     require('\n' !in path && '\r' !in path)
                     "file '${path.replace("'", "'\\''")}'"
                 })
-                command += listOf("-f", "concat", "-safe", "0", "-i", playlist.absolutePath)
+                args += listOf("-f", "concat", "-safe", "0", "-i", playlist.absolutePath)
             }
-            if (audio != null) command += listOf("-protocol_whitelist", "file", "-i", audio.absolutePath)
+            if (audio != null) args += listOf("-protocol_whitelist", "file", "-i", audio.absolutePath)
+            args + options + listOf("-f", muxer, staged.absolutePath)
+        }
+    }
+
+    private suspend fun convertTo(out: File, arguments: (work: File, staged: File) -> List<String>) = withContext(Dispatchers.IO) {
+        requireInstalled()
+        val work = Files.createTempDirectory(cacheDirectory, "convert-").toFile()
+        try {
             val staged = File(work, "converted")
-            command += options
-            command += listOf("-f", muxer, staged.absolutePath)
+            val command = listOf(executable.path) + arguments(work, staged)
             if (run(command, work, File("/dev/null")) != 0 || staged.length() == 0L)
                 throw BiliException("格式转换失败，请检查源文件后重试。")
             Files.move(staged.toPath(), out.toPath(), REPLACE_EXISTING)

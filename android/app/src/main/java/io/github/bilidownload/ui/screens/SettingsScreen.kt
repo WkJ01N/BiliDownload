@@ -845,13 +845,31 @@ internal fun SettingsScreen(
                         SaltInsetDivider()
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("下载 B 站视频时同步保存弹幕", style = MaterialTheme.typography.titleMedium)
-                            SaltSegmentedControl(
-                                options = BiliDanmakuFormat.entries.map { it.setting to it.label },
-                                selectedValue = biliDanmakuFormat.setting,
-                                onSelect = { onBiliDanmakuFormatChange(BiliDanmakuFormat.fromSetting(it)) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (directory == null && biliDanmakuFormat != BiliDanmakuFormat.Off) {
+                            var danmakuMenuOpen by remember { mutableStateOf(false) }
+                            Box(Modifier.fillMaxWidth()) {
+                                SaltTonalButton(onClick = { danmakuMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(biliDanmakuFormat.label, modifier = Modifier.weight(1f))
+                                    Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                        modifier = Modifier.size(16.dp).rotate(90f))
+                                }
+                                SaltDropdownMenu(expanded = danmakuMenuOpen, onDismissRequest = { danmakuMenuOpen = false }) {
+                                    for (format in BiliDanmakuFormat.entries) {
+                                        SaltDropdownMenuItem(
+                                            text = format.label,
+                                            selected = format == biliDanmakuFormat,
+                                            onClick = {
+                                                danmakuMenuOpen = false
+                                                onBiliDanmakuFormatChange(format)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (biliDanmakuFormat == BiliDanmakuFormat.EmbedMkv) {
+                                Text("输出 MKV，可在支持 ASS 的播放器中开关弹幕。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else if (directory == null && biliDanmakuFormat != BiliDanmakuFormat.Off) {
                                 Text("含弹幕的视频默认与弹幕同存于 Download/BiliDownload",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)

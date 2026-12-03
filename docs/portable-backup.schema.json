@@ -39,7 +39,7 @@
         "proxyAddress": {
           "type": "string",
           "maxLength": 512,
-          "pattern": "^[ ]*(?:(?:[hH][tT][tT][pP]|[sS][oO][cC][kK][sS]5)://[^@%/\\s?#\\\\]+/?)?[ ]*$"
+          "pattern": "^[ ]*(?:(?:[hH][tT][tT][pP]|[sS][oO][cC][kK][sS]5[hH]?)://[^@%/\\s?#\\\\]+/?)?[ ]*$"
         },
         "neteaseRealIp": { "type": "string", "maxLength": 15, "pattern": "^[0-9. ]*$" }
       },
@@ -61,7 +61,7 @@
         "saveNeteaseLyrics": { "type": "boolean" },
         "embedNeteaseLyrics": { "type": "boolean" },
         "downloadVideoSubtitles": { "type": "boolean" },
-        "biliDanmaku": { "enum": ["Disabled", "Xml", "Ass"] },
+        "biliDanmaku": { "enum": ["Disabled", "Xml", "Ass", "EmbedMkv", "BurnMp4"] },
         "concurrentDownloads": { "type": "integer", "minimum": 1, "maximum": 4 },
         "taskSpeedLimitKbPerSecond": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
       }

@@ -27,6 +27,7 @@ class BiliDanmakuTest {
         val ass = requireNotNull(BiliDanmaku.toAss(xml.toByteArray()))
         assertTrue(ass.startsWith("[Script Info]\n"))
         assertTrue(ass.contains("PlayResX: 1280\nPlayResY: 720"))
+        assertTrue(ass.contains("Style: Danmaku,Microsoft YaHei,25,"))
         val lines = ass.dialogues()
         assertEquals(5, lines.size)
         assertTrue(lines[0].endsWith("{\\an8\\pos(640,16)\\fs12\\c&HFF0000&}顶部"))
@@ -119,10 +120,28 @@ class BiliDanmakuTest {
         assertEquals(BiliDanmakuFormat.Off, BiliDanmakuFormat.fromSetting("unknown"))
         assertEquals(BiliDanmakuFormat.Xml, BiliDanmakuFormat.fromSetting("xml"))
         assertEquals(BiliDanmakuFormat.Ass, BiliDanmakuFormat.fromSetting("ass"))
+        assertEquals("embed_mkv", BiliDanmakuFormat.EmbedMkv.setting)
+        assertEquals(BiliDanmakuFormat.EmbedMkv, BiliDanmakuFormat.fromSetting(BiliDanmakuFormat.EmbedMkv.setting))
         val video = "视频.剪辑 (2).mp4"
         assertEquals("视频.剪辑 (2).xml", SidecarFormat.DanmakuXml.filename(video))
         assertEquals("视频.剪辑 (2).ass", SidecarFormat.DanmakuAss.filename(video))
         assertEquals("视频.剪辑 (2).srt", SidecarFormat.Subtitles.filename(video))
+    }
+
+    @Test
+    fun usesThePublishedContainerForNamesAndPlaybackMime() {
+        val item = MediaItem("video:1", "视频", "", "video", 1, "", 1, 0, 1)
+        val pending = DownloadEntry("id", item, 80, outputFileName = "视频.剪辑.MP4")
+        val mkv = videoContainerFilename(requireNotNull(pending.outputFileName), ".mkv")
+        assertEquals("视频.剪辑.mkv", mkv)
+        assertEquals("video/mp4", pending.mime)
+        assertEquals(MKV_VIDEO_MIME, pending.copy(finalFileName = mkv).mime)
+        assertEquals("视频.剪辑.mp4", videoContainerFilename(mkv, ".mp4"))
+        assertEquals("video/mp4", pending.copy(outputFileName = mkv, finalFileName = "视频.剪辑.mp4").mime)
+
+        val attachment = XContent("42", "example", "photo", "image", ".jpg", null, emptyList(), false, 0.0)
+        val legacy = pending.copy(item = item.copy(x = attachment), outputFileName = "image.jpg", finalFileName = "provider renamed")
+        assertEquals("image/jpeg", legacy.mime)
     }
 
     private fun String.dialogues(): List<String> = lineSequence().filter { it.startsWith("Dialogue: ") }.toList()

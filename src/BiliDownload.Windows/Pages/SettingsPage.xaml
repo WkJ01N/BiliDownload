@@ -606,19 +606,24 @@
                               AutomationProperties.AutomationId="DownloadVideoSubtitlesSwitch" AutomationProperties.Name="同时下载外挂字幕（.srt）"
                               Toggled="DownloadExtras_Changed"/>
               </Grid>
-              <Grid Padding="18,14" ColumnSpacing="14" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="下载 B 站视频时同步保存弹幕" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                <ComboBox x:Name="BiliDanmakuBox" Grid.Column="1" SelectedValuePath="Tag" SelectionChanged="BiliDanmaku_Changed"
-                          AutomationProperties.AutomationId="BiliDanmakuBox" AutomationProperties.Name="下载 B 站视频时同步保存弹幕">
-                  <ComboBoxItem Tag="Disabled" Content="关闭"/>
-                  <ComboBoxItem Tag="Xml" Content="XML 原文件"/>
-                  <ComboBoxItem Tag="Ass" Content="ASS 字幕文件"/>
-                </ComboBox>
-              </Grid>
+              <Border Padding="18,14" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                <StackPanel Spacing="8">
+                  <controls:SaltWrapPanel HorizontalSpacing="14" VerticalSpacing="8">
+                    <TextBlock Text="下载 B 站视频时同步保存弹幕" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="BiliDanmakuBox" SelectedValuePath="Tag" SelectionChanged="BiliDanmaku_Changed"
+                              AutomationProperties.AutomationId="BiliDanmakuBox" AutomationProperties.Name="下载 B 站视频时同步保存弹幕">
+                      <ComboBoxItem Tag="Disabled" Content="关闭"/>
+                      <ComboBoxItem Tag="Xml" Content="外挂 XML 文件"/>
+                      <ComboBoxItem Tag="Ass" Content="外挂 ASS 字幕文件"/>
+                      <ComboBoxItem Tag="EmbedMkv" Content="内嵌弹幕（MKV，可开关）"/>
+                      <ComboBoxItem Tag="BurnMp4" Content="烧录弹幕（MP4，需重编码）"/>
+                    </ComboBox>
+                  </controls:SaltWrapPanel>
+                  <TextBlock x:Name="BiliDanmakuHint" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                  <Button x:Name="BiliDanmakuComponentButton" Content="组件管理" Click="BiliDanmakuComponent_Click"
+                          Style="{StaticResource SaltCompactButtonStyle}" Visibility="Collapsed"/>
+                </StackPanel>
+              </Border>
             </StackPanel>
           </Border>
           <StackPanel>

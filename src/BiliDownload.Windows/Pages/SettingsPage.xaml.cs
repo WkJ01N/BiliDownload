@@ -12,6 +12,7 @@ public sealed partial class SettingsPage : Page
     private CancellationTokenSource? componentDownload;
     private CancellationTokenSource? noticeCts;
     private CancellationTokenSource? neteaseValidation;
+    private CancellationTokenSource? danmakuCapabilityCheck;
     private string selectedAccent = "Pink";
     private string selectedTheme = "Default";
     private string selectedDensity = "Standard";
@@ -75,8 +76,19 @@ public sealed partial class SettingsPage : Page
         RefreshNeteaseAccount();
 
         initialized = true;
-        Unloaded += (_, _) => { componentDownload?.Cancel(); noticeCts?.Cancel(); neteaseValidation?.Cancel(); };
-        Loaded += async (_, _) => { await RefreshAccountAsync(); await ValidateNeteaseAsync(); };
+        Unloaded += (_, _) =>
+        {
+            componentDownload?.Cancel();
+            noticeCts?.Cancel();
+            neteaseValidation?.Cancel();
+            danmakuCapabilityCheck?.Cancel();
+        };
+        Loaded += async (_, _) =>
+        {
+            if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
+            await RefreshAccountAsync();
+            await ValidateNeteaseAsync();
+        };
     }
 
     private void UpdateAutoStartCaption(bool enabled)
@@ -114,6 +126,8 @@ public sealed partial class SettingsPage : Page
             UpdateThemeSegment(animate: false);
             UpdateDensitySegment(animate: false);
         }
+        if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
+        else danmakuCapabilityCheck?.Cancel();
     }
 
     private void CategoryTab_Click(object sender, RoutedEventArgs e)
@@ -271,9 +285,51 @@ public sealed partial class SettingsPage : Page
     private void BiliDanmaku_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!initialized || syncingControls) return;
-        if (BiliDanmakuBox.SelectedValue is string value && Enum.TryParse<BiliDanmakuFormat>(value, out var format))
-            PersistInstant(settings => settings with { BiliDanmaku = format });
+        if (BiliDanmakuBox.SelectedValue is not string value || !Enum.TryParse<BiliDanmakuFormat>(value, out var format)) return;
+        PersistInstant(settings => settings with { BiliDanmaku = format });
+        if (App.Services.Settings.BiliDanmaku != format)
+        {
+            syncingControls = true;
+            BiliDanmakuBox.SelectedValue = App.Services.Settings.BiliDanmaku.ToString();
+            syncingControls = false;
+        }
+        _ = RefreshBiliDanmakuHintAsync();
     }
+
+    private async Task RefreshBiliDanmakuHintAsync()
+    {
+        danmakuCapabilityCheck?.Cancel();
+        BiliDanmakuComponentButton.Visibility = Visibility.Collapsed;
+        var format = App.Services.Settings.BiliDanmaku;
+        var hint = format switch
+        {
+            BiliDanmakuFormat.EmbedMkv => "需要完整版 FFmpeg。保留原画质，可在支持 ASS 的播放器中开关弹幕。",
+            BiliDanmakuFormat.BurnMp4 => "需要完整版 FFmpeg。烧录需重新编码，耗时较长。",
+            _ => "",
+        };
+        BiliDanmakuHint.Text = hint;
+        BiliDanmakuHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (hint.Length == 0) return;
+
+        using var check = new CancellationTokenSource();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(check.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        danmakuCapabilityCheck = check;
+        bool supported = false;
+        try
+        {
+            supported = await DanmakuMuxer.SupportsAsync(App.Services.ResolveFfmpeg(), format, timeout.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(danmakuCapabilityCheck, check)) danmakuCapabilityCheck = null;
+        }
+        if (!check.IsCancellationRequested && !supported)
+            BiliDanmakuComponentButton.Visibility = Visibility.Visible;
+    }
+
+    private void BiliDanmakuComponent_Click(object sender, RoutedEventArgs e) => SelectFullFfmpeg();
 
     private void ConcurrentDownloads_Changed(object sender, SelectionChangedEventArgs e)
     {

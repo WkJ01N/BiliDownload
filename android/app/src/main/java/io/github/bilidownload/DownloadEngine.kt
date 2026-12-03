@@ -222,11 +222,13 @@ class DownloadEngine(private val context: Application) {
                 else Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4"
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
-                    val sidecars = videoSidecars(entry.item)
+                    val format = BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
+                    val sidecars = videoSidecars(entry.item, format)
                     finishVideo(videos, audio, directory, filename,
                         sidecars = sidecars,
                         collectionDirectory = entry.collectionDirectory,
-                        onSaved = { complete(it, filename) }) { message -> update("Merging", .96f, message) }
+                        embedDanmaku = format == BiliDanmakuFormat.EmbedMkv,
+                        onSaved = { uri, actualName -> complete(uri, actualName) }) { message -> update("Merging", .96f, message) }
                 } else {
                     update("Merging", .96f, "处理音频")
                     val output = File(directory, "merged" + selection.extension)
@@ -269,14 +271,13 @@ class DownloadEngine(private val context: Application) {
     private suspend fun optionalText(fetch: suspend () -> String?): String? =
         optional { withTimeoutOrNull(30_000) { fetch() } }?.takeIf { it.isNotBlank() }
 
-    private suspend fun videoSidecars(item: MediaItem): List<MediaSidecar> = coroutineScope {
+    private suspend fun videoSidecars(item: MediaItem, format: BiliDanmakuFormat): List<MediaSidecar> = coroutineScope {
         val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) async {
             optionalText {
                 if (item.usesBridge) BiliApplication.youtube.getSubtitles(item)
                 else BiliApplication.api.getSubtitles(item)
             }?.let { MediaSidecar(SidecarFormat.Subtitles, it) }
         } else null
-        val format = BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
         val danmaku = if (format != BiliDanmakuFormat.Off && !item.usesBridge) async {
             optional { withTimeoutOrNull(15_000) { BiliApplication.api.getDanmaku(item, format) } }
         } else null
@@ -338,26 +339,51 @@ class DownloadEngine(private val context: Application) {
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,
                                      sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
-                                     onSaved: (Uri) -> Unit = {},
+                                     embedDanmaku: Boolean = false,
+                                     onSaved: (Uri, String) -> Unit = { _, _ -> },
                                      status: (String) -> Unit = {}): Uri {
         val tree = publisher.selectedTree()
-        val direct = videos.singleOrNull()?.takeIf { audio == null && canSaveMp4Directly(it) }
-        if (direct != null) {
-            status("保存视频")
-            return publisher.publish(direct, filename, "video/mp4", null, null, tree, sidecars, collectionDirectory, onSaved)
-        }
-        status("合并音视频")
-        val staging = File(work, "merged.mp4")
         val video = videos.singleOrNull()
-        val streamCopied = if (video != null && audio != null) {
-            try {
-                BiliApplication.audio.muxVideo(video, audio, staging)
-                true
-            } catch (_: BiliException) { false }
-        } else false
-        if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
+        val mp4 = if (audio == null && video != null && canSaveMp4Directly(video)) {
+            video
+        } else {
+            status("合并音视频")
+            val staging = File(work, "merged.mp4")
+            val streamCopied = if (video != null && audio != null) {
+                try {
+                    BiliApplication.audio.muxVideo(video, audio, staging)
+                    true
+                } catch (_: BiliException) { false }
+            } else false
+            if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
+            staging
+        }
+        val danmaku = if (embedDanmaku) sidecars.firstOrNull { it.format == SidecarFormat.DanmakuAss } else null
+        val mkv = danmaku?.let { muxDanmakuIfSupported(mp4, work, it, status) }
+        val name = videoContainerFilename(filename, if (mkv == null) ".mp4" else ".mkv")
+        val mime = if (mkv == null) "video/mp4" else MKV_VIDEO_MIME
+        val publishedSidecars = if (mkv == null) sidecars else sidecars.filterNot { it.format == SidecarFormat.DanmakuAss }
         status("保存视频")
-        return publisher.publish(staging, filename, "video/mp4", null, null, tree, sidecars, collectionDirectory, onSaved)
+        return publisher.publish(mkv ?: mp4, name, mime, null, null, tree, publishedSidecars, collectionDirectory) { uri ->
+            onSaved(uri, name)
+        }
+    }
+
+    private suspend fun muxDanmakuIfSupported(mp4: File, work: File, danmaku: MediaSidecar,
+                                              status: (String) -> Unit): File? = optional {
+        if (!BiliApplication.audio.supportsMkvDanmaku()) return@optional null
+        status("正在封装弹幕")
+        withContext(Dispatchers.IO) {
+            val ass = File(work, "danmaku.ass")
+            val mkv = File(work, "merged.mkv")
+            try {
+                ass.writeBytes(danmaku.bytes)
+                BiliApplication.audio.muxMkvWithDanmaku(mp4, ass, mkv)
+                mkv
+            } finally {
+                ass.delete()
+            }
+        }
     }
 
     private class MediaHttpException(val status: Int) : IOException("HTTP $status")

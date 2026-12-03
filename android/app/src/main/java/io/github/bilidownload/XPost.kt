@@ -110,4 +110,10 @@ fun DownloadEntry.waitsForAttachments(rows: List<DownloadEntry>): Boolean {
     val dependencies = xDestination?.dependencies.orEmpty()
     return dependencies.isNotEmpty() && rows.any { it.id in dependencies && it.state in setOf("Queued","Downloading","Merging") }
 }
-val DownloadEntry.mime get() = audioOutput?.mime ?: xMime(outputFileName?.substringAfterLast('.')?.let { ".$it" } ?: ".mp4")
+val DownloadEntry.mime: String
+    get() {
+        audioOutput?.let { return it.mime }
+        val filename = if (item.x == null) finalFileName ?: outputFileName else outputFileName
+        if (item.x == null && filename?.endsWith(".mkv", ignoreCase = true) == true) return MKV_VIDEO_MIME
+        return xMime(filename?.substringAfterLast('.')?.let { ".$it" } ?: ".mp4")
+    }

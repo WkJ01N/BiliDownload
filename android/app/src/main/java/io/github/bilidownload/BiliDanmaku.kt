@@ -25,8 +25,9 @@ import javax.xml.parsers.SAXParserFactory
 
 internal enum class BiliDanmakuFormat(val setting: String, val label: String) {
     Off("off", "关闭"),
-    Xml("xml", "XML 原文件"),
-    Ass("ass", "ASS 字幕文件");
+    Xml("xml", "外挂 XML 文件"),
+    Ass("ass", "外挂 ASS 字幕文件"),
+    EmbedMkv("embed_mkv", "内嵌弹幕（MKV，可开关）");
 
     companion object {
         fun fromSetting(value: String?): BiliDanmakuFormat = entries.firstOrNull { it.setting == value } ?: Off
@@ -34,7 +35,7 @@ internal enum class BiliDanmakuFormat(val setting: String, val label: String) {
 }
 
 internal suspend fun BiliApi.getDanmaku(item: MediaItem, format: BiliDanmakuFormat): MediaSidecar? {
-    if (format == BiliDanmakuFormat.Off || item.cid <= 0 || item.youtubeId != null || item.netease != null || item.x != null) return null
+    if (format == BiliDanmakuFormat.Off || item.cid <= 0 || item.usesBridge || item.netease != null) return null
     val response = withContext(Dispatchers.IO) {
         val conn = connection("https://comment.bilibili.com/${item.cid}.xml", cookieOverride = "").apply {
             connectTimeout = 6_000
@@ -64,7 +65,7 @@ internal suspend fun BiliApi.getDanmaku(item: MediaItem, format: BiliDanmakuForm
             BiliDanmakuFormat.Off -> null
             BiliDanmakuFormat.Xml -> xml.takeIf { BiliDanmaku.isXml(it, check) }
                 ?.let { MediaSidecar(SidecarFormat.DanmakuXml, it) }
-            BiliDanmakuFormat.Ass -> BiliDanmaku.toAss(xml, check)
+            BiliDanmakuFormat.Ass, BiliDanmakuFormat.EmbedMkv -> BiliDanmaku.toAss(xml, check)
                 ?.let { MediaSidecar(SidecarFormat.DanmakuAss, it) }
         }
     }
@@ -89,7 +90,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Danmaku,Arial,25,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1
+Style: Danmaku,Microsoft YaHei,25,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

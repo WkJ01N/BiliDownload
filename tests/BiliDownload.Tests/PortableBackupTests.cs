@@ -91,6 +91,28 @@ public sealed class PortableBackupTests
     }
 
     [Fact]
+    public async Task DanmakuModesMatchVersionOneSchemaAndRoundTripByName()
+    {
+        using var schema = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "portable-backup.schema.json")));
+        var modes = schema.RootElement.GetProperty("$defs").GetProperty("downloads").GetProperty("properties")
+            .GetProperty("biliDanmaku").GetProperty("enum").EnumerateArray().Select(value => value.GetString());
+        Assert.Equal(Enum.GetNames<BiliDanmakuFormat>(), modes);
+
+        foreach (var mode in Enum.GetValues<BiliDanmakuFormat>())
+        {
+            var settings = new AppSettings("downloads", BiliDanmaku: mode);
+            using var stream = new MemoryStream();
+            await PortableBackup.Create(settings, []).WriteAsync(stream);
+            stream.Position = 0;
+            using var exported = await JsonDocument.ParseAsync(stream);
+            Assert.Equal(1, exported.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(mode.ToString(), exported.RootElement.GetProperty("settings").GetProperty("downloads").GetProperty("biliDanmaku").GetString());
+            stream.Position = 0;
+            Assert.Equal(mode, (await PortableBackup.ReadAsync(stream)).ApplyTo(new("other")).BiliDanmaku);
+        }
+    }
+
+    [Fact]
     public async Task ExportContainsOnlyPortableSettingsAndPublicSourceIds()
     {
         const string secret = "private-value-for-redaction";

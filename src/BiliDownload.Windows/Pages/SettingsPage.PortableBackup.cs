@@ -105,6 +105,7 @@ public sealed partial class SettingsPage
         App.Services.SaveSettings(backup.ApplyTo(App.Services.Settings));
         App.Main.ApplyTheme();
         SyncPortableControls(App.Services.Settings);
+        _ = RefreshBiliDanmakuHintAsync();
         if (result == ContentDialogResult.Primary && hasLinks)
         {
             var links = pending.Concat(includeCompleted.IsChecked == true ? completed : Array.Empty<string>())
