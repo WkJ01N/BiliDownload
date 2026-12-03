@@ -57,7 +57,7 @@ data class NeteaseSearchPage(
 
 /** Downloaded NetEase audio plus the real (URL-response based) track metadata. */
 @Immutable
-data class NeteaseDownload(val audio: File, val output: AudioOutput, val extension: String)
+data class NeteaseDownload(val audio: File, val output: AudioOutput, val extension: String, val quality: Int)
 
 /**
  * NetEase Cloud Music HTTP client (research §C).
@@ -439,7 +439,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         val urlResult = chosen ?: throw BiliException(URL_FAILED)
         val url = urlResult.url ?: throw BiliException(URL_FAILED)
         onProgress(0.05f, "正在下载（${level.label}）…")
-        var extension = extensionOf(urlResult.type, level)
+        val reportedLevel = urlResult.level?.let(NeteaseQuality::levelForLevel)
+        var extension = extensionOf(urlResult.type, reportedLevel ?: level)
         val target = File(directory, "netease-${song.songId}$extension")
         val source = NeteaseDownloadSource(
             songId = song.songId.toString(),
@@ -462,9 +463,10 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             decoded = meta
         }
         val tags = decoded?.tags?.takeIf { it.title.isNotBlank() } ?: NeteaseQuality.tagsFor(item)
-        val bitrate = if (urlResult.br > 0) urlResult.br / 1000 else level.bitrate / 1000
+        val actualLevel = NeteaseQuality.downloadedLevel(urlResult.level, urlResult.br, extension, level)
+        val bitrate = if (urlResult.br > 0) urlResult.br / 1000 else actualLevel.bitrate / 1000
         val track = AudioTrack(
-            id = "netease-${level.code}",
+            id = "netease-${actualLevel.code}",
             codec = decoded?.codec ?: AudioSniff.codec(extension),
             bitrate = bitrate,
             language = "",
@@ -477,7 +479,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             container = AudioSniff.mime(extension)
         )
         onProgress(1f, "下载完成")
-        NeteaseDownload(file, AudioOutput(track, entry.audioOutput?.mp3Kbps ?: 0), extension)
+        NeteaseDownload(file, AudioOutput(track, entry.audioOutput?.mp3Kbps ?: 0), extension, actualLevel.code)
     }
 
     /** eapi → weapi → plain GET chain for one quality level (short-circuits on first playable URL). */

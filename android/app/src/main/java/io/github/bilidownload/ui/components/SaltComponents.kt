@@ -787,7 +787,7 @@ fun SaltSwitchRow(
 }
 
 @Composable
-fun SaltStatusBadge(text: String, tone: BadgeTone = BadgeTone.Neutral, modifier: Modifier = Modifier) {
+fun SaltStatusBadge(text: String, tone: BadgeTone = BadgeTone.Neutral) {
     val salt = saltColors()
     val (targetBg, targetFg) = when (tone) {
         BadgeTone.Accent -> salt.accentSoftBg to salt.accentSoftFg
@@ -800,7 +800,7 @@ fun SaltStatusBadge(text: String, tone: BadgeTone = BadgeTone.Neutral, modifier:
     val bg by animateColorAsState(targetValue = targetBg, animationSpec = tween(180), label = "badgeBg")
     val fg by animateColorAsState(targetValue = targetFg, animationSpec = tween(180), label = "badgeFg")
     Box(
-        modifier = modifier
+        modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .padding(horizontal = 8.dp, vertical = 3.dp),

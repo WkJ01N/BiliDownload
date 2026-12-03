@@ -10,11 +10,11 @@ val audioLibraries = rootProject.layout.projectDirectory.dir("audio/build/genera
 android {
     namespace = "io.github.bilidownload"
     compileSdk = 36
-    defaultConfig { applicationId = "io.github.bilidownload"; minSdk = 29; targetSdk = 36; versionCode = 15; versionName = "0.4.4"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "io.github.bilidownload"; minSdk = 29; targetSdk = 36; versionCode = 16; versionName = "0.5.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true; buildConfig = true }
-    sourceSets["androidTest"].assets.srcDir("build/generated/audioFixtures")
-    sourceSets["main"].assets.srcDir(mediaAssets.get().asFile)
-    sourceSets["main"].jniLibs.srcDirs(runtimeOutput.get().asFile, audioLibraries.asFile)
+    sourceSets["androidTest"].assets.directories.add("build/generated/audioFixtures")
+    sourceSets["main"].assets.directories.add(mediaAssets.get().asFile.absolutePath)
+    sourceSets["main"].jniLibs.directories.addAll(listOf(runtimeOutput.get().asFile.absolutePath, audioLibraries.asFile.absolutePath))
     packaging {
         jniLibs.useLegacyPackaging = true
         jniLibs.keepDebugSymbols += "**/libpython.zip.so"
@@ -50,8 +50,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
+    // TagLib 1.0.5 supports compileSdk 36. Version 1.0.6 requires compileSdk 37.
+    //noinspection GradleDependency
     implementation("io.github.kyant0:taglib:1.0.5")
     implementation("com.google.code.gson:gson:2.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

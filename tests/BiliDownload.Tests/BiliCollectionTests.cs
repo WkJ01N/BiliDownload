@@ -42,6 +42,36 @@ public sealed class BiliCollectionTests
         Assert.Null(LinkParser.ParseBiliCollection(new Uri(url)));
 
     [Fact]
+    public async Task EpisodeCatalogUsesSeasonTitleForItsCollection()
+    {
+        using var client = new BiliClient(new MockHttp(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var title = path switch
+            {
+                "/pgc/view/web/season" => "番剧标题",
+                "/pugv/view/web/season" => "课程标题",
+                _ => throw new InvalidOperationException(path)
+            };
+            return $$$"""{"code":0,"data":{"title":"{{{title}}}","episodes":[{"id":11,"cid":101,"title":"01","long_title":"第一集"}]}}""";
+        }));
+
+        foreach (var (path, kind, title) in new[]
+        {
+            ("bangumi", MediaKind.Bangumi, "番剧标题"),
+            ("cheese", MediaKind.Course, "课程标题")
+        })
+        {
+            var catalog = Assert.Single(await client.ResolveAsync($"https://www.bilibili.com/{path}/play/ep11"));
+            var item = Assert.Single(catalog.Items);
+            Assert.Equal(kind, item.Kind);
+            Assert.Equal(title, item.CollectionTitle);
+            Assert.Equal(title, FileNaming.CollectionDirectoryName(item));
+            Assert.Equal($"{title}-01 第一集.mp4", FileNaming.Render(item, "{collection}-{part}"));
+        }
+    }
+
+    [Fact]
     public async Task FavoritesPaginateAndKeepVideoPartsDownloadable()
     {
         var handler = new MockHttp(request =>

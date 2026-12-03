@@ -3,7 +3,7 @@ package io.github.bilidownload
 object FileNaming {
     const val DEFAULT = "{name}"
     const val AUTO_COLLECTION_DIRECTORY_KEY = "autoCollectionDirectory"
-    val variables = listOf("name", "title", "part", "index", "bvid", "id", "artist", "album", "platform", "quality")
+    val variables = listOf("name", "title", "part", "index", "bvid", "id", "artist", "album", "platform", "quality", "collection")
     private val token = Regex("\\{([^{}]+)\\}")
     private val unsafeCharacter = Regex("[\\p{Cc}<>:\"/\\\\|?*]")
     private val deviceName = Regex("(?i)^(CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|COM[1-9¹²³]|LPT[1-9¹²³])$")
@@ -46,6 +46,16 @@ object FileNaming {
         return renderTemplate(item, template, extension, name, artist, quality, audio)
     }
 
+    internal fun neteaseDownloadName(entry: DownloadEntry, extension: String, actualQuality: Int, audio: AudioOutput): String {
+        val template = entry.outputFileNameTemplate
+        val savedName = entry.outputFileName
+        if (template != null || savedName == null) {
+            return renderNetease(entry.item, template ?: DEFAULT, extension = extension, quality = actualQuality, audio = audio)
+        }
+        return if (savedName.endsWith(extension, ignoreCase = true)) savedName
+        else savedName.substringBeforeLast('.', savedName) + extension
+    }
+
     private fun renderTemplate(item: MediaItem, template: String, extension: String, name: String, part: String,
                                quality: Int?, audio: AudioOutput?): String {
         validate(template)
@@ -56,6 +66,7 @@ object FileNaming {
             "artist" to firstNonBlank(tags?.artist, item.netease?.artist, item.sourceTags?.artist),
             "album" to firstNonBlank(tags?.album, item.netease?.album, item.sourceTags?.album),
             "platform" to QueuePlatform.of(item).label, "quality" to qualityLabel(item, quality, audio),
+            "collection" to item.collectionTitle.orEmpty(),
         )
         return normalize(token.replace(template) { values.getValue(it.groupValues[1]) }, extension)
     }

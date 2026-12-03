@@ -48,6 +48,42 @@ public sealed class LocalAudioUnlockTests
     }
 
     [Fact]
+    public void ScanStopsAtDepthSixteenButHonorsExplicitlySelectedRoots()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var atLimit = root;
+            for (var depth = 0; depth < 16; depth++) atLimit = atLimit.CreateSubdirectory("d");
+            var deeper = atLimit.CreateSubdirectory("d");
+            var included = Path.Combine(atLimit.FullName, "included.uc");
+            var excluded = Path.Combine(deeper.FullName, "excluded.uc");
+            File.WriteAllBytes(included, []);
+            File.WriteAllBytes(excluded, []);
+
+            Assert.Equal([included], LocalAudioUnlock.FindFiles([root.FullName], default));
+            Assert.Equal([included, excluded], LocalAudioUnlock.FindFiles([root.FullName, deeper.FullName], default));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ScanStopsAtTenThousandDistinctCandidateFiles()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var candidates = Enumerable.Range(0, 10_001).Select(i => Path.Combine(root.FullName, $"track{i}.uc")).ToArray();
+            // A missing selected file is still reported as a candidate so the UI can explain the failure.
+            var files = LocalAudioUnlock.FindFiles([candidates[0], .. candidates], default);
+
+            Assert.Equal(10_000, files.Count);
+            Assert.Equal(candidates[..10_000], files);
+        }
+        finally { root.Delete(); }
+    }
+
+    [Fact]
     public async Task CancellationDuringAFilePreservesCompletedResultsAndDeletesStaging()
     {
         var workspace = Directory.CreateTempSubdirectory();

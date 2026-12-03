@@ -2,7 +2,6 @@ package io.github.bilidownload
 
 import android.Manifest
 import android.content.*
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -40,6 +39,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
         BiliTheme(dark = dark, accent = accent) {
             val scope = rememberCoroutineScope()
             var currentTab by rememberSaveable { mutableIntStateOf(0) }
+            var completedFileRevision by remember { mutableIntStateOf(0) }
             var settingsSubPage by rememberSaveable { mutableStateOf("Overview") }
             var previousTab by remember { mutableIntStateOf(0) }
             val mountedTabs = remember { mutableStateMapOf<Int, Boolean>() }
@@ -188,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
             fun navigateToTab(target: Int) {
                 if (target == currentTab) return
+                if (target == 2) completedFileRevision++
                 if (target != 3) settingsSubPage = "Overview"
                 mountedTabs[target] = true
                 previousTab = currentTab
@@ -432,8 +434,9 @@ class MainActivity : ComponentActivity() {
 
             val completedFileProbe = remember { CompletedFileProbe(contentResolver) }
             val completedFileStates = remember { mutableStateMapOf<String?, CompletedFileState>() }
-            var completedFileRevision by remember { mutableIntStateOf(0) }
-            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { completedFileRevision++ }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                if (currentTab == 2) completedFileRevision++
+            }
             LaunchedEffect(completedRows) {
                 completedFileStates.keys.retainAll(completedRows.mapTo(HashSet()) { it.uri })
             }
@@ -557,7 +560,8 @@ class MainActivity : ComponentActivity() {
                     DownloadActions.schedule(
                         this@MainActivity,
                         saved.copy(progress = 0f, uri = null, finalFileName = null,
-                            outputFileName = saved.finalFileName ?: saved.outputFileName),
+                            outputFileName = saved.finalFileName ?: saved.outputFileName,
+                            outputFileNameTemplate = saved.outputFileNameTemplate.takeIf { saved.finalFileName == null }),
                     )
                     message = "已加入下载队列"
                     messageIsError = false
@@ -810,7 +814,7 @@ class MainActivity : ComponentActivity() {
                         parsedInput = requestInput
                         activeParsedKey = requestKey
                         savedLastInput = requestInput
-                        prefs.edit().putString("lastParsedInput", requestInput).apply()
+                        prefs.edit { putString("lastParsedInput", requestInput) }
                         selected = cached.defaultSelected
                         return
                     }
@@ -912,7 +916,7 @@ class MainActivity : ComponentActivity() {
                         parsedInput = requestInput
                         activeParsedKey = requestKey
                         savedLastInput = requestInput
-                        prefs.edit().putString("lastParsedInput", requestInput).apply()
+                        prefs.edit { putString("lastParsedInput", requestInput) }
                         val availableIds = resolved.filter { it.x?.available != false }.map { it.id }.toSet()
                         selected = oldSelection?.takeIf { it.isNotEmpty() }?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
                             ?: defaultSelected
@@ -1136,7 +1140,7 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) {
                     contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                     directory = uri.toString()
-                    prefs.edit().putString("directory", directory).apply()
+                    prefs.edit { putString("directory", directory) }
                 }
             }
 
@@ -1382,6 +1386,7 @@ class MainActivity : ComponentActivity() {
                                     quality = cap,
                                     formatId = formatId,
                                     outputFileName = FileNaming.render(item, namingTemplate, extension = extension, quality = cap, audio = audio),
+                                    outputFileNameTemplate = namingTemplate.takeIf { item.netease != null },
                                     audioOutput = audio,
                                     xDestination = destination,
                                 ),
@@ -1413,6 +1418,11 @@ class MainActivity : ComponentActivity() {
                 val latestTab by rememberUpdatedState(currentTab)
                 val latestMediaSize by rememberUpdatedState(media.size)
                 val latestEntriesSize by rememberUpdatedState(entriesSize)
+                val latestQueueFilter by rememberUpdatedState(when (currentTab) {
+                    1 -> queueQuery to queuePlatform
+                    2 -> completedQuery to completedPlatform
+                    else -> null
+                })
                 val latestSettingsSubPage by rememberUpdatedState(settingsSubPage)
                 val latestRecordBackdrop by rememberUpdatedState(recordBackdrop)
                 val observeBackdrop = remember(listStates, pageTransition) {
@@ -1424,6 +1434,7 @@ class MainActivity : ComponentActivity() {
                         CoverBackdropSignal.version
                         latestMediaSize
                         latestEntriesSize
+                        latestQueueFilter
                         latestSettingsSubPage
                         Unit
                     }
@@ -1438,6 +1449,7 @@ class MainActivity : ComponentActivity() {
                                     latestTab
                                     latestMediaSize
                                     latestEntriesSize
+                                    latestQueueFilter
                                     latestSettingsSubPage
                                     CoverBackdropSignal.version
                                     contentBackdropLayer.record {
@@ -1579,7 +1591,7 @@ class MainActivity : ComponentActivity() {
                                             kind = searchKind,
                                             collections = searchCollections,
                                             expandedTitle = expandedSearchCollection?.title,
-                                            noResults = searchFinished && searchCollections.isEmpty() && media.isEmpty(),
+                                            noResults = searchFinished && searchOffset == null && searchCollections.isEmpty() && media.isEmpty(),
                                         ),
                                         onToggleSearch = ::switchSearchMode,
                                         onSelectSearchKind = { kind ->
@@ -1693,6 +1705,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     val jobId = existing?.id ?: UUID.randomUUID().toString()
                                                     if (existing == null) {
+                                                        val customName = customNamesMap[item.id]
                                                         DownloadActions.schedule(
                                                             this@MainActivity,
                                                             DownloadEntry(
@@ -1700,8 +1713,9 @@ class MainActivity : ComponentActivity() {
                                                                 item,
                                                                 cap,
                                                                 formatId = audio?.track?.id ?: actual?.formatId,
-                                                                outputFileName = FileNaming.render(item, namingTemplate, customNamesMap[item.id], extension,
+                                                                outputFileName = FileNaming.render(item, namingTemplate, customName, extension,
                                                                     namingQuality(item), audio),
+                                                                outputFileNameTemplate = namingTemplate.takeIf { item.netease != null && customName == null },
                                                                 audioOutput = audio,
                                                                 xDestination = destination,
                                                             ),
@@ -1765,10 +1779,11 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenFile = { entry ->
                                             withCompletedFile(entry) {
+                                                val uri = entry.uri?.toUri() ?: return@withCompletedFile
                                                 runCatching {
                                                     startActivity(
                                                         Intent(Intent.ACTION_VIEW)
-                                                            .setDataAndType(Uri.parse(entry.uri), entry.mime)
+                                                            .setDataAndType(uri, entry.mime)
                                                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
                                                     )
                                                 }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
@@ -1776,14 +1791,15 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onShare = { entry ->
                                             withCompletedFile(entry) {
+                                                val uri = entry.uri?.toUri() ?: return@withCompletedFile
                                                 try {
                                                     startActivity(
                                                         Intent.createChooser(
                                                             Intent(Intent.ACTION_SEND)
                                                                 .setType(entry.mime)
-                                                                .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri))
+                                                                .putExtra(Intent.EXTRA_STREAM, uri)
                                                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                                .apply { clipData = ClipData.newRawUri("file", Uri.parse(entry.uri)) },
+                                                                .apply { clipData = ClipData.newRawUri("file", uri) },
                                                             if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频",
                                                         ),
                                                     )
@@ -1890,44 +1906,44 @@ class MainActivity : ComponentActivity() {
                                                 .onFailure { message = "无法打开系统卸载确认。"; messageIsError = true }
                                         }
                                     },
-                                    onThemeChange = { value -> theme = value; prefs.edit().putString("theme", value).apply() },
-                                    onAccentChange = { value -> accent = value; prefs.edit().putString("accent", value).apply() },
-                                    onListDensityChange = { value -> listDensity = value; prefs.edit().putString("listDensity", value).apply() },
-                                    onPageAnimStyleChange = { value -> pageAnimStyle = value; prefs.edit().putString("pageAnimStyle", value).apply() },
-                                    onPageAnimDurationChange = { value -> pageAnimDurationMs = value; prefs.edit().putInt("pageAnimDurationMs", value).apply() },
-                                    onPageAnimDampingChange = { value -> pageAnimDamping = value; prefs.edit().putFloat("pageAnimDamping", value).apply() },
-                                    onPageAnimIntensityChange = { value -> pageAnimIntensity = value; prefs.edit().putFloat("pageAnimIntensity", value).apply() },
+                                    onThemeChange = { value -> theme = value; prefs.edit { putString("theme", value) } },
+                                    onAccentChange = { value -> accent = value; prefs.edit { putString("accent", value) } },
+                                    onListDensityChange = { value -> listDensity = value; prefs.edit { putString("listDensity", value) } },
+                                    onPageAnimStyleChange = { value -> pageAnimStyle = value; prefs.edit { putString("pageAnimStyle", value) } },
+                                    onPageAnimDurationChange = { value -> pageAnimDurationMs = value; prefs.edit { putInt("pageAnimDurationMs", value) } },
+                                    onPageAnimDampingChange = { value -> pageAnimDamping = value; prefs.edit { putFloat("pageAnimDamping", value) } },
+                                    onPageAnimIntensityChange = { value -> pageAnimIntensity = value; prefs.edit { putFloat("pageAnimIntensity", value) } },
                                     onResetPageAnim = {
                                         pageAnimStyle = "SharedAxis"
                                         pageAnimDurationMs = 340
                                         pageAnimDamping = 0.90f
                                         pageAnimIntensity = 1.0f
-                                        prefs.edit()
-                                            .putString("pageAnimStyle", pageAnimStyle)
-                                            .putInt("pageAnimDurationMs", pageAnimDurationMs)
-                                            .putFloat("pageAnimDamping", pageAnimDamping)
-                                            .putFloat("pageAnimIntensity", pageAnimIntensity)
-                                            .apply()
+                                        prefs.edit {
+                                            putString("pageAnimStyle", pageAnimStyle)
+                                            putInt("pageAnimDurationMs", pageAnimDurationMs)
+                                            putFloat("pageAnimDamping", pageAnimDamping)
+                                            putFloat("pageAnimIntensity", pageAnimIntensity)
+                                        }
                                     },
-                                    onNavFollowSpeedChange = { value -> navFollowSpeed = value; prefs.edit().putFloat("navFollowSpeed", value).apply() },
-                                    onNavBouncinessChange = { value -> navBounciness = value; prefs.edit().putFloat("navBounciness", value).apply() },
-                                    onNavLiquidDeformChange = { value -> navLiquidDeform = value; prefs.edit().putFloat("navLiquidDeform", value).apply() },
-                                    onNavDockPressScaleChange = { value -> navDockPressScale = value; prefs.edit().putFloat("navDockPressScale", value).apply() },
+                                    onNavFollowSpeedChange = { value -> navFollowSpeed = value; prefs.edit { putFloat("navFollowSpeed", value) } },
+                                    onNavBouncinessChange = { value -> navBounciness = value; prefs.edit { putFloat("navBounciness", value) } },
+                                    onNavLiquidDeformChange = { value -> navLiquidDeform = value; prefs.edit { putFloat("navLiquidDeform", value) } },
+                                    onNavDockPressScaleChange = { value -> navDockPressScale = value; prefs.edit { putFloat("navDockPressScale", value) } },
                                     onResetNavAnim = {
                                         navFollowSpeed = 22.5f
                                         navBounciness = 0.20f
                                         navLiquidDeform = 1.15f
                                         navDockPressScale = 1.04f
-                                        prefs.edit()
-                                            .putFloat("navFollowSpeed", navFollowSpeed)
-                                            .putFloat("navBounciness", navBounciness)
-                                            .putFloat("navLiquidDeform", navLiquidDeform)
-                                            .putFloat("navDockPressScale", navDockPressScale)
-                                            .apply()
+                                        prefs.edit {
+                                            putFloat("navFollowSpeed", navFollowSpeed)
+                                            putFloat("navBounciness", navBounciness)
+                                            putFloat("navLiquidDeform", navLiquidDeform)
+                                            putFloat("navDockPressScale", navDockPressScale)
+                                        }
                                     },
-                                    onExpandChange = { checked -> expand = checked; prefs.edit().putBoolean("expandRelated", checked).apply() },
-                                    onDetectChange = { checked -> detect = checked; prefs.edit().putBoolean("detect", checked).apply() },
-                                    onXGroupedChange = { checked -> xGrouped = checked; prefs.edit().putBoolean("xGrouped", checked).apply() },
+                                    onExpandChange = { checked -> expand = checked; prefs.edit { putBoolean("expandRelated", checked) } },
+                                    onDetectChange = { checked -> detect = checked; prefs.edit { putBoolean("detect", checked) } },
+                                    onXGroupedChange = { checked -> xGrouped = checked; prefs.edit { putBoolean("xGrouped", checked) } },
                                     onAutoCollectionDirectoryChange = { checked ->
                                         autoCollectionDirectory = checked
                                         prefs.edit { putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, checked) }
@@ -1975,7 +1991,7 @@ class MainActivity : ComponentActivity() {
                                     onResetNaming = { namingDraft = FileNaming.DEFAULT },
                                     onOpenGithub = {
                                         runCatching {
-                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/WkJ01N/BiliDownload")))
+                                            startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/WkJ01N/BiliDownload".toUri()))
                                         }.onFailure {
                                             message = "无法打开浏览器，请访问 github.com/WkJ01N/BiliDownload。"
                                             messageIsError = true
@@ -2081,7 +2097,7 @@ class MainActivity : ComponentActivity() {
                                         try {
                                             val selectedRows = visibleCompleted.filter { it.id in selectedVisible }
                                             val chosen = selectedRows.filter { checkCompletedFile(it) != CompletedFileState.Missing }
-                                            val uris = ArrayList(chosen.map { Uri.parse(it.uri) })
+                                            val uris = ArrayList(chosen.mapNotNull { it.uri?.toUri() })
                                             if (uris.size == 1) {
                                                 val single = chosen.first()
                                                 startActivity(

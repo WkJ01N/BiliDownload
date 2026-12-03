@@ -20,16 +20,16 @@ public sealed partial class SettingsPage : Page
     private bool syncingControls;
     public sealed record NamingVariable(string Label, string Token);
     private static readonly MediaItem VideoNamingSample = new("video:123", "示例视频", "第二部分", "", MediaKind.Video,
-        1, "BV1xx411c7mD", 123, 0, 2, "", 3);
+        1, "BV1xx411c7mD", 123, 0, 2, "", 3, CollectionTitle: "示例合集");
     private static readonly MediaItem MusicNamingSample = new("ne:123", "示例歌曲", "", "", MediaKind.Video,
-        0, "", 0, 0, 2, "", 3, PlaylistId: "ne:album:1",
+        0, "", 0, 0, 2, "", 3, PlaylistId: "ne:album:1", CollectionTitle: "示例专辑",
         Netease: new NeteaseSong("123", "示例歌手", "示例专辑", "", 0, 999, 0));
 
     public SettingsPage()
     {
         InitializeComponent();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.4.4"}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.0"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
         {
             "name" => "默认名称",
@@ -42,6 +42,7 @@ public sealed partial class SettingsPage : Page
             "album" => "专辑",
             "platform" => "平台",
             "quality" => "画质 / 音质",
+            "collection" => "合集",
             _ => variable,
         }, "{" + variable + "}"));
         CloseBehaviorBox.SelectedValue = settings.CloseBehavior;

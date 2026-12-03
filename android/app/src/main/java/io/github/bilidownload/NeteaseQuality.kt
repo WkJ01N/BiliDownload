@@ -43,6 +43,19 @@ object NeteaseQuality {
 
     fun codeForLevel(level: String): Int? = levelForLevel(level)?.code
 
+    internal fun downloadedLevel(responseLevel: String?, bitrate: Int, extension: String, attempted: Level): Level {
+        responseLevel?.let(::levelForLevel)?.let { return it }
+        // Older URL APIs can provide only the bitrate and format of the returned track.
+        if (bitrate > 0 && extension in setOf(".mp3", ".m4a", ".aac")) {
+            return when {
+                bitrate >= exhigh.bitrate -> exhigh
+                bitrate >= higher.bitrate -> higher
+                else -> standard
+            }
+        }
+        return attempted
+    }
+
     fun label(code: Int): String = levelFor(code)?.label ?: "极高"
 
     fun requestLevel(code: Int): String = (levelFor(code) ?: exhigh).level

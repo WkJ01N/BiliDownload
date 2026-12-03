@@ -13,12 +13,20 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     public void ConfirmLogin() => SessionState = SessionState.Authenticated;
     public void ClearSession() => SessionState = SessionState.Guest;
     private readonly HttpClient http;
+    private readonly HttpClient danmakuHttp;
     public BiliClient(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
+        : this(handler, network, null) { }
+
+    internal BiliClient(HttpMessageHandler? handler, Func<NetworkSettings>? network, HttpMessageHandler? danmakuHandler)
     {
         http = new HttpClient(handler ?? NetworkSettings.CreateHandler(network, useCookies: true, cookies: Cookies,
             allowAutoRedirect: false, decompression: DecompressionMethods.All)) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
         http.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
+        danmakuHttp = new HttpClient(danmakuHandler ?? NetworkSettings.CreateHandler(network, useCookies: false,
+            allowAutoRedirect: false, decompression: DecompressionMethods.All)) { Timeout = TimeSpan.FromSeconds(30) };
+        danmakuHttp.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
+        danmakuHttp.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
     }
 
     public Task<JsonElement> ApiAsync(string url, CancellationToken ct = default) => ApiAsync(url, null, ct);
@@ -115,7 +123,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                     return new MediaItem($"{kind}:{ep}", title,
                         string.Join(" ", new[] { e.Str("title"), e.Str("long_title") }.Where(s => s.Length > 0)),
                         e.Str("cover", cover), kind, e.Num("aid"), e.Str("bvid"), e.Num("cid"), ep, i + 1,
-                        $"https://www.bilibili.com/{(kind == MediaKind.Course ? "cheese" : "bangumi")}/play/ep{ep}");
+                        $"https://www.bilibili.com/{(kind == MediaKind.Course ? "cheese" : "bangumi")}/play/ep{ep}", CollectionTitle: title);
                 }).ToArray());
                 catalog = catalog with { Items = catalog.Items.Select(i => i with { PartCount = catalog.Items.Count }).ToArray() };
                 if (prefix == "ep") catalog = catalog with { TargetItemId = catalog.Items.FirstOrDefault(e => e.EpisodeId.ToString() == id)?.Id };
@@ -322,7 +330,11 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         .ToDictionary(g => g.Key, g => Uri.UnescapeDataString(g.Last().ElementAtOrDefault(1) ?? ""));
     [GeneratedRegex(@"/video/(BV[0-9a-zA-Z]{10}|av\d+)", RegexOptions.IgnoreCase)] private static partial Regex VideoPath();
     [GeneratedRegex(@"/(ep|ss|md)(\d+)", RegexOptions.IgnoreCase)] private static partial Regex EpisodePath();
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        http.Dispose();
+        danmakuHttp.Dispose();
+    }
 }
 
 public static class JsonFields

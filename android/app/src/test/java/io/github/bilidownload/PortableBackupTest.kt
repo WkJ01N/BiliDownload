@@ -103,6 +103,19 @@ class PortableBackupTest {
         }
     }
 
+    @Test fun exportRetainsRecentUniqueLinksInEachGroup() {
+        fun entry(id: Int, state: String) = DownloadEntry("$state:$id",
+            MediaItem("ne:$id", "歌曲 $id", "", "video", 0, "", 0, 0, 1, netease = NeteaseSong(id.toLong())), 128, state)
+        val pending = (1200 downTo 1).map { entry(it, "Queued") }
+        val completed = (2400 downTo 1201).map { entry(it, "Completed") }
+        val data = PortableBackup.create(read(crossPlatformJson).settings,
+            listOf(pending.first(), completed.first()) + pending.zip(completed).flatMap { (p, c) -> listOf(p, c) })
+        val roundTrip = read(encode(data))
+
+        assertEquals((1200 downTo 201).map { "https://music.163.com/song?id=$it" }, roundTrip.pending)
+        assertEquals((2400 downTo 1401).map { "https://music.163.com/song?id=$it" }, roundTrip.completed)
+    }
+
     @Test fun textTrimsCommentsCanonicalizesLinksAndDeduplicates() {
         val lines = """
             # https://www.bilibili.com/video/av2

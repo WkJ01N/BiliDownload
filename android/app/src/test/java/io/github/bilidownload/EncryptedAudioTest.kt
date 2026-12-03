@@ -2,16 +2,43 @@ package io.github.bilidownload
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.CopyOption
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 class EncryptedAudioTest {
+    @Test
+    fun replacesExistingDecodedFileWhenAtomicMoveIsUnsupported() {
+        val directory = Files.createTempDirectory("audio-nonatomic-test").toFile()
+        try {
+            val staged = File(directory, "decoded.tmp").apply { writeText("decoded audio") }.toPath()
+            val target = File(directory, "out.flac").apply { writeText("old audio") }.toPath()
+            val attempts = mutableListOf<List<CopyOption>>()
+            moveDecodedAudio(staged, target) { from, to, options ->
+                attempts += options.toList()
+                if (StandardCopyOption.ATOMIC_MOVE in options) {
+                    throw AtomicMoveNotSupportedException(from.toString(), to.toString(), "test filesystem")
+                }
+                Files.move(from, to, *options)
+            }
+
+            assertEquals(listOf(listOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE),
+                listOf(StandardCopyOption.REPLACE_EXISTING)), attempts)
+            assertEquals("decoded audio", target.toFile().readText())
+            assertFalse(Files.exists(staged))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
     @Test
     fun qmcKeyMatchesUpstreamKnownAnswer() {
         // unlock-music testdata/mflac_map_key_raw.bin and mflac_map_key.bin

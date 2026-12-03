@@ -60,11 +60,15 @@ public sealed class PortableBackup
         var completed = new List<string>();
         var pendingSeen = new HashSet<string>(StringComparer.Ordinal);
         var completedSeen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var task in tasks)
+        foreach (var task in tasks.OrderByDescending(task => task.CreatedAt))
         {
+            if (pending.Count == MaxLinksPerGroup && completed.Count == MaxLinksPerGroup) break;
             if (task.State == DownloadState.Canceled || task.Item == null || PortableLinkImport.SourceFor(task.Item) is not { } source) continue;
-            if (task.State == DownloadState.Completed) AddUnique(completed, completedSeen, source);
-            else AddUnique(pending, pendingSeen, source);
+            if (task.State == DownloadState.Completed)
+            {
+                if (completed.Count < MaxLinksPerGroup && completedSeen.Add(source)) completed.Add(source);
+            }
+            else if (pending.Count < MaxLinksPerGroup && pendingSeen.Add(source)) pending.Add(source);
         }
         return new(new(SchemaVersion, preferences, new(pending.ToArray(), completed.ToArray())), network);
     }
@@ -157,16 +161,9 @@ public sealed class PortableBackup
         foreach (var url in urls)
         {
             var link = PortableLinkImport.Normalize(url, allowShort: true) ?? throw new InvalidDataException(InvalidFormat);
-            AddUnique(result, seen, link);
+            if (seen.Add(link)) result.Add(link);
         }
         return result.ToArray();
-    }
-
-    private static void AddUnique(List<string> result, HashSet<string> seen, string value)
-    {
-        if (!seen.Add(value)) return;
-        if (result.Count == MaxLinksPerGroup) throw new InvalidDataException(TooManyLinks);
-        result.Add(value);
     }
 
     // This wire model is the complete export allowlist. Do not serialize AppSettings or download task records.

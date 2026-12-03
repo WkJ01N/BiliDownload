@@ -194,7 +194,7 @@ public sealed partial class BiliClient
         var url = FormattableString.Invariant($"https://comment.bilibili.com/{item.Cid}.xml");
         try
         {
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await danmakuHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > BiliDanmaku.MaximumXmlSize) return null;
             await using var input = await response.Content.ReadAsStreamAsync(ct);
             using var xml = new MemoryStream();

@@ -13,8 +13,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -218,7 +216,7 @@ private enum class CoverStatus { Loading, Loaded, Empty }
 @Composable
 fun Cover(
     url: String,
-    modifier: Modifier = Modifier.fillMaxWidth().height(168.dp),
+    modifier: Modifier,
     cornerRadius: Dp = 12.dp,
     decodeSize: CoverDecodeSize = CoverDecodeSize.Banner,
     notifyBackdrop: Boolean = true,

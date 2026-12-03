@@ -3,7 +3,10 @@ package io.github.bilidownload
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -14,6 +17,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+
+internal data class AudioFileSnapshot(val length: Long, val lastModified: Long?) {
+    fun requireUnchanged(current: AudioFileSnapshot) {
+        if (current != this) throw BiliException("文件已发生变化，请重新打开后再编辑。")
+    }
+}
+
+internal data class LocalAudioTagEdit(val tags: LocalAudioTags, val snapshot: AudioFileSnapshot)
 
 internal class AudioToolbox(private val context: Context) {
     private val resolver = context.contentResolver
@@ -96,15 +107,21 @@ internal class AudioToolbox(private val context: Context) {
         LocalAudioUnlock.Outcome(exported.size, failures, exported, warnings)
     }
 
-    suspend fun readTags(uri: Uri): LocalAudioTags = withContext(Dispatchers.IO) {
-        resolver.openFileDescriptor(uri, "r")?.use(AudioTags::readLocal)
-            ?: throw BiliException("无法读取音频标签。")
+    suspend fun readTags(uri: Uri): LocalAudioTagEdit = withContext(Dispatchers.IO) {
+        resolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            val initial = fileSnapshot(uri, descriptor)
+            val tags = AudioTags.readLocal(descriptor)
+            initial.requireUnchanged(fileSnapshot(uri, descriptor))
+            LocalAudioTagEdit(tags, initial)
+        } ?: throw BiliException("无法读取音频标签。")
     }
 
-    suspend fun saveTags(uri: Uri, tags: LocalAudioTags, coverUri: Uri? = null) = withContext(Dispatchers.IO) {
+    suspend fun saveTags(uri: Uri, tags: LocalAudioTags, snapshot: AudioFileSnapshot, coverUri: Uri? = null) = withContext(Dispatchers.IO) {
         val name = displayName(uri)
         val extension = EncryptedAudio.extensionOf(name).orEmpty().takeIf { it in PLAIN_AUDIO }
             ?: throw BiliException("请选择普通音频文件。")
+        resolver.openFileDescriptor(uri, "r")?.use { snapshot.requireUnchanged(fileSnapshot(uri, it)) }
+            ?: throw BiliException("无法读取音频文件。")
         val cover = coverUri?.let { readCover(it) }
         val work = Files.createTempDirectory(context.cacheDir.toPath(), "audio-tags-").toFile()
         try {
@@ -116,17 +133,31 @@ internal class AudioToolbox(private val context: Context) {
             ensureActive()
             // A document provider may hold a seekable file on a different volume. Keep the original
             // staged until the replacement is synced and restore it if writing fails.
-            withContext(NonCancellable) { replaceDocument(uri, original, edited) }
+            withContext(NonCancellable) { replaceDocument(uri, original, edited, snapshot) }
         } finally {
             work.deleteRecursively()
         }
     }
 
-    private suspend fun replaceDocument(uri: Uri, original: File, edited: File) {
+    private fun fileSnapshot(uri: Uri, descriptor: ParcelFileDescriptor): AudioFileSnapshot {
+        val fileModified = runCatching { Os.fstat(descriptor.fileDescriptor) }.getOrNull()
+            ?.takeIf { OsConstants.S_ISREG(it.st_mode) }?.st_mtim
+            ?.let { it.tv_sec * 1_000L + it.tv_nsec / 1_000_000L }
+        val lastModified = fileModified ?: runCatching {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        }.getOrNull()?.takeIf { it > 0L }
+        return AudioFileSnapshot(descriptor.statSize, lastModified)
+    }
+
+    private suspend fun replaceDocument(uri: Uri, original: File, edited: File, snapshot: AudioFileSnapshot) {
         val descriptor = resolver.openFileDescriptor(uri, "rw") ?: throw BiliException("音频文件无法写入。")
         descriptor.use { fd ->
-            if (fd.statSize < 0) throw BiliException("此文件位置不支持安全地写入音频标签。")
-            if (fd.statSize != original.length()) throw BiliException("文件已发生变化，请重新打开后再编辑。")
+            val current = fileSnapshot(uri, fd)
+            if (current.length < 0) throw BiliException("此文件位置不支持安全地写入音频标签。")
+            snapshot.requireUnchanged(current)
+            snapshot.requireUnchanged(current.copy(length = original.length()))
             ParcelFileDescriptor.AutoCloseOutputStream(fd.dup()).use { stream ->
                 val channel = stream.channel
                 channel.position(0)

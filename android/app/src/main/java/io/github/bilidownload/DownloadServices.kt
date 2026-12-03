@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
 import kotlinx.coroutines.*
 import java.util.concurrent.ConcurrentHashMap
 
@@ -80,7 +81,7 @@ object DownloadActions {
         pause(context, id, true)
         BiliApplication.store.delete(id)
         if (!deleteFile || entry?.state != "Completed" || entry.uri.isNullOrBlank()) return true
-        val uri = android.net.Uri.parse(entry.uri)
+        val uri = entry.uri.toUri()
         val deletedViaResolver = runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
         if (deletedViaResolver) return true
         return runCatching {

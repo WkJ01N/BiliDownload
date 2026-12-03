@@ -16,8 +16,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.TimeUnit
 
-class AudioProcessor(private val context: Context) {
+class AudioProcessor(context: Context) {
     private val executable = File(context.applicationInfo.nativeLibraryDir, "libaudio-ffmpeg.so")
+    private val cacheDirectory = context.cacheDir.toPath()
 
     fun requireInstalled() {
         if (!executable.isFile) throw BiliException("当前安装包缺少媒体转换组件，请重新安装 BiliDownload。")
@@ -75,7 +76,7 @@ class AudioProcessor(private val context: Context) {
                                 audio: File? = null) = withContext(Dispatchers.IO) {
         requireInstalled()
         require(files.isNotEmpty())
-        val work = Files.createTempDirectory(context.cacheDir.toPath(), "convert-").toFile()
+        val work = Files.createTempDirectory(cacheDirectory, "convert-").toFile()
         try {
             val command = mutableListOf(executable.path, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-y", "-protocol_whitelist", "file")
@@ -103,7 +104,7 @@ class AudioProcessor(private val context: Context) {
     }
 
     private suspend fun commandOutput(args: List<String>): String? = withContext(Dispatchers.IO) {
-        val work = Files.createTempDirectory(context.cacheDir.toPath(), "audio-command-").toFile()
+        val work = Files.createTempDirectory(cacheDirectory, "audio-command-").toFile()
         try {
             val log = File(work, "ffmpeg.log")
             if (run(listOf(executable.path) + args, work, log, limitBytes = 4 * 1024 * 1024) == 0) log.readText()

@@ -149,9 +149,11 @@ internal fun SettingsScreen(
             val music = namingPreviewSample == "music"
             val sample = if (music) {
                 MediaItem("ne:123", "示例歌曲", "示例歌手", "video", 0, "", 0, 0, 2,
-                    partCount = 3, playlistId = "ne:album:1", netease = NeteaseSong(123, "示例歌手", "示例专辑"))
+                    partCount = 3, playlistId = "ne:album:1", collectionTitle = "示例专辑",
+                    netease = NeteaseSong(123, "示例歌手", "示例专辑"))
             } else {
-                MediaItem("video:123", "示例视频", "第二部分", "video", 1, "BV1xx411c7mD", 123, 0, 2, partCount = 3)
+                MediaItem("video:123", "示例视频", "第二部分", "video", 1, "BV1xx411c7mD", 123, 0, 2,
+                    partCount = 3, collectionTitle = "示例合集")
             }
             "预览：" + FileNaming.render(sample, namingDraft, extension = if (music) ".flac" else ".mp4",
                 quality = if (music) NeteaseQuality.lossless.code else 80)
@@ -956,6 +958,7 @@ internal fun SettingsScreen(
                                             "album" to "专辑",
                                             "platform" to "平台",
                                             "quality" to "画质 / 音质",
+                                            "collection" to "合集",
                                         )
                                     }
                                     FlowRow(

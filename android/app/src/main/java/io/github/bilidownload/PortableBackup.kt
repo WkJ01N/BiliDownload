@@ -74,6 +74,7 @@ internal object PortableBackup {
         return links.values.toList()
     }
 
+    /** [entries] are the task-store snapshot in newest-first order. */
     fun create(settings: PortableSettings, entries: List<DownloadEntry>): PortableBackupData {
         val pending = linkedSetOf<String>()
         val completed = linkedSetOf<String>()
@@ -83,8 +84,8 @@ internal object PortableBackup {
                 "Completed" -> completed
                 else -> continue
             }
-            PortableLinks.fromItem(entry.item)?.let(list::add)
-            require(list.size <= backupLinks) { countError }
+            if (list.size < backupLinks) PortableLinks.fromItem(entry.item)?.let(list::add)
+            if (pending.size == backupLinks && completed.size == backupLinks) break
         }
         return PortableBackupData(settings.copy(
             theme = settings.theme.takeIf(themes::contains) ?: "Default",

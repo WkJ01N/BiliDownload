@@ -2,7 +2,10 @@ package io.github.bilidownload
 
 import java.io.DataInputStream
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.CopyOption
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 /**
@@ -168,7 +171,7 @@ object EncryptedAudio {
                 }
             }
             val finalFile = File(outputDirectory, baseName + meta.extension)
-            Files.move(staging.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            moveDecodedAudio(staging.toPath(), finalFile.toPath())
             return finalFile to meta
         } finally {
             staging.delete()
@@ -217,4 +220,16 @@ object EncryptedAudio {
         if (isEncrypted(fileName, bytes)) decode(fileName, bytes) else null
 
     fun mime(extension: String): String = AudioSniff.mime(extension)
+}
+
+internal fun moveDecodedAudio(
+    source: Path,
+    target: Path,
+    move: (Path, Path, Array<out CopyOption>) -> Path = { from, to, options -> Files.move(from, to, *options) },
+) {
+    try {
+        move(source, target, arrayOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE))
+    } catch (_: AtomicMoveNotSupportedException) {
+        move(source, target, arrayOf(StandardCopyOption.REPLACE_EXISTING))
+    }
 }

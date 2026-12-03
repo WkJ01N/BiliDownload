@@ -20,14 +20,15 @@ data class PlaylistPage(
 data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty(),
     val collectionTitle: String? = null)
 
-class YoutubeClient(private val context: Context, val session: Session) {
+class YoutubeClient(context: Context, val session: Session) {
     private val engine = LocalMediaEngine(context.applicationContext)
+    private val contentResolver = context.applicationContext.contentResolver
     val xSession = Session(context,"x-session","BiliDownloadXSession")
     private data class MetadataKey(val request: String, val generation: Long, val proxy: String)
     private val previews = MetadataCache<MetadataKey, JSONObject>()
 
     suspend fun import(uri: Uri, x: Boolean = false) = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+        val bytes = contentResolver.openInputStream(uri)?.use { stream ->
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {

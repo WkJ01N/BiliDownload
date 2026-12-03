@@ -29,6 +29,9 @@ public sealed record LocalUnlockProgress(int CompletedCount, int TotalCount, str
 public static class LocalAudioUnlock
 {
     private const int BufferSize = 64 * 1024;
+    private const int MaxScanDepth = 16;
+    private const int MaxCandidateFiles = 10_000;
+    private const int MaxScannedEntries = 100_000;
     private static readonly HashSet<string> KnownExtensions = new(EncryptedAudio.SelectableExtensions, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>解锁一批本地加密音频文件到目标目录，并写入 NCM 元数据/封面标签。</summary>
@@ -83,9 +86,10 @@ public static class LocalAudioUnlock
         isCandidate ??= static path => KnownExtensions.Contains(Path.GetExtension(path)) || QmcDecoder.IsQmcName(path);
         var files = new List<string>();
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pendingDirectories = new Stack<string>();
+        var seenDirectories = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var pendingDirectories = new Stack<(string Path, int Depth)>();
         var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        var scanned = 0;
 
         void AddFile(string path)
         {
@@ -96,6 +100,7 @@ public static class LocalAudioUnlock
         foreach (var path in paths)
         {
             ct.ThrowIfCancellationRequested();
+            if (files.Count == MaxCandidateFiles || scanned++ == MaxScannedEntries) break;
             if (string.IsNullOrWhiteSpace(path)) continue;
             string fullPath;
             try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
@@ -116,18 +121,27 @@ public static class LocalAudioUnlock
             }
             if (attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
 
-            pendingDirectories.Push(fullPath);
-            while (pendingDirectories.TryPop(out var directory))
+            pendingDirectories.Push((fullPath, 0));
+            while (pendingDirectories.TryPop(out var next))
             {
                 ct.ThrowIfCancellationRequested();
-                if (!seenDirectories.Add(directory)) continue;
+                if (seenDirectories.TryGetValue(next.Path, out var previousDepth) && previousDepth <= next.Depth) continue;
+                seenDirectories[next.Path] = next.Depth;
                 try
                 {
-                    foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
+                    foreach (var item in new DirectoryInfo(next.Path).EnumerateFileSystemInfos("*", options))
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (item is DirectoryInfo) pendingDirectories.Push(item.FullName);
-                        else AddFile(item.FullName);
+                        if (scanned++ == MaxScannedEntries) return files;
+                        if (item is DirectoryInfo)
+                        {
+                            if (next.Depth < MaxScanDepth) pendingDirectories.Push((item.FullName, next.Depth + 1));
+                        }
+                        else
+                        {
+                            AddFile(item.FullName);
+                            if (files.Count == MaxCandidateFiles) return files;
+                        }
                     }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

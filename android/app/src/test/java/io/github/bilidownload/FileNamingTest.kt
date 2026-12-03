@@ -38,6 +38,24 @@ class FileNamingTest {
             FileNaming.render(song, "{platform}-{artist}-{album}-{quality}", extension = ".flac", quality = 999))
     }
 
+    @Test fun neteaseDownloadNameUsesDownloadedLevelAndRetainsExplicitName() {
+        val song = item().copy(id = "ne:12", title = "夜曲", netease = NeteaseSong(12, "周杰伦"))
+        val template = "{title}-{quality}"
+        val requested = NeteaseQuality.hires
+        val automatic = DownloadEntry("id", song, requested.code, outputFileName = "夜曲-Hi-Res.flac",
+            outputFileNameTemplate = template)
+        val actual = NeteaseQuality.downloadedLevel("higher", 128_000, ".mp3", requested)
+        val track = AudioOutput(NeteaseQuality.trackFor(song, actual.code))
+
+        assertEquals(NeteaseQuality.higher, actual)
+        assertEquals("夜曲-高品.mp3", FileNaming.neteaseDownloadName(automatic, ".mp3", actual.code, track))
+        assertEquals("我的歌.mp3", FileNaming.neteaseDownloadName(
+            automatic.copy(outputFileName = "我的歌.flac", outputFileNameTemplate = null), ".mp3", actual.code, track))
+        assertEquals("夜曲-MP3 192k.mp3", FileNaming.neteaseDownloadName(automatic, ".mp3", actual.code, track.copy(mp3Kbps = 192)))
+        assertEquals(NeteaseQuality.standard, NeteaseQuality.downloadedLevel(null, 128_000, ".mp3", requested))
+        assertEquals(requested, NeteaseQuality.downloadedLevel(null, 620_000, ".flac", requested))
+    }
+
     @Test fun collectionDirectoryIsBoundedAndAlwaysOneSafeComponent() {
         assertEquals("合集_第一辑_现场版", FileNaming.collectionDirectoryName(item().copy(
             youtubeId = "dQw4w9WgXcQ", collectionTitle = "合集/第一辑:现场版.  ")))
@@ -64,15 +82,16 @@ class FileNamingTest {
     @Test fun oldAndNewTaskSnapshots() {
         val gson = Gson()
         val entry = DownloadEntry("task", item().copy(collectionTitle = "合集", sourceTags = MusicTags("标题", "示例歌手")),
-            80, outputFileName="自定义.mp4", collectionDirectory = "合集")
+            80, outputFileName="自定义.mp4", collectionDirectory = "合集", outputFileNameTemplate = "{title}-{quality}")
         assertEquals(entry, gson.fromJson(gson.toJson(entry), DownloadEntry::class.java))
         val old = gson.toJsonTree(entry).asJsonObject.apply {
-            remove("outputFileName"); remove("finalFileName"); remove("collectionDirectory")
+            remove("outputFileName"); remove("finalFileName"); remove("collectionDirectory"); remove("outputFileNameTemplate")
             getAsJsonObject("item").apply { remove("collectionTitle"); remove("sourceTags") }
         }
         val restored = gson.fromJson(old, DownloadEntry::class.java)
         assertNull(restored.outputFileName)
         assertNull(restored.collectionDirectory)
+        assertNull(restored.outputFileNameTemplate)
         assertNull(restored.item.collectionTitle)
         assertNull(restored.item.sourceTags)
     }

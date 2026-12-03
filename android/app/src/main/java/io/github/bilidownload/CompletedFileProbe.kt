@@ -20,7 +20,7 @@ internal enum class CompletedFileState { Available, Missing, Unknown }
 
 internal class CompletedFileProbe(private val contentExists: (String) -> Boolean?) {
     constructor(resolver: ContentResolver) : this({ location ->
-        val uri = location.toUri()
+        val uri = location.toUri().normalizeScheme()
         if (uri.authority == "media") {
             // A MediaStore row can remain after the underlying file disappears.
             resolver.openFileDescriptor(uri, "r")?.use { true }
@@ -33,15 +33,12 @@ internal class CompletedFileProbe(private val contentExists: (String) -> Boolean
     suspend fun check(location: String?): CompletedFileState = withContext(dispatcher) {
         if (location.isNullOrBlank()) return@withContext CompletedFileState.Missing
         try {
-            val result = if (location.startsWith('/')) {
-                Files.readAttributes(Paths.get(location), BasicFileAttributes::class.java).isRegularFile
-            } else {
-                val uri = URI(location)
-                when (uri.scheme) {
-                    "content" -> contentExists(location)
-                    "file" -> Files.readAttributes(Paths.get(uri), BasicFileAttributes::class.java).isRegularFile
-                    else -> null
-                }
+            val result = when {
+                location.startsWith("content://", ignoreCase = true) -> contentExists(location)
+                location.startsWith('/') -> Files.readAttributes(Paths.get(location), BasicFileAttributes::class.java).isRegularFile
+                location.startsWith("file:", ignoreCase = true) ->
+                    Files.readAttributes(Paths.get(URI(location)), BasicFileAttributes::class.java).isRegularFile
+                else -> null
             }
             when (result) {
                 true -> CompletedFileState.Available

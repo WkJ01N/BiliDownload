@@ -43,6 +43,17 @@ class CompletedFileProbeTest {
     }
 
     @Test
+    fun passesUnescapedContentLocationToTheProvider() = runBlocking {
+        val uri = "CONTENT://com.android.externalstorage.documents/document/primary:Music/双 声道 [原声].flac"
+        val probe = CompletedFileProbe { location ->
+            assertEquals(uri, location)
+            true
+        }
+
+        assertEquals(CompletedFileState.Available, probe.check(uri))
+    }
+
+    @Test
     fun distinguishesUnavailableProviderFromMissingOutput() = runBlocking {
         val probe = CompletedFileProbe { location ->
             if (location.endsWith("/denied")) throw SecurityException()

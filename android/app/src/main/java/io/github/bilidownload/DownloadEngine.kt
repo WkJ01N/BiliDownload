@@ -1,9 +1,11 @@
 package io.github.bilidownload
 
+import android.app.Application
 import android.content.Context
 import android.media.MediaMuxer
 import android.net.Uri
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +25,7 @@ internal object DownloadExtraPreferences {
     const val BILI_DANMAKU_FORMAT = "biliDanmakuFormat"
 }
 
-class DownloadEngine(private val context: Context) {
+class DownloadEngine(private val context: Application) {
     private val publisher = MediaPublisher(context)
     private val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val settings = MutableStateFlow(DownloadPerformanceSettings.load(preferences::getInt))
@@ -173,11 +175,8 @@ class DownloadEngine(private val context: Context) {
                             )
                         }
                     }
-                    val preferredName = entry.outputFileName ?: FileNaming.renderNetease(entry.item, extension = extension,
-                        quality = entry.quality, audio = selection ?: download.output)
-                    // The response may have downgraded the level, so trust the real container over the requested one.
-                    val filename = if (preferredName.endsWith(extension, ignoreCase = true)) preferredName
-                    else preferredName.substringBeforeLast('.', preferredName) + extension
+                    val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
+                    val filename = FileNaming.neteaseDownloadName(entry, extension, download.quality, resolvedOutput)
                     val saveLyrics = preferences.getBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, false)
                     val embedLyrics = preferences.getBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, false)
                     val lyrics = if (saveLyrics || embedLyrics) {
@@ -186,7 +185,6 @@ class DownloadEngine(private val context: Context) {
                     if (embedLyrics && lyrics != null) file = withEmbeddedLyrics(file, directory, lyrics)
                     val sidecar = lyrics?.takeIf { saveLyrics }?.let { MediaSidecar(SidecarFormat.Lyrics, it) }
                     update("Merging", .99f, "保存音频")
-                    val resolvedOutput = if (selection != null && selection.needsProcessor) selection else download.output
                     publisher.publish(file, filename, mime, null, null, sidecars = listOfNotNull(sidecar),
                         collectionDirectory = entry.collectionDirectory) { uri ->
                         complete(uri, filename, resolvedOutput)
@@ -377,7 +375,7 @@ class DownloadEngine(private val context: Context) {
     private suspend fun transferUrl(key: String, url: String, file: File, transfer: DownloadTransfer,
                                     estimatedBytes: Long?, lastPart: Boolean, progress: (Float) -> Unit) {
         val secureUrl = url.replaceFirst("http://", "https://")
-        if (Uri.parse(secureUrl).scheme != "https") throw BiliException("视频源不是 HTTPS，无法下载。")
+        if (secureUrl.toUri().scheme != "https") throw BiliException("视频源不是 HTTPS，无法下载。")
         val metaFile = File(file.path + ".json")
         val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
         var offset = if(file.exists() && meta?.optString("key") == key && (!meta.optString("etag").isNullOrBlank() || !meta.optString("modified").isNullOrBlank())) file.length() else 0

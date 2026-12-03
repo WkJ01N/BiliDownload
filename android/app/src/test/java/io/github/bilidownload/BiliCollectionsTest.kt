@@ -118,6 +118,44 @@ class BiliCollectionsTest {
         assertEquals(2, uploadPage.more?.start)
     }
 
+    @Test
+    fun inlineSeriesNameAvoidsAnExtraRequest() = runBlocking {
+        val series = cursor("https://space.bilibili.com/123/channel/seriesdetail?sid=458")
+        val page = BiliCollections.page(series, { url ->
+            assertTrue(url.contains("/x/series/archives?"))
+            JSONObject("""{"archives":[{"bvid":"BV1xx411c7mD"}],"meta":{"name":"系列名"}}""")
+        }, { _, _ -> error("Series request is unsigned") }, { listOf(video("条目", 1, 1, 5001)) })
+
+        assertEquals("系列名", page.items.single().collectionTitle)
+    }
+
+    @Test
+    fun seasonUsesMetaTotalWhenPageTotalIsMissing() = runBlocking {
+        val season = cursor("https://space.bilibili.com/123/lists/457?type=season")
+        val page = BiliCollections.page(season, { url ->
+            assertTrue(url.contains("/seasons_archives_list?"))
+            JSONObject("""{"archives":[{"bvid":"BV1xx411c7mD"}],"meta":{"name":"合集名","total":31},"page":{"page_size":30}}""")
+        }, { _, _ -> error("Season request is unsigned") }, { listOf(video("条目", 1, 1, 5001)) })
+
+        assertEquals(2, page.more?.start)
+    }
+
+    @Test
+    fun bangumiAndCourseCarrySeriesTitleIntoFilenamesAndDirectories() {
+        val response = JSONObject("""{"title":"课程/系列","episodes":[{"id":1,"title":"第一集"}],
+            "section":[{"episodes":[{"id":1},{"id":2,"title":"第二集"}]}]}""")
+
+        for ((kind, route) in listOf("bangumi" to "bangumi", "course" to "cheese")) {
+            val episodes = BiliApi.episodeItems(response, kind)
+            assertEquals(listOf(1L, 2L), episodes.map { it.episodeId })
+            val second = episodes.last()
+            assertEquals("https://www.bilibili.com/$route/play/ep2", second.sourceUrl)
+            assertEquals("课程/系列", second.collectionTitle)
+            assertEquals("课程_系列", FileNaming.collectionDirectoryName(second))
+            assertEquals("课程_系列-第二集.mp4", FileNaming.render(second, "{collection}-{part}"))
+        }
+    }
+
     private fun cursor(url: String): PlaylistPage {
         val link = requireNotNull(Links.biliCollection(url))
         return PlaylistPage(link.key, 1, bili = link)

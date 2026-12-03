@@ -730,9 +730,12 @@ public sealed partial class HomePage : Page
                     item = item with { X = doc with { Related = related } };
                 }
                 var extension = task.Audio?.Extension ?? item.X?.OutputExtension ?? ".mp4";
-                var fileName = FileNaming.Render(item, settings.FileNameTemplate, names.GetValueOrDefault(item.Id), extension,
+                var customName = names.GetValueOrDefault(item.Id);
+                var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
-                await App.Services.Queue.AddAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName }, task.Format, task.Audio, allowCompletedDuplicate: true);
+                await App.Services.Queue.AddAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
+                    task.Format, task.Audio, allowCompletedDuplicate: true,
+                    fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null);
             }
             Show("已加入下载队列", InfoBarSeverity.Success);
             if (navigate) App.Main.OpenQueue();

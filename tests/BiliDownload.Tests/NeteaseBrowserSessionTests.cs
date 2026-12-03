@@ -23,6 +23,18 @@ public sealed class NeteaseBrowserSessionTests
     }
 
     [Fact]
+    public void BrowserSessionPrefersHostOnlyOverBothDomainCookies()
+    {
+        var header = NeteaseSession.FromBrowserCookies([
+            Cookie(".music.163.com", "MUSIC_U", "subdomain-token"),
+            Cookie("MUSIC.163.COM", "MUSIC_U", "host-token"),
+            Cookie(".163.com", "MUSIC_U", "parent-token")
+        ]);
+
+        Assert.Equal("MUSIC_U=host-token", header);
+    }
+
+    [Fact]
     public void BrowserSessionRequiresLiveMusicAuthCookie()
     {
         var exception = Assert.Throws<BiliException>(() => NeteaseSession.FromBrowserCookies([

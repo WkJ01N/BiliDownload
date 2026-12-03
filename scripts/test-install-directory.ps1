@@ -1,7 +1,10 @@
 ﻿param([string]$PackageDirectory)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-if (-not $PackageDirectory) { $PackageDirectory = Join-Path $projectRoot 'artifacts/windows-0.4.4' }
+if (-not $PackageDirectory) {
+    $version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'src/BiliDownload.Windows/BiliDownload.Windows.csproj'))).Project.PropertyGroup.Version
+    $PackageDirectory = Join-Path $projectRoot "artifacts/windows-$version"
+}
 $names = (Get-ChildItem -LiteralPath $PackageDirectory | Sort-Object Name).Name -join ','
 if ($names -ne 'app,BiliDownload.exe,docs') { throw "Unexpected publish root: $names" }
 foreach ($relative in @('app/BiliDownload.pri','app/Assets/AppIcon.ico','app/tools/ffmpeg.exe','app/Microsoft.WindowsAppRuntime.Insights.Resource.dll')) {

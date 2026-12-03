@@ -7,6 +7,33 @@ namespace BiliDownload.Tests;
 
 public sealed class PortableBackupTests
 {
+    [Fact]
+    public async Task ExportKeepsNewestDistinctLinksInEachGroupAndRemainsImportable()
+    {
+        DownloadTaskData TaskFor(int id, DownloadState state, int seconds) => new(Guid.NewGuid(),
+            Item($"https://music.163.com/song?id={id}"), 128, "local",
+            State: state, CreatedAt: DateTimeOffset.UnixEpoch.AddSeconds(seconds));
+
+        var tasks = Enumerable.Range(1, 1002).SelectMany(id => new[]
+        {
+            TaskFor(id, DownloadState.Paused, id),
+            TaskFor(id + 2000, DownloadState.Completed, id)
+        }).Append(TaskFor(1001, DownloadState.Failed, 1003)).Append(TaskFor(2001, DownloadState.Canceled, 1004));
+        var backup = PortableBackup.Create(new("local"), tasks);
+        using var stream = new MemoryStream();
+        await backup.WriteAsync(stream);
+        stream.Position = 0;
+        var restored = await PortableBackup.ReadAsync(stream);
+
+        Assert.Equal(1000, restored.PendingLinks.Count);
+        Assert.Equal(1000, restored.CompletedLinks.Count);
+        Assert.Equal("https://music.163.com/song?id=1001", restored.PendingLinks[0]);
+        Assert.Equal("https://music.163.com/song?id=1002", restored.PendingLinks[1]);
+        Assert.Equal("https://music.163.com/song?id=3", restored.PendingLinks[^1]);
+        Assert.Equal("https://music.163.com/song?id=3002", restored.CompletedLinks[0]);
+        Assert.Equal("https://music.163.com/song?id=2003", restored.CompletedLinks[^1]);
+    }
+
     // The same version 1 fixture is read by the Android tests.
     private const string Fixture = """
         {

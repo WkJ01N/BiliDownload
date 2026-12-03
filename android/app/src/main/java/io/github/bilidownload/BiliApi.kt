@@ -48,6 +48,22 @@ class BiliApi(private val session: Session) {
             112 -> "1080p 高码率"; 116 -> "1080p 60帧"; 120 -> "4K"; 125 -> "HDR"; 126 -> "杜比视界"; 127 -> "8K"
             else -> "画质 $q"
         }
+
+        internal fun episodeItems(data: JSONObject, kind: String): List<MediaItem> {
+            val episodes = (data.optJSONArray("episodes").objects() +
+                data.optJSONArray("section").objects().flatMap { it.optJSONArray("episodes").objects() })
+                .distinctBy { it.optLong("id") }
+            if (episodes.isEmpty()) return emptyList()
+            val title = data.getString("title")
+            val route = if (kind == "course") "cheese/play/ep" else "bangumi/play/ep"
+            return episodes.mapIndexed { index, episode ->
+                val id = episode.getLong("id")
+                val part = "${episode.optString("title")} ${episode.optString("long_title")}".trim()
+                MediaItem("$kind:$id", title, part, kind, episode.optLong("aid"), episode.optString("bvid"),
+                    episode.optLong("cid"), id, index + 1, episode.optString("cover", data.optString("cover")),
+                    partCount = episodes.size, sourceUrl = "https://www.bilibili.com/$route$id", collectionTitle = title)
+            }
+        }
     }
     private val shortLinks = ShortLinks(request = { url -> withContext(Dispatchers.IO) {
         val generation = session.generation
@@ -145,13 +161,7 @@ class BiliApi(private val session: Session) {
                 if (prefix == "md") { id = api("https://api.bilibili.com/pgc/review/user?media_id=$id").getJSONObject("media").getLong("season_id").toString(); prefix = "ss" }
                 val endpoint = if (kind == "course") "pugv/view/web/season" else "pgc/view/web/season"
                 val data = api("https://api.bilibili.com/$endpoint?${if(prefix == "ep") "ep_id" else "season_id"}=$id")
-                val episodes = data.optJSONArray("episodes").objects().toMutableList()
-                data.optJSONArray("section").objects().forEach { episodes += it.optJSONArray("episodes").objects() }
-                episodes.distinctBy { it.optLong("id") }.forEachIndexed { index, e ->
-                    val epId = e.getLong("id")
-                    val epUrl = "https://www.bilibili.com/" + (if (kind == "course") "cheese/play/ep" else "bangumi/play/ep") + epId
-                    items += MediaItem("$kind:$epId", data.getString("title"), "${e.optString("title")} ${e.optString("long_title")}".trim(), kind, e.optLong("aid"), e.optString("bvid"), e.optLong("cid"), epId, index + 1, e.optString("cover", data.optString("cover")), episodes.distinctBy { it.optLong("id") }.size, sourceUrl = epUrl)
-                }
+                items += episodeItems(data, kind)
             } else throw BiliException("请提供 B 站视频、番剧、课程、收藏夹、合集、系列或 UP 主投稿链接。")
             val rows = items.drop(start)
             if(video != null) {

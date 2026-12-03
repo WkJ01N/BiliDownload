@@ -6,6 +6,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -22,7 +23,10 @@ class Session(context: Context, private val storageName: String = "session", pri
         get() = mutableAccount.value.state
         set(value) { mutableAccount.value = mutableAccount.value.copy(state = value, username = if(value == SessionState.Guest || value == SessionState.Expired) null else mutableAccount.value.username) }
     @Synchronized fun updateProfile(username: String) {
-        if(username.isNotBlank()) { prefs.edit().putString("username", username).apply(); mutableAccount.value = mutableAccount.value.copy(username = username) }
+        if (username.isNotBlank()) {
+            prefs.edit { putString("username", username) }
+            mutableAccount.value = mutableAccount.value.copy(username = username)
+        }
     }
     @Synchronized fun acceptNavigation(expected: Long, loggedIn: Boolean, username: String) {
         if(expected != generation) return
@@ -47,9 +51,18 @@ class Session(context: Context, private val storageName: String = "session", pri
     }.getOrDefault("")
     @Synchronized fun save(cookie: String, username: String = "") {
         revision.incrementAndGet()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key())
-        prefs.edit().putString("value", Base64.encodeToString(cipher.iv + cipher.doFinal(cookie.toByteArray()), Base64.NO_WRAP)).putString("username", username.takeIf { it.isNotBlank() }).commit()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val sealedCookie = Base64.encodeToString(cipher.iv + cipher.doFinal(cookie.toByteArray()), Base64.NO_WRAP)
+        prefs.edit(commit = true) {
+            putString("value", sealedCookie)
+            putString("username", username.takeIf { it.isNotBlank() })
+        }
         mutableAccount.value = AccountInfo(SessionState.Saved, username.takeIf { it.isNotBlank() })
     }
-    @Synchronized fun clear() { revision.incrementAndGet(); prefs.edit().clear().commit(); state = SessionState.Guest }
+    @Synchronized fun clear() {
+        revision.incrementAndGet()
+        prefs.edit(commit = true) { clear() }
+        state = SessionState.Guest
+    }
 }

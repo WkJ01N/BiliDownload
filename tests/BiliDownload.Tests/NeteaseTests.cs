@@ -901,8 +901,10 @@ public sealed class NeteaseTests
         return file;
     }
 
-    [Fact]
-    public async Task NeteaseClientRejectsTrialUrlAndDegradesToPlayableLevel()
+    [Theory]
+    [InlineData(true, 320)]
+    [InlineData(false, 192)]
+    public async Task NeteaseClientRejectsTrialUrlAndDegradesToPlayableLevel(bool levelReported, int expectedQuality)
     {
         var temp = Path.Combine(Path.GetTempPath(), "netease-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
@@ -919,7 +921,9 @@ public sealed class NeteaseTests
                     if (uri.Contains("level=lossless", StringComparison.Ordinal))
                         return JsonResponse("""{"code":200,"data":[{"url":"http://m701.music.126.net/trial.mp3","br":128000,"type":"mp3","level":"standard","code":200,"freeTrialInfo":{"start":0,"end":30}}]}""");
                     if (uri.Contains("level=exhigh", StringComparison.Ordinal))
-                        return JsonResponse("""{"code":200,"data":[{"url":"http://m701.music.126.net/full-redirect.mp3","br":320000,"type":"mp3","level":"exhigh","code":200,"freeTrialInfo":null}]}""");
+                        return JsonResponse(levelReported
+                            ? """{"code":200,"data":[{"url":"http://m701.music.126.net/full-redirect.mp3","br":192000,"type":"mp3","level":"exhigh","code":200,"freeTrialInfo":null}]}"""
+                            : """{"code":200,"data":[{"url":"http://m701.music.126.net/full-redirect.mp3","br":192000,"type":"mp3","code":200,"freeTrialInfo":null}]}""");
                 }
                 if (uri.Contains("/weapi/song/enhance/player/url", StringComparison.Ordinal))
                     return JsonResponse("""{"code":200,"data":[{"url":null,"code":404}]}""");
@@ -944,6 +948,7 @@ public sealed class NeteaseTests
             Assert.False(seenCdnCookie);
             Assert.EndsWith(".mp3", download.Path, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("MP3", download.Track.Codec);
+            Assert.Equal(expectedQuality, download.Quality);
             Assert.Equal(mp3Bytes.Length, new FileInfo(download.Path).Length);
         }
         finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
@@ -1140,14 +1145,15 @@ public sealed class NeteaseTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, false)]
-    [InlineData(false, true, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(true, true, true, false)]
-    [InlineData(true, true, false, true)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, true, false, true, true)]
     public async Task DownloadQueueNeteaseDowngradePublishesOptionalLyricsWithActualAudioName(
-        bool saveLyrics, bool embedLyrics, bool failLyrics, bool groupCollections)
+        bool saveLyrics, bool embedLyrics, bool failLyrics, bool groupCollections, bool nameFromTemplate)
     {
         var root = Path.Combine(Path.GetTempPath(), "netease-queue-" + Guid.NewGuid().ToString("N"));
         var downloadRoot = Path.Combine(root, "out");
@@ -1158,7 +1164,8 @@ public sealed class NeteaseTests
             const string lyrics = "[00:01.23]晴天\n[00:01.23]晴朗的一天\n";
             var item = SongItem(999000, playlistId: "ne:playlist:123") with { CollectionTitle = "歌单:现场/录音" };
             var mp3Bytes = MinimalMp3();
-            var existingSidecar = Path.Combine(outputDir, "周杰伦 - 晴天.lrc");
+            var actualStem = nameFromTemplate ? "晴天 - 极高" : "周杰伦 - 晴天";
+            var existingSidecar = Path.Combine(outputDir, actualStem + ".lrc");
             if (saveLyrics)
             {
                 Directory.CreateDirectory(outputDir);
@@ -1185,8 +1192,8 @@ public sealed class NeteaseTests
                     AutoCollectionDirectory: groupCollections));
             var flacOutput = new AudioOutput(NeteaseQuality.TrackFor(item, 999), 0);
             await queue.AddAsync([item], 999, downloadRoot,
-                new Dictionary<string, string> { [item.Id] = "周杰伦 - 晴天.flac" },
-                flacOutput.Track.Id, flacOutput);
+                new Dictionary<string, string> { [item.Id] = nameFromTemplate ? "晴天 - 无损.flac" : "周杰伦 - 晴天.flac" },
+                flacOutput.Track.Id, flacOutput, fileNameTemplate: nameFromTemplate ? "{title} - {quality}" : null);
 
             var deadline = DateTime.UtcNow.AddSeconds(10);
             DownloadTaskData? task = null;
@@ -1206,7 +1213,7 @@ public sealed class NeteaseTests
             Assert.Equal(saveLyrics || embedLyrics ? 1 : 0, Volatile.Read(ref lyricRequests));
             if (saveLyrics) Assert.Equal("已有歌词", File.ReadAllText(existingSidecar));
             var hasNewSidecar = saveLyrics && !failLyrics;
-            Assert.Equal(hasNewSidecar ? "周杰伦 - 晴天 (1).mp3" : "周杰伦 - 晴天.mp3", task.FinalFileName);
+            Assert.Equal(actualStem + (hasNewSidecar ? " (1).mp3" : ".mp3"), task.FinalFileName);
             if (hasNewSidecar)
                 Assert.Equal(lyrics, File.ReadAllText(Path.ChangeExtension(task.FilePath!, ".lrc")));
             Assert.Equal((saveLyrics ? 1 : 0) + (hasNewSidecar ? 1 : 0), Directory.GetFiles(outputDir, "*.lrc").Length);

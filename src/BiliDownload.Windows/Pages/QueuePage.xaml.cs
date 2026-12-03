@@ -1090,7 +1090,9 @@ public sealed partial class QueuePage : Page
 
             var dir = targetItem.X?.DirectoryUnder(settings.DownloadDirectory, settings.XSortByType, audio != null) ?? settings.DownloadDirectory;
             var fileName = FileNaming.Render(targetItem, settings.FileNameTemplate, null, extension, quality, audio);
-            await App.Services.Queue.AddAsync([targetItem], quality, dir, new Dictionary<string, string> { [targetItem.Id] = fileName }, formatId, audio, allowCompletedDuplicate: true);
+            await App.Services.Queue.AddAsync([targetItem], quality, dir, new Dictionary<string, string> { [targetItem.Id] = fileName },
+                formatId, audio, allowCompletedDuplicate: true,
+                fileNameTemplate: targetItem.Netease != null ? settings.FileNameTemplate : null);
             Show("已加入下载队列", InfoBarSeverity.Success);
             if (completed) App.Main.OpenQueue();
         }

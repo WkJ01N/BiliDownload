@@ -89,9 +89,11 @@ public sealed class DownloadQueue : IAsyncDisposable
         return null;
     }
 
-    public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false)
+    public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
+        string? fileNameTemplate = null)
     {
-        var groupCollections = settings?.Invoke()?.AutoCollectionDirectory == true;
+        var preferences = settings?.Invoke();
+        var groupCollections = preferences?.AutoCollectionDirectory == true;
         foreach (var item in items)
         {
             var output = audio;
@@ -104,12 +106,17 @@ public sealed class DownloadQueue : IAsyncDisposable
             }
             var child = groupCollections ? FileNaming.CollectionDirectoryName(item) : null;
             var destination = child == null ? directory : Path.Combine(directory, child);
+            var fileName = fileNames != null && fileNames.TryGetValue(item.Id, out var name)
+                ? FileNaming.Normalize(name, output?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null;
+            var queuedTemplate = item.Netease == null ? null : fileNameTemplate ??
+                (fileName != null ? null : preferences?.FileNameTemplate ?? FileNaming.DefaultTemplate);
             DownloadTaskData data;
             lock (sync)
             {
                 if (tasks.Values.Any(t => SameDownload(t, item, quality, output) &&
                     (IsActive(t) || !allowCompletedDuplicate && t.State == DownloadState.Completed))) continue;
-                data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow, OutputFileName: fileNames != null && fileNames.TryGetValue(item.Id, out var name) ? FileNaming.Normalize(name, output?.Extension ?? item.X?.OutputExtension ?? ".mp4") : null, FormatId: formatId, AudioOutput: output);
+                data = new(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow,
+                    OutputFileName: fileName, FormatId: formatId, AudioOutput: output, OutputFileNameTemplate: queuedTemplate);
                 tasks.Add(data.Id, data); revisions[data.Id] = 0; executionGates[data.Id] = new(1);
                 store.SaveAsync(data).GetAwaiter().GetResult();
             }
@@ -132,6 +139,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 Progress = 0,
                 FilePath = null,
                 OutputFileName = old.FinalFileName ?? old.OutputFileName,
+                OutputFileNameTemplate = null,
                 FinalFileName = null,
             };
             store.SaveAsync(data).GetAwaiter().GetResult();
@@ -378,7 +386,9 @@ public sealed class DownloadQueue : IAsyncDisposable
                             var requestedOutput = item.AudioOutput ?? new AudioOutput(NeteaseQuality.TrackFor(item.Item, item.Quality), 0);
                             var song = await netease.FetchSongAsync(item.Item, item.Quality, work, fraction => UpdateAsync(id, revision, t => t with {
                                 Progress = fraction * 85, Message = "正在下载网易云音频" }, false).GetAwaiter().GetResult(), ct, transfer);
-                            videoFiles = [song.Path]; audioFile = null; actualQuality = item.Quality;
+                            videoFiles = [song.Path]; audioFile = null;
+                            actualQuality = song.Quality > 0 ? song.Quality : NeteaseQuality.ActualCode(
+                                song.Track.Id[(song.Track.Id.LastIndexOf('-') + 1)..], song.Track.Bitrate, song.Track.Codec, item.Quality);
                             item = item with { AudioOutput = new AudioOutput(song.Track, requestedOutput.Mp3Kbps), FormatId = null };
                             temporary = Path.Combine(work, "merged" + item.AudioOutput.Extension);
                             if (item.AudioOutput is { } finalOutput &&
@@ -427,13 +437,8 @@ public sealed class DownloadQueue : IAsyncDisposable
                         if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct, coverRequests);
                         else if (item.Item.X == null) await MediaDownloader.MergeAsync(executable, videoFiles, audioFile, temporary, ct);
                         ct.ThrowIfCancellationRequested();
-                        var neteaseExtension = item.AudioOutput?.Extension ?? ".mp3";
                         var filename = item.Item.Netease != null
-                            ? (item.OutputFileName is { Length: > 0 } preset
-                                ? (preset.EndsWith(neteaseExtension, StringComparison.OrdinalIgnoreCase)
-                                    ? preset
-                                    : Path.ChangeExtension(preset, neteaseExtension))
-                                : FileNaming.Render(item.Item, extension: neteaseExtension))
+                            ? NeteaseFileName(item, actualQuality, downloadSettings?.FileNameTemplate)
                             : item.OutputFileName ?? (item.Item.ExternalPlatform != null ? FileNaming.Render(item.Item,
                                 downloadSettings?.FileNameTemplate ?? FileNaming.DefaultTemplate, extension: item.AudioOutput?.Extension ?? ".mp4",
                                 quality: actualQuality, audio: item.AudioOutput)
@@ -503,6 +508,18 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     private sealed record DownloadSidecar(string Extension, byte[] Content);
+
+    private static string NeteaseFileName(DownloadTaskData task, int actualQuality, string? legacyTemplate)
+    {
+        var extension = task.AudioOutput?.Extension ?? ".mp3";
+        var template = task.OutputFileNameTemplate;
+        var preset = task.OutputFileName;
+        if (string.IsNullOrEmpty(preset) || (actualQuality != task.Quality &&
+            template?.Contains("{quality}", StringComparison.Ordinal) == true))
+            return FileNaming.Render(task.Item, template ?? legacyTemplate ?? FileNaming.DefaultTemplate,
+                extension: extension, quality: actualQuality, audio: task.AudioOutput);
+        return preset.EndsWith(extension, StringComparison.OrdinalIgnoreCase) ? preset : Path.ChangeExtension(preset, extension);
+    }
 
     private async Task<(string? Lyrics, DownloadSidecar[] Sidecars)> GetDownloadExtrasAsync(
         DownloadTaskData item, AppSettings? preferences, CancellationToken ct)

@@ -7,7 +7,7 @@ namespace BiliDownload.Core;
 public static class FileNaming
 {
     public const string DefaultTemplate = "{name}";
-    public static readonly string[] Variables = ["name", "title", "part", "index", "bvid", "id", "artist", "album", "platform", "quality"];
+    public static readonly string[] Variables = ["name", "title", "part", "index", "bvid", "id", "artist", "album", "platform", "quality", "collection"];
     public static void Validate(string template)
     {
         if (string.IsNullOrWhiteSpace(template)) throw new BiliException("文件名模板不能为空。");
@@ -47,7 +47,7 @@ public static class FileNaming
             ["album"] = PreferTag(tags?.Album, item.Netease?.Album, item.SourceTags?.Album),
             ["platform"] = item switch { { Netease: not null } => "网易云", { X: not null } => "X", { ExternalPlatform: { } platform } => ExternalMediaLink.Label(platform),
                 { YoutubeId: not null } or { Music: true } => "YouTube", _ => "B 站" },
-            ["quality"] = QualityLabel(item, quality, audio) };
+            ["quality"] = QualityLabel(item, quality, audio), ["collection"] = item.CollectionTitle ?? "" };
         return Normalize(Regex.Replace(template, @"\{([^{}]+)\}", m => values[m.Groups[1].Value]), extension);
     }
 

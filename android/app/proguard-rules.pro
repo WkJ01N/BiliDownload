@@ -18,6 +18,7 @@
 
 # App data models serialized by Gson (tasks.db & rememberSaveable)
 # MediaItem.collectionTitle, MediaItem.sourceTags and DownloadEntry.collectionDirectory are optional for old tasks.
+# DownloadEntry.outputFileNameTemplate is optional for old tasks and preserves automatic NetEase naming.
 # MediaItem.externalPlatform and MediaItem.externalSourceUrl are optional for old tasks.
 # PlaylistPage.collectionTitle carries the resolved collection name across pages.
 -keep class io.github.bilidownload.MediaItem { *; }

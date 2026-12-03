@@ -19,7 +19,7 @@ public interface INeteaseService
     Task<string?> GetLyricsAsync(string songId, CancellationToken ct = default) => Task.FromResult<string?>(null);
 }
 
-public sealed record NeteaseDownload(string Path, AudioTrack Track);
+public sealed record NeteaseDownload(string Path, AudioTrack Track, int Quality = 0);
 
 public sealed record NeteaseAccount(string Nickname, long UserId, int VipType)
 {
@@ -670,6 +670,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             .ToList();
         if (candidates.Count == 0) candidates.Add(NeteaseQuality.Standard);
         UrlResult? result = null;
+        var attempted = requested;
         var sawTrial = false;
         BiliException? firstError = null;
         foreach (var level in candidates)
@@ -693,6 +694,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             if (attempt.Url.Length > 0)
             {
                 result = attempt;
+                attempted = level;
                 break;
             }
         }
@@ -710,25 +712,26 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 _ => firstError ?? new BiliException("该歌曲暂时无法下载（可能因版权限制或下架）。", BiliErrorKind.Unknown)
             };
         }
-        var extension = ResolveExtension(result, requested);
+        var bitrate = result.Br > 0 ? (int)Math.Round(result.Br / 1000d) : 0;
+        var actualQuality = NeteaseQuality.ActualCode(result.Level, bitrate,
+            result.Type.Length > 0 ? result.Type : attempted.Container, attempted.Code);
+        var actualLevel = result.Level.Length > 0 ? result.Level : NeteaseQuality.LevelFor(actualQuality).Level;
+        var extension = ResolveExtension(result, actualQuality);
         Directory.CreateDirectory(workDirectory);
         var path = Path.Combine(workDirectory, "song" + extension);
         var url = result.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "https://" + result.Url[7..] : result.Url;
-        var source = new DownloadSource(song.SongId, result.Level.Length > 0 ? result.Level : requested.Level,
+        var source = new DownloadSource(song.SongId, actualLevel,
             extension, result.Br, result.Size, result.Md5);
         await DownloadAsync(url, path, source, progress, ct, transfer);
         path = await DecodeEncryptedAsync(path, ct);
         var fileInfo = new FileInfo(path);
         var bytes = fileInfo.Length;
-        var actualLevel = NeteaseQuality.CodeForLevel(result.Level);
-        if (actualLevel <= 0) actualLevel = requested.Code;
         var codec = NcmDecoder.CodecFromExtension(Path.GetExtension(path));
-        var bitrate = result.Br > 0 ? (int)Math.Round(result.Br / 1000d) : requested.Bitrate;
         var seconds = song.DurationMs > 0 ? song.DurationMs / 1000d : 0;
         var track = new AudioTrack(
-            Id: $"{item.Id}-{result.Level}",
+            Id: $"{item.Id}-{actualLevel}",
             Codec: codec,
-            Bitrate: bitrate,
+            Bitrate: bitrate > 0 ? bitrate : NeteaseQuality.LevelFor(actualQuality).Bitrate,
             Language: "zh",
             Channels: 2,
             Duration: seconds,
@@ -738,7 +741,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             Tags: new MusicTags(item.Title, song.Artist, song.Album, song.CoverUrl),
             Container: Path.GetExtension(path).TrimStart('.'),
             Drc: false);
-        return new NeteaseDownload(path, track);
+        return new NeteaseDownload(path, track, actualQuality);
     }
 
     async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
@@ -810,13 +813,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             md5.Length == 32 && md5.All(char.IsAsciiHexDigit) ? md5.ToLowerInvariant() : "");
     }
 
-    private static string ResolveExtension(UrlResult result, NeteaseQualityLevel requested)
+    private static string ResolveExtension(UrlResult result, int quality)
     {
         var type = result.Type.ToLowerInvariant();
         if (type is "mp3" or "flac" or "wav" or "m4a" or "aac" or "ogg" or "ape") return "." + type;
-        var code = NeteaseQuality.CodeForLevel(result.Level);
-        if (code <= 0) code = requested.Code;
-        return NeteaseQuality.ExtensionFor(code);
+        return NeteaseQuality.ExtensionFor(quality);
     }
 
     private sealed record DownloadSource(string SongId, string Level, string Extension, int Bitrate, long Size, string Md5);

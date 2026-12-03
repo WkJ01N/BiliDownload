@@ -82,7 +82,9 @@ public sealed class BiliDanmakuTests
         var originalXml = new UTF8Encoding(true).GetPreamble()
             .Concat(Encoding.UTF8.GetBytes("<i>\r\n<d p=\"0,1,25,16777215\">滚动</d>\r\n</i>")).ToArray();
         var handler = new DanmakuHandler(originalXml);
-        using var client = new BiliClient(handler);
+        var sessionHandler = new DanmakuHandler([]);
+        using var client = new BiliClient(sessionHandler, network: null, danmakuHandler: handler);
+        client.Cookies.Add(new Uri("https://bilibili.com/"), new Cookie("SESSDATA", "logged-in", "/", ".bilibili.com"));
         var part = new MediaItem("video:99", "视频", "P2", "", MediaKind.Video, 22, "BV1MU411S7iJ", 99, 0, 2, "");
 
         Assert.Null(await client.GetDanmakuAsync(part, BiliDanmakuFormat.Disabled));
@@ -94,6 +96,7 @@ public sealed class BiliDanmakuTests
         handler.Body = Encoding.UTF8.GetBytes("<!DOCTYPE i [<!ENTITY x SYSTEM \"file:///no-read\">]><i>&x;</i>");
         Assert.Null(await client.GetDanmakuAsync(part, BiliDanmakuFormat.Xml));
         Assert.Null(await client.GetDanmakuAsync(part, BiliDanmakuFormat.Ass));
+        Assert.Empty(sessionHandler.Requests);
     }
 
     [Fact]
@@ -115,6 +118,7 @@ public sealed class BiliDanmakuTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.False(request.Headers.Contains("Cookie"));
             Requests.Add(request.RequestUri!);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Body) });
         }

@@ -26,7 +26,7 @@ public static class NeteaseQuality
         Levels.FirstOrDefault(l => l.Code == code) ??
         Levels.LastOrDefault(l => l.Code <= code) ?? Standard;
 
-    public static int CodeForLevel(string level) => level?.ToLowerInvariant() switch
+    public static int CodeForLevel(string? level) => level?.ToLowerInvariant() switch
     {
         "standard" => 128,
         "higher" => 192,
@@ -36,6 +36,14 @@ public static class NeteaseQuality
         "jymaster" or "sky" or "jyeffect" or "dolby" or "vivid" => 2000,
         _ => 0
     };
+
+    internal static int ActualCode(string? level, int bitrateKbps, string codec, int fallback)
+    {
+        if (CodeForLevel(level) is > 0 and var code) return code;
+        if (bitrateKbps > 0 && codec.ToLowerInvariant() is "mp3" or "aac" or "m4a")
+            return LevelFor(Math.Min(bitrateKbps, Default.Code)).Code;
+        return fallback;
+    }
 
     /// <summary>item.Netease.MaxBitrate 可能是 privilege.pl 的原始 bps（如 999000），也可能是 kbps。</summary>
     public static int CapKbps(int maxBitrate) => maxBitrate <= 0 ? 0 : maxBitrate > 10000 ? maxBitrate / 1000 : maxBitrate;

@@ -38,7 +38,8 @@ public record DownloadPlan(MediaVariant Variant, IReadOnlyList<StreamPart> Video
 public enum DownloadState { Queued, Downloading, Merging, Paused, Completed, Failed, Canceled }
 public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Directory,
     DownloadState State = DownloadState.Queued, double Progress = 0, string Message = "等待下载",
-    string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null)
+    string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null,
+    string? OutputFileNameTemplate = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }

@@ -7,6 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -171,7 +172,7 @@ internal class MediaPublisher(private val context: Context) {
             else -> "$folder/BiliDownload"
         }
         val parent = tree?.let {
-            val root = DocumentFile.fromTreeUri(context, Uri.parse(it)) ?: throw IOException("目录不可用")
+            val root = DocumentFile.fromTreeUri(context, it.toUri()) ?: throw IOException("目录不可用")
             val child = if (destination != null) postFolder ?: folder else group
             if (child == null) root else {
                 (root.findFile(child) ?: root.createDirectory(child))?.takeIf { it.isDirectory }

@@ -160,7 +160,7 @@ internal object BiliCollections {
     ): String = when (link.kind) {
         BiliCollectionLink.Kind.Favorites -> data.optJSONObject("info")?.optString("title").orEmpty().ifBlank { "收藏夹 ${link.id}" }
         BiliCollectionLink.Kind.Season -> data.optJSONObject("meta")?.optString("name").orEmpty().ifBlank { "合集 ${link.id}" }
-        BiliCollectionLink.Kind.Series -> {
+        BiliCollectionLink.Kind.Series -> data.optJSONObject("meta")?.optString("name").orEmpty().ifBlank {
             val name = try {
                 get("$api/x/series/series?series_id=${link.id}").optJSONObject("meta")?.optString("name").orEmpty()
             } catch (_: BiliException) {
@@ -183,6 +183,8 @@ internal object BiliCollections {
         val total = when (kind) {
             BiliCollectionLink.Kind.Favorites -> data.optJSONObject("info")?.optLong("media_count", -1)
             BiliCollectionLink.Kind.Uploads -> page?.optLong("count", -1)
+            BiliCollectionLink.Kind.Season -> page?.optLong("total")?.takeIf { it > 0 }
+                ?: data.optJSONObject("meta")?.optLong("total")?.takeIf { it > 0 }
             else -> page?.optLong("total", -1)
         }
         val size = (page?.optInt("page_size", page.optInt("size", page.optInt("ps", pageSize))) ?: pageSize)

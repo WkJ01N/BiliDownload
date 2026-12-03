@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import io.github.bilidownload.AudioToolbox
 import io.github.bilidownload.BiliException
 import io.github.bilidownload.LocalAudioFormat
+import io.github.bilidownload.AudioFileSnapshot
 import io.github.bilidownload.LocalAudioTags
 import io.github.bilidownload.LocalAudioUnlock
 import io.github.bilidownload.saltColors
@@ -194,6 +195,7 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var tags by remember(uri) { mutableStateOf<LocalAudioTags?>(null) }
+    var snapshot by remember(uri) { mutableStateOf<AudioFileSnapshot?>(null) }
     var image by remember(uri) { mutableStateOf<Uri?>(null) }
     var loading by remember(uri) { mutableStateOf(true) }
     var saving by remember(uri) { mutableStateOf(false) }
@@ -203,7 +205,9 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
     }
     LaunchedEffect(uri) {
         try {
-            tags = toolbox.readTags(uri)
+            val edit = toolbox.readTags(uri)
+            snapshot = edit.snapshot
+            tags = edit.tags
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -250,14 +254,15 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
             }
         },
         confirmButton = {
-            SaltTextButton(enabled = tags != null && !saving, onClick = {
+            SaltTextButton(enabled = tags != null && snapshot != null && !saving, onClick = {
                 val draft = tags
-                if (draft != null && !saving) {
+                val original = snapshot
+                if (draft != null && original != null && !saving) {
                     saving = true
                     error = null
                     scope.launch {
                         try {
-                            toolbox.saveTags(uri, draft, image)
+                            toolbox.saveTags(uri, draft, original, image)
                             onSaved()
                         } catch (e: CancellationException) {
                             throw e

@@ -77,4 +77,21 @@ class AudioToolboxTest {
         assertTrue(props.containsKey("LYRICS"))
         assertTrue(props.containsKey("REPLAYGAIN_ALBUM_GAIN"))
     }
+
+    @Test
+    fun audioTagSnapshotRejectsDifferentLength() {
+        val original = AudioFileSnapshot(1024, 500L)
+        original.requireUnchanged(AudioFileSnapshot(1024, 500L))
+        assertThrows(BiliException::class.java) {
+            original.requireUnchanged(AudioFileSnapshot(1025, 500L))
+        }
+    }
+
+    @Test
+    fun audioTagSnapshotRejectsSameLengthModification() {
+        val original = AudioFileSnapshot(1024, 500L)
+        assertThrows(BiliException::class.java) {
+            original.requireUnchanged(AudioFileSnapshot(1024, 501L))
+        }
+    }
 }
