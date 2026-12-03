@@ -28,10 +28,28 @@ public sealed class NeteaseBrowserSessionTests
         var header = NeteaseSession.FromBrowserCookies([
             Cookie(".music.163.com", "MUSIC_U", "subdomain-token"),
             Cookie("MUSIC.163.COM", "MUSIC_U", "host-token"),
+            Cookie("y.music.163.com", "MUSIC_U", "alternate-token"),
             Cookie(".163.com", "MUSIC_U", "parent-token")
         ]);
 
         Assert.Equal("MUSIC_U=host-token", header);
+    }
+
+    [Fact]
+    public void BrowserSessionUsesMusicAlternateHostAndKeepsItsCsrf()
+    {
+        var header = NeteaseSession.FromBrowserCookies([
+            Cookie(".163.com", "NMTID", "shared"),
+            Cookie("music.163.com", "MUSIC_U", "expired", expires: 100),
+            Cookie("music.163.com", "__csrf", "primary-csrf"),
+            Cookie(".y.music.163.com", "MUSIC_U", "alternate-domain-token"),
+            Cookie("y.music.163.com", "MUSIC_U", "alternate-host-token"),
+            Cookie("y.music.163.com", "__csrf", "alternate-csrf"),
+            Cookie("y.music.163.com", "MUSIC_U", "wrong-path", path: "/login"),
+            Cookie("h5.music.163.com", "MUSIC_U", "foreign-host-token")
+        ], now: 100);
+
+        Assert.Equal("NMTID=shared; MUSIC_U=alternate-host-token; __csrf=alternate-csrf", header);
     }
 
     [Fact]

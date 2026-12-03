@@ -1101,6 +1101,89 @@ public sealed class NeteaseTests
     }
 
     [Fact]
+    public async Task NeteaseClientQrUsesWeapiAndCarriesCookiesBetweenRequests()
+    {
+        const string key = "key+/=";
+        var requests = new List<(string Path, Task<string> Body)>();
+        using var handler = new DelegateHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("music.163.com", request.RequestUri!.Host);
+            Assert.Equal("https://music.163.com/", request.Headers.Referrer!.AbsoluteUri);
+            Assert.Equal("https://music.163.com", Assert.Single(request.Headers.GetValues("Origin")));
+            Assert.Equal("application/x-www-form-urlencoded", request.Content!.Headers.ContentType!.MediaType);
+            var path = request.RequestUri.AbsolutePath;
+            requests.Add((path, request.Content.ReadAsStringAsync()));
+
+            var cookie = Assert.Single(request.Headers.GetValues("Cookie"));
+            if (path == "/weapi/login/qrcode/unikey")
+            {
+                Assert.Contains("__remember_me=true", cookie);
+                Assert.Contains("NMTID=", cookie);
+                var response = JsonResponse("""{"code":200,"unikey":"key+/="}""");
+                response.Headers.TryAddWithoutValidation("Set-Cookie", "NMTID=qr-session; Path=/; Secure");
+                return response;
+            }
+
+            Assert.Equal("/weapi/login/qrcode/client/login", path);
+            Assert.Contains("NMTID=qr-session", cookie);
+            var confirmed = JsonResponse("""{"code":803,"nickname":"扫码用户","userId":123}""");
+            confirmed.Headers.TryAddWithoutValidation("Set-Cookie", "MUSIC_U=qr-auth; Path=/; Secure; HttpOnly");
+            return confirmed;
+        });
+        using var client = new NeteaseClient(handler);
+
+        var login = await client.CreateQrLoginAsync();
+        Assert.Equal(key, login.Key);
+        Assert.Equal("https://music.163.com/login?codekey=key%2B%2F%3D", login.Content);
+        var result = await client.PollQrLoginAsync(login.Key);
+        Assert.Equal(NeteaseQrState.Confirmed, result.State);
+        Assert.Contains("MUSIC_U=qr-auth", result.CookieHeader);
+        Assert.Equal(123, result.UserId);
+        Assert.Equal(["/weapi/login/qrcode/unikey", "/weapi/login/qrcode/client/login"], requests.Select(r => r.Path));
+
+        foreach (var request in requests)
+        {
+            var form = (await request.Body).Split('&').Select(part => part.Split('=', 2))
+                .ToDictionary(pair => pair[0], pair => WebUtility.UrlDecode(pair[1]), StringComparer.Ordinal);
+            Assert.Equal(2, form.Count);
+            Assert.NotEmpty(Convert.FromBase64String(form["params"]));
+            Assert.Matches("^[a-f0-9]{256}$", form["encSecKey"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("qr-key")]
+    public void NeteaseQrWeapiPayloadUsesTypedParameters(string? key)
+    {
+        using var payload = JsonDocument.Parse(NeteaseClient.QrLoginPayload(key));
+        var root = payload.RootElement;
+        Assert.Equal(1, root.GetProperty("type").GetInt32());
+        Assert.True(root.GetProperty("noCheckToken").GetBoolean());
+        if (key != null) Assert.Equal(key, root.GetProperty("key").GetString());
+        else Assert.False(root.TryGetProperty("key", out _));
+    }
+
+    [Theory]
+    [InlineData("""{"code":8821,"message":"验证失败"}""")]
+    [InlineData("""{"code":400,"message":"请切换其他登录方式"}""")]
+    [InlineData("""{"code":400,"msg":"请升级版本再试"}""")]
+    [InlineData("""{"code":400,"message":"","msg":"请升级新版本再试"}""")]
+    public async Task NeteaseClientQrRiskResponseRequiresWebLogin(string json)
+    {
+        using var client = new NeteaseClient(new DelegateHandler(_ => JsonResponse(json)));
+
+        var error = await Assert.ThrowsAsync<BiliException>(() => client.CreateQrLoginAsync());
+        Assert.Equal(BiliErrorKind.NeteaseWebLoginRequired, error.Kind);
+        var poll = await client.PollQrLoginAsync("qr-key");
+        Assert.Equal(NeteaseQrState.WebLoginRequired, poll.State);
+        Assert.Contains("网页登录", poll.Message);
+        Assert.Equal(error.Message, poll.Message);
+        Assert.Null(poll.CookieHeader);
+    }
+
+    [Fact]
     public async Task NeteaseClientQrReloginPrefersFreshJsonCookie()
     {
         using var handler = new DelegateHandler(_ => JsonResponse(

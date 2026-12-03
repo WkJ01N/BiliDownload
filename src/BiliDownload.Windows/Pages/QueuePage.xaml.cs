@@ -580,11 +580,18 @@ public sealed partial class QueuePage : Page
 
     private async void Login_Click(object sender, RoutedEventArgs e)
     {
-        var result = Item(sender).FailureKind == BiliErrorKind.NeteaseSession
-            ? await NeteaseLoginFlow.ShowAsync(XamlRoot)
-            : await LoginFlow.ShowAsync(XamlRoot);
-        if (result.Outcome == LoginOutcome.Success) Refresh();
-        if (AuthRecovery.LoginMessage(result, forTask: true) is { } message) Show(message, result.Outcome == LoginOutcome.Success ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        if (sender is not Button { IsEnabled: true } button) return;
+        button.IsEnabled = false;
+        try
+        {
+            var result = Item(sender).FailureKind == BiliErrorKind.NeteaseSession
+                ? await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease)
+                : await LoginFlow.ShowAsync(XamlRoot);
+            if (result.Outcome == LoginOutcome.Success) Refresh();
+            if (AuthRecovery.LoginMessage(result, forTask: true) is { } message)
+                Show(message, result.Outcome == LoginOutcome.Success ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        finally { button.IsEnabled = true; }
     }
 
     private void AudioSettings_Click(object sender, RoutedEventArgs e) => App.Main.OpenAudioSettings();

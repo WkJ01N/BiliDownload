@@ -467,7 +467,7 @@
                       <FontIcon Glyph="&#xE712;" FontSize="14"/>
                       <Button.Flyout>
                         <MenuFlyout>
-                          <MenuFlyoutItem Text="网页登录" Click="NeteaseWebLogin_Click"/>
+                          <MenuFlyoutItem Text="扫码登录（原生）" Click="NeteaseNativeLogin_Click"/>
                           <MenuFlyoutItem Text="导入 cookies.txt" Click="NeteaseImport_Click"/>
                           <MenuFlyoutItem x:Name="NeteaseRemoveMenuItem" Text="退出登录（移除会话）" Click="NeteaseRemove_Click"/>
                         </MenuFlyout>

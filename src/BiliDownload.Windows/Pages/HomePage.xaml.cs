@@ -657,7 +657,7 @@ public sealed partial class HomePage : Page
         try
         {
             var netease = recoveryKind == BiliErrorKind.NeteaseSession;
-            var result = netease ? await NeteaseLoginFlow.ShowAsync(XamlRoot) : await LoginFlow.ShowAsync(XamlRoot);
+            var result = netease ? await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease) : await LoginFlow.ShowAsync(XamlRoot);
             if (result.Outcome == LoginOutcome.Success)
             {
                 InvalidateParseCache();

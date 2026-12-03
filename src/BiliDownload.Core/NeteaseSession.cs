@@ -21,10 +21,29 @@ public static class NeteaseSession
     public static string FromBrowserCookies(IEnumerable<BrowserCookie> cookies, long? now = null)
     {
         var current = now ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var cookie in cookies.OrderBy(c => BrowserDomainPriority(c.Domain)))
+        var entries = cookies.ToArray();
+        var values = ReadScopedBrowserCookies(entries, "music.163.com", current);
+        if (!values.ContainsKey("MUSIC_U")) values = ReadScopedBrowserCookies(entries, "y.music.163.com", current);
+
+        if (!values.ContainsKey("MUSIC_U"))
+            throw new BiliException("尚未检测到网易云音乐登录状态，请先完成网页登录。", BiliErrorKind.NeteaseSession);
+        return Join(values.Select(pair => (pair.Key, pair.Value)));
+    }
+
+    private static Dictionary<string, string> ReadScopedBrowserCookies(BrowserCookie[] cookies, string host, long current)
+    {
+        int Priority(string domain)
         {
-            if (BrowserDomainPriority(cookie.Domain) < 0 || cookie.Path != "/") continue;
+            if (domain.Equals(host, StringComparison.OrdinalIgnoreCase)) return 3;
+            if (domain.Equals(".163.com", StringComparison.OrdinalIgnoreCase)) return 0;
+            if (domain.Equals(".music.163.com", StringComparison.OrdinalIgnoreCase)) return 1;
+            return domain.Equals("." + host, StringComparison.OrdinalIgnoreCase) ? 2 : -1;
+        }
+
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var cookie in cookies.OrderBy(c => Priority(c.Domain)))
+        {
+            if (Priority(cookie.Domain) < 0 || cookie.Path != "/") continue;
             if (cookie.ExpiresUnix != 0 && cookie.ExpiresUnix <= current) continue;
             if (string.IsNullOrWhiteSpace(cookie.Name) || string.IsNullOrWhiteSpace(cookie.Value) ||
                 cookie.Name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '=' or ';') ||
@@ -32,18 +51,8 @@ public static class NeteaseSession
             values[cookie.Name] = cookie.Value;
         }
 
-        if (!values.ContainsKey("MUSIC_U"))
-            throw new BiliException("尚未检测到网易云音乐登录状态，请先完成网页登录。", BiliErrorKind.NeteaseSession);
-        return Join(values.Select(pair => (pair.Key, pair.Value)));
+        return values;
     }
-
-    private static int BrowserDomainPriority(string domain) => domain.ToLowerInvariant() switch
-    {
-        ".163.com" => 0,
-        ".music.163.com" => 1,
-        "music.163.com" => 2,
-        _ => -1
-    };
 
     /// <summary>从 Netscape cookies.txt 中过滤网易云记录并返回请求头格式。</summary>
     public static string FromNetscape(string input)

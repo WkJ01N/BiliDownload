@@ -109,7 +109,7 @@ public partial class App : Application
                     await Task.Delay(500);
                     var detail = await Main.VerifyCommandsAsync(); await Main.CaptureAsync(Path.ChangeExtension(path, ".png")); File.WriteAllText(path, "WinUI window initialized successfully\n" + detail);
                 }
-                catch (Exception ex) { File.WriteAllText(path, "UI capture failed: " + ex.GetType().Name); }
+                catch (Exception ex) { File.WriteAllText(path, "UI capture failed: " + ex); }
                 Main.ExitApplication();
             };
             timer.Start();

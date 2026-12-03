@@ -97,7 +97,7 @@ public static class StartupLaunch
         return $"\"{trimmed}\" {AutoStartArgument}";
     }
 }
-public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio, NeteaseSession, NeteaseVip }
+public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio, NeteaseSession, NeteaseVip, NeteaseWebLoginRequired }
 public enum SessionState { Guest, Saved, Authenticated, Expired }
 public enum LoginOutcome { Success, Canceled, Failed }
 public record LoginResult(LoginOutcome Outcome, string? Message = null);

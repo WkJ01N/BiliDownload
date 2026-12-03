@@ -13,33 +13,50 @@ public enum WebLoginPlatform { YouTube, X, Netease }
 public sealed class WebLoginWindow : Window
 {
     private const string NeteaseOrigin = "https://music.163.com";
-    private const string NeteasePrompt = "请在下方登录网易云音乐，然后选择「完成登录」。";
+    private const string NeteasePrompt = "请在网页点击「登录」，扫码或用手机号登录，再点击「完成登录」。";
     private readonly WebLoginPlatform platform;
     private readonly string tempProfileDir;
+    private readonly string neteasePrompt;
     private readonly TaskCompletionSource<LoginResult> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly WebView2 webView = new();
     private readonly TextBlock statusText = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly ProgressBar progressBar = new() { IsIndeterminate = true, Height = 2, Visibility = Visibility.Collapsed };
-    private readonly Button completeButton = new() { Content = "完成登录", Style = (Style)Application.Current.Resources["SaltPillAccentButtonStyle"] };
+    private readonly Button completeButton = new() { Content = "完成登录", IsEnabled = false, Style = (Style)Application.Current.Resources["SaltPillAccentButtonStyle"] };
     private readonly Button cancelButton = new() { Content = "取消", Style = (Style)Application.Current.Resources["SaltTonalButtonStyle"] };
     private readonly Grid root = new();
     private bool finished;
     private bool initialized;
     private bool refreshing;
-    private bool neteaseCookieDetected;
+    private string? attemptedNeteaseHeader;
+    private VerifiedNeteaseSession? verifiedNeteaseSession;
     private CancellationTokenSource? neteaseValidation;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? pollTimer;
 
-    public static Task<LoginResult> ShowAsync(WebLoginPlatform platform)
+    private sealed record VerifiedNeteaseSession(string BrowserHeader, string CookieHeader, string Nickname, long UserId);
+
+    public static Task<LoginResult> ShowAsync(WebLoginPlatform platform, string? neteaseFallbackReason = null)
     {
-        var window = new WebLoginWindow(platform);
-        window.Activate();
-        return window.tcs.Task;
+        WebLoginWindow? window = null;
+        try
+        {
+            window = new WebLoginWindow(platform, neteaseFallbackReason);
+            window.Activate();
+            return window.tcs.Task;
+        }
+        catch (Exception) when (platform == WebLoginPlatform.Netease)
+        {
+            if (window != null)
+            {
+                try { window.Close(); } catch { }
+            }
+            return Task.FromResult(new LoginResult(LoginOutcome.Failed, BrowserUnavailable(platform)));
+        }
     }
 
-    private WebLoginWindow(WebLoginPlatform platform)
+    private WebLoginWindow(WebLoginPlatform platform, string? neteaseFallbackReason)
     {
         this.platform = platform;
+        neteasePrompt = string.IsNullOrWhiteSpace(neteaseFallbackReason) ? NeteasePrompt : $"{neteaseFallbackReason} {NeteasePrompt}";
         tempProfileDir = Path.Combine(Path.GetTempPath(), "BiliDownload-WebLogin-" + Guid.NewGuid().ToString("N"));
         Title = platform switch
         {
@@ -72,7 +89,7 @@ public sealed class WebLoginWindow : Window
         statusText.Text = platform switch
         {
             WebLoginPlatform.X => "请在下方网页登录 X，完成后点击右侧「完成登录」。",
-            WebLoginPlatform.Netease => NeteasePrompt,
+            WebLoginPlatform.Netease => neteasePrompt,
             _ => "请在下方网页登录 Google / YouTube，完成后点击右侧「完成登录」。"
         };
         headerGrid.Children.Add(statusText);
@@ -117,6 +134,7 @@ public sealed class WebLoginWindow : Window
             await webView.EnsureCoreWebView2Async(env);
             if (finished || webView.CoreWebView2 == null) return;
             initialized = true;
+            completeButton.IsEnabled = true;
             webView.NavigationStarting += (_, _) => progressBar.Visibility = Visibility.Visible;
             webView.NavigationCompleted += async (_, _) =>
             {
@@ -142,13 +160,14 @@ public sealed class WebLoginWindow : Window
         {
             if (finished) return;
             progressBar.Visibility = Visibility.Collapsed;
-            var message = platform == WebLoginPlatform.Netease
-                ? "无法启动内置浏览器（WebView2），请使用扫码登录或导入 cookies.txt。"
-                : "无法启动内置浏览器组件（WebView2），可通过「更多 -> 导入 cookies.txt」作为备用方案。";
-            Resolve(new(LoginOutcome.Failed, message));
+            Resolve(new(LoginOutcome.Failed, BrowserUnavailable(platform)));
             Close();
         }
     }
+
+    private static string BrowserUnavailable(WebLoginPlatform platform) => platform == WebLoginPlatform.Netease
+        ? "无法启动内置浏览器（WebView2）。请在设置的网易云账号「更多」中选择「扫码登录（原生）」或「导入 cookies.txt」。"
+        : "无法启动内置浏览器组件（WebView2），可通过「更多 -> 导入 cookies.txt」作为备用方案。";
 
     private async Task RefreshDetectedHintAsync()
     {
@@ -160,12 +179,7 @@ public sealed class WebLoginWindow : Window
             if (finished || !completeButton.IsEnabled) return;
             if (platform == WebLoginPlatform.Netease)
             {
-                var detected = true;
-                try { NeteaseSession.FromBrowserCookies(cookies); }
-                catch (BiliException) { detected = false; }
-                if (detected == neteaseCookieDetected) return;
-                neteaseCookieDetected = detected;
-                statusText.Text = detected ? "已检测到网易云音乐登录状态，请选择「完成登录」。" : NeteasePrompt;
+                await RefreshNeteaseHintAsync(cookies);
             }
             else
             {
@@ -180,23 +194,51 @@ public sealed class WebLoginWindow : Window
         finally { refreshing = false; }
     }
 
+    private async Task RefreshNeteaseHintAsync(List<BrowserCookie> cookies)
+    {
+        string header;
+        try { header = NeteaseSession.FromBrowserCookies(cookies); }
+        catch (BiliException)
+        {
+            if (attemptedNeteaseHeader != null) statusText.Text = neteasePrompt;
+            attemptedNeteaseHeader = null;
+            verifiedNeteaseSession = null;
+            return;
+        }
+
+        if (header == attemptedNeteaseHeader) return;
+        attemptedNeteaseHeader = header;
+        verifiedNeteaseSession = null;
+        completeButton.IsEnabled = false;
+        try
+        {
+            verifiedNeteaseSession = await ValidateNeteaseAsync(header);
+            if (!finished) statusText.Text = "网易云音乐登录已验证，点击「完成登录」保存。";
+        }
+        catch (Exception ex)
+        {
+            if (!finished) statusText.Text = ex is BiliException ? ex.Message : "暂时无法验证网易云音乐登录，点击「完成登录」可重试。";
+        }
+        finally { if (!finished) completeButton.IsEnabled = true; }
+    }
+
     private async Task<List<BrowserCookie>> ReadPlatformCookiesAsync()
     {
         var manager = webView.CoreWebView2.CookieManager;
         string[] targets = platform switch
         {
             WebLoginPlatform.X => ["https://x.com", "https://twitter.com"],
-            WebLoginPlatform.Netease => [NeteaseOrigin],
+            WebLoginPlatform.Netease => [NeteaseOrigin, "https://y.music.163.com"],
             _ => ["https://www.youtube.com", "https://music.youtube.com"]
         };
         var result = new List<BrowserCookie>();
-        var seen = new HashSet<(string, string, string)>(EqualityComparer<(string, string, string)>.Default);
+        var seen = new HashSet<(string, string, string)>();
         foreach (var target in targets)
         {
             var list = await manager.GetCookiesAsync(target);
             foreach (var c in list)
             {
-                if (!seen.Add((c.Domain, c.Path, c.Name))) continue;
+                if (!seen.Add((c.Domain.ToLowerInvariant(), c.Path, c.Name))) continue;
                 var expires = c.IsSession || double.IsNaN(c.Expires) || c.Expires <= 0 ? 0L : (long)Math.Floor(c.Expires);
                 result.Add(new BrowserCookie(c.Domain, c.Path, c.IsSecure, c.IsHttpOnly, expires, c.Name, c.Value));
             }
@@ -213,7 +255,14 @@ public sealed class WebLoginWindow : Window
             var cookies = await ReadPlatformCookiesAsync();
             if (finished) return;
             if (platform == WebLoginPlatform.Netease)
-                await SaveNeteaseLoginAsync(cookies);
+            {
+                var header = NeteaseSession.FromBrowserCookies(cookies);
+                attemptedNeteaseHeader = header;
+                var verified = await ValidateNeteaseAsync(header);
+                if (finished) return;
+                verifiedNeteaseSession = verified;
+                App.Services.SaveNeteaseSession(verified.CookieHeader, verified.Nickname, verified.UserId);
+            }
             else
             {
                 var isX = platform == WebLoginPlatform.X;
@@ -221,7 +270,7 @@ public sealed class WebLoginWindow : Window
                 App.Services.SaveSessionCookies(netscape, isX);
             }
             if (finished) return;
-            Resolve(new(LoginOutcome.Success));
+            Resolve(new(LoginOutcome.Success, platform == WebLoginPlatform.Netease ? "网易云音乐登录成功，可返回重试。" : null));
             Close();
         }
         catch (Exception ex)
@@ -231,10 +280,9 @@ public sealed class WebLoginWindow : Window
         finally { if (!finished) completeButton.IsEnabled = true; }
     }
 
-    private async Task SaveNeteaseLoginAsync(List<BrowserCookie> cookies)
+    private async Task<VerifiedNeteaseSession> ValidateNeteaseAsync(string header)
     {
-        var header = NeteaseSession.FromBrowserCookies(cookies);
-        neteaseCookieDetected = true;
+        if (verifiedNeteaseSession is { } verified && verified.BrowserHeader == header) return verified;
         statusText.Text = "正在验证网易云音乐登录状态…";
         using var validation = new CancellationTokenSource();
         neteaseValidation = validation;
@@ -245,10 +293,9 @@ public sealed class WebLoginWindow : Window
             candidate.RestoreSession(header);
             var account = await candidate.FetchAccountAsync(validation.Token);
             validation.Token.ThrowIfCancellationRequested();
-            if (finished) return;
             if (account is not { UserId: > 0 })
                 throw new BiliException("网易云音乐登录验证失败，请在网页中重新登录。", BiliErrorKind.NeteaseSession);
-            App.Services.SaveNeteaseSession(candidate.ExportCookieHeader(), account.Nickname, account.UserId);
+            return new VerifiedNeteaseSession(header, candidate.ExportCookieHeader(), account.Nickname, account.UserId);
         }
         finally { neteaseValidation = null; }
     }

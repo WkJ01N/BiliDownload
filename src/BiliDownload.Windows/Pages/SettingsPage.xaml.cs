@@ -513,10 +513,10 @@ public sealed partial class SettingsPage : Page
         finally { if (ReferenceEquals(neteaseValidation, validation)) neteaseValidation = null; }
     }
 
-    private async void NeteaseLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(web: false);
-    private async void NeteaseWebLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(web: true);
+    private async void NeteaseLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(native: false);
+    private async void NeteaseNativeLogin_Click(object sender, RoutedEventArgs e) => await ShowNeteaseLoginAsync(native: true);
 
-    private async Task ShowNeteaseLoginAsync(bool web)
+    private async Task ShowNeteaseLoginAsync(bool native)
     {
         if (!NeteaseLoginButton.IsEnabled) return;
         neteaseValidation?.Cancel();
@@ -524,7 +524,7 @@ public sealed partial class SettingsPage : Page
         NeteaseMoreButton.IsEnabled = false;
         try
         {
-            var result = web ? await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease) : await NeteaseLoginFlow.ShowAsync(XamlRoot);
+            var result = native ? await NeteaseLoginFlow.ShowAsync(XamlRoot) : await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease);
             RefreshNeteaseAccount();
             if (result.Outcome == LoginOutcome.Success) Show(result.Message ?? "网易云音乐登录成功，可返回重试。", InfoBarSeverity.Success);
             else if (result.Outcome == LoginOutcome.Failed) Show(result.Message ?? "登录失败，请重试。", InfoBarSeverity.Warning);

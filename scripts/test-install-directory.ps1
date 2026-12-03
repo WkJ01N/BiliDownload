@@ -10,7 +10,7 @@ if ($names -ne 'app,BiliDownload.exe,docs') { throw "Unexpected publish root: $n
 foreach ($relative in @('app/BiliDownload.pri','app/Assets/AppIcon.ico','app/tools/ffmpeg.exe','app/Microsoft.WindowsAppRuntime.Insights.Resource.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDirectory $relative))) { throw "Missing package resource: $relative" }
 }
-$root = Join-Path $projectRoot ('.build/directory-helper-test/' + [Guid]::NewGuid().ToString('N'))
+$root = Join-Path ([IO.Path]::GetTempPath()) ('BiliDownload-directory-helper-test-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $root | Out-Null
 $target = Join-Path $root 'BiliDownload 中文路径'
 $helper = Join-Path $projectRoot '.build/installer-helper/PrepareDirectory.exe'

@@ -31,6 +31,7 @@ public sealed partial class MainWindow : Window
     private readonly bool usingMica;
     private int currentPageIndex;
     private bool smokeMode;
+    private bool expectResultSelection;
 
     private NavigationTransitionInfo SlideTransitionTo(int targetIndex)
     {
@@ -369,6 +370,7 @@ public sealed partial class MainWindow : Window
     public void ConfigureSmoke(int width, string page, string state, string theme = "Default")
     {
         smokeMode = true;
+        expectResultSelection = page == "results";
         Root.RequestedTheme = theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         ApplyTitleBarColors();
         var scale = Root.XamlRoot?.RasterizationScale ?? 1.5;
@@ -393,10 +395,11 @@ public sealed partial class MainWindow : Window
             Navigation.SelectedItem = Navigation.SettingsItem;
             ContentFrame.Navigate(typeof(SettingsPage), null, new SuppressNavigationTransitionInfo());
         }
-        else if (page == "home")
+        else if (page is "home" or "results")
         {
             Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
             ContentFrame.Navigate(typeof(HomePage), null, new SuppressNavigationTransitionInfo());
+            if (expectResultSelection) ((HomePage)ContentFrame.Content).ShowResultSmokeState();
         }
     }
 
@@ -441,6 +444,7 @@ public sealed partial class MainWindow : Window
                 details.Add($"{label}: {button.ActualWidth:F0}x{button.ActualHeight:F0}@{position.X:F0},{position.Y:F0}");
             }
         }
+        if (expectResultSelection) details.Add(await ((HomePage)ContentFrame.Content).VerifyResultSelectionSmokeAsync());
         return string.Join("\n", details);
     }
 

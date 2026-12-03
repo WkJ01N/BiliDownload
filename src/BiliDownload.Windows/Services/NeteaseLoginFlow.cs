@@ -31,17 +31,17 @@ public static class NeteaseLoginFlow
                 panel.Children.Add(status);
                 var dialog = new ContentDialog
                 {
-                    Title = "登录网易云音乐",
+                    Title = "扫码登录网易云音乐",
                     Content = panel,
                     PrimaryButtonText = "刷新二维码",
+                    SecondaryButtonText = "改用网页登录",
                     CloseButtonText = "关闭",
                     DefaultButton = ContentDialogButton.Close,
                     XamlRoot = root,
                 };
-                using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                var confirmed = (NeteaseQrPoll?)null;
-                var failure = (string?)null;
-                var shown = DialogCoordinator.ShowAsync(dialog);
+                using var cancel = new CancellationTokenSource();
+                NeteaseQrPoll? confirmed = null;
+                string? webLoginReason = null;
                 async Task PollAsync()
                 {
                     try
@@ -60,33 +60,52 @@ public static class NeteaseLoginFlow
                                     dialog.Hide();
                                     return;
                                 case NeteaseQrState.Expired:
-                                    failure = "二维码已过期，请重新获取。";
+                                    status.Text = "二维码已过期，请刷新二维码。";
+                                    return;
+                                case NeteaseQrState.WebLoginRequired:
+                                    webLoginReason = result.Message;
                                     dialog.Hide();
                                     return;
                                 case NeteaseQrState.Failed:
-                                    failure = string.IsNullOrEmpty(result.Message) ? "登录验证失败，请关闭后重试。" : result.Message;
-                                    dialog.Hide();
+                                    status.Text = string.IsNullOrEmpty(result.Message) ? "登录验证失败，请刷新二维码。" : result.Message;
                                     return;
                             }
                         }
                     }
-                    catch (OperationCanceledException) { }
-                    catch (BiliException ex) { failure = ex.Message; dialog.Hide(); }
-                    catch (Exception) { failure = "登录验证失败，请关闭后重试。"; dialog.Hide(); }
+                    catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                    {
+                        status.Text = "二维码已过期，请刷新二维码。";
+                    }
+                    catch (BiliException ex) { if (!cancel.IsCancellationRequested) status.Text = ex.Message; }
+                    catch (Exception) { if (!cancel.IsCancellationRequested) status.Text = "登录验证失败，请刷新二维码。"; }
                 }
-                var polling = PollAsync();
-                var dialogResult = await shown;
-                cancel.Cancel();
-                await polling;
+                Task polling = Task.CompletedTask;
+                dialog.Opened += (_, _) =>
+                {
+                    cancel.CancelAfter(TimeSpan.FromMinutes(2));
+                    polling = PollAsync();
+                };
+                ContentDialogResult dialogResult;
+                try { dialogResult = await DialogCoordinator.ShowAsync(dialog); }
+                finally
+                {
+                    cancel.Cancel();
+                    await polling;
+                }
                 if (confirmed is { } poll)
                 {
                     if (poll.CookieHeader is not { } cookie) return new LoginResult(LoginOutcome.Failed, "登录成功但未获取到会话信息，请重试。");
                     App.Services.SaveNeteaseSession(cookie, poll.Nickname, poll.UserId);
                     return new LoginResult(LoginOutcome.Success, "网易云音乐登录成功，可返回重试。");
                 }
-                if (failure != null) return new LoginResult(LoginOutcome.Failed, failure);
+                if (webLoginReason != null || dialogResult == ContentDialogResult.Secondary)
+                    return await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease, webLoginReason);
                 if (dialogResult != ContentDialogResult.Primary) return new LoginResult(LoginOutcome.Canceled, "已取消网易云音乐登录。");
             }
+        }
+        catch (BiliException ex) when (ex.Kind == BiliErrorKind.NeteaseWebLoginRequired)
+        {
+            return await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease, ex.Message);
         }
         catch (Exception ex)
         {

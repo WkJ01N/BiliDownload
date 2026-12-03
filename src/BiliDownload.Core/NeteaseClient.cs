@@ -34,7 +34,8 @@ public enum NeteaseQrState
     Scanned,
     Confirmed,
     Expired,
-    Failed
+    Failed,
+    WebLoginRequired
 }
 
 public sealed record NeteaseQrPoll(NeteaseQrState State, string Message = "",
@@ -53,7 +54,6 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private const string MusicUrl = "https://music.163.com";
-    private const string InterfaceUrl = "https://interface.music.163.com";
     private const string EapiUrl = "https://interface3.music.163.com";
     private const string MusicReferer = "https://music.163.com/";
     private const string PlaylistDetailUrl = MusicUrl + "/api/v6/playlist/detail";
@@ -63,8 +63,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private const string AlbumDetailUrl = MusicUrl + "/weapi/v1/album/";
     private const string ArtistTopUrl = MusicUrl + "/api/artist/top/song?id=";
     private const string AccountUrl = MusicUrl + "/weapi/w/nuser/account/get";
-    private const string QrKeyUrl = InterfaceUrl + "/api/login/qrcode/unikey";
-    private const string QrLoginUrl = InterfaceUrl + "/api/login/qrcode/client/login";
+    private const string QrKeyUrl = MusicUrl + "/weapi/login/qrcode/unikey";
+    private const string QrLoginUrl = MusicUrl + "/weapi/login/qrcode/client/login";
+    private const string QrWebLoginMessage = "网易云音乐要求在官方网页完成登录验证，请改用网页登录。";
     private const string PlayerUrlWeapi = MusicUrl + "/weapi/song/enhance/player/url";
     private const string PlayerUrlPlain = MusicUrl + "/api/song/enhance/player/url/v1";
     private const string CookieDomain = ".music.163.com";
@@ -183,21 +184,22 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     public async Task<NeteaseQr> CreateQrLoginAsync(CancellationToken ct = default)
     {
-        using var doc = await PostFormJsonAsync(QrKeyUrl,
-            new Dictionary<string, string> { ["type"] = "3" }, ct);
+        using var doc = await PostWeapiAsync(QrKeyUrl, QrLoginPayload(null), ct);
         var root = doc.RootElement;
+        if (QrRequiresWebLogin(root))
+            throw new BiliException(QrWebLoginMessage, BiliErrorKind.NeteaseWebLoginRequired, apiCode: root.Num("code"));
         var key = root.Str("unikey");
-        if (root.Num("code") != 200 || key.Length == 0)
+        if (root.Num("code") != 200 || string.IsNullOrWhiteSpace(key))
             throw new BiliException("获取网易云音乐登录二维码失败，请稍后重试。", BiliErrorKind.RequestRestricted);
-        return new NeteaseQr(key, "https://music.163.com/login?codekey=" + key);
+        return new NeteaseQr(key, MusicUrl + "/login?codekey=" + Uri.EscapeDataString(key));
     }
 
     public async Task<NeteaseQrPoll> PollQrLoginAsync(string key, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("二维码 key 不能为空。", nameof(key));
-        using var doc = await PostFormJsonAsync(QrLoginUrl,
-            new Dictionary<string, string> { ["key"] = key, ["type"] = "3" }, ct);
+        using var doc = await PostWeapiAsync(QrLoginUrl, QrLoginPayload(key), ct);
         var root = doc.RootElement;
+        if (QrRequiresWebLogin(root)) return new NeteaseQrPoll(NeteaseQrState.WebLoginRequired, QrWebLoginMessage);
         var code = (int)root.Num("code");
         return code switch
         {
@@ -208,6 +210,18 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             _ => new NeteaseQrPoll(NeteaseQrState.Failed,
                 root.Str("message", root.Str("msg", "登录失败，请重试。")))
         };
+    }
+
+    internal static string QrLoginPayload(string? key) => key == null
+        ? JsonSerializer.Serialize(new { type = 1, noCheckToken = true })
+        : JsonSerializer.Serialize(new { key, type = 1, noCheckToken = true });
+
+    private static bool QrRequiresWebLogin(JsonElement root)
+    {
+        static bool PromptsForOtherLogin(string message) => message.Contains("请切换", StringComparison.Ordinal) ||
+            (message.Contains("升级", StringComparison.Ordinal) && message.Contains("版本", StringComparison.Ordinal));
+
+        return root.Num("code") == 8821 || PromptsForOtherLogin(root.Str("message")) || PromptsForOtherLogin(root.Str("msg"));
     }
 
     private NeteaseQrPoll ConfirmedPoll(JsonElement root)
