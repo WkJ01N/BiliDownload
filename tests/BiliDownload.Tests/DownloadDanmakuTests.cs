@@ -47,6 +47,7 @@ public sealed class DownloadDanmakuTests
             Assert.Equal(Srt, await File.ReadAllTextAsync(Path.ChangeExtension(completed.FilePath!, ".srt")));
             Assert.Empty(Directory.EnumerateFiles(root.FullName, "*.ass"));
             Assert.Equal([BiliDanmakuFormat.Ass], media.DanmakuRequests);
+            Assert.Equal(format, muxer.CheckedFormat);
             Assert.Equal(hasAss ? format : (BiliDanmakuFormat?)null, muxer.Format);
             if (hasAss) Assert.Equal(Ass, muxer.Danmaku);
             if (format == BiliDanmakuFormat.BurnMp4)
@@ -63,20 +64,33 @@ public sealed class DownloadDanmakuTests
         }
     }
 
-    [Fact]
-    public async Task MissingFfmpegForDownloadedAssUsesComponentRecovery()
+    [Theory]
+    [InlineData(BiliDanmakuFormat.EmbedMkv, false)]
+    [InlineData(BiliDanmakuFormat.EmbedMkv, true)]
+    [InlineData(BiliDanmakuFormat.BurnMp4, false)]
+    [InlineData(BiliDanmakuFormat.BurnMp4, true)]
+    public async Task MissingFullFfmpegFailsBeforeRequestingMedia(BiliDanmakuFormat format, bool minimalInstalled)
     {
         var root = Directory.CreateTempSubdirectory("bili-danmaku-component-");
         try
         {
             var store = new TaskStore(Path.Combine(root.FullName, "data"));
-            await using var queue = CreateQueue(root, store, new TestMedia(Ass), BiliDanmakuFormat.EmbedMkv, new DanmakuMuxer());
+            var media = new TestMedia(Ass);
+            var requests = new TestHttpHandler();
+            var muxer = minimalInstalled
+                ? new DanmakuMuxer((_, _, _) => Task.FromResult<string?>(" E  mp4  MP4\n"),
+                    (_, _, _, _, _, _) => throw new InvalidOperationException("FFmpeg processing must not start"))
+                : new DanmakuMuxer();
+            await using var queue = CreateQueue(root, store, media, format, muxer, requests);
             var failed = await WaitForResultAsync(queue, () => queue.AddAsync([Video], 80, root.FullName));
 
             Assert.Equal(DownloadState.Failed, failed.State);
             Assert.Equal(BiliErrorKind.AudioComponent, failed.FailureKind);
             Assert.Equal("内嵌或烧录弹幕需要完整版 FFmpeg，请在设置的组件管理中安装后重试。", failed.Message);
             Assert.Equal(failed, Assert.Single(store.Load()));
+            Assert.Equal(0, media.PlanRequests);
+            Assert.Equal(0, requests.RequestCount);
+            Assert.Empty(media.DanmakuRequests);
             Assert.Empty(Directory.EnumerateFiles(root.FullName));
         }
         finally
@@ -115,10 +129,10 @@ public sealed class DownloadDanmakuTests
     }
 
     private static DownloadQueue CreateQueue(DirectoryInfo root, TaskStore store, TestMedia media,
-        BiliDanmakuFormat format, IDanmakuMuxer muxer) =>
+        BiliDanmakuFormat format, IDanmakuMuxer muxer, TestHttpHandler? requests = null) =>
         new(media, store, Path.Combine(root.FullName, "cache"), () => Path.Combine(root.FullName, "missing-ffmpeg.exe"),
             null, () => new(root.FullName, DownloadVideoSubtitles: true, BiliDanmaku: format), muxer,
-            new MediaDownloader(new TestHttpHandler()),
+            new MediaDownloader(requests ?? new TestHttpHandler()),
             (_, videos, _, output, _) =>
             {
                 File.Copy(Assert.Single(videos), output, true);
@@ -144,12 +158,16 @@ public sealed class DownloadDanmakuTests
 
     private sealed class TestMedia(byte[]? danmaku, bool fail = false) : IMediaService
     {
+        public int PlanRequests { get; private set; }
         public List<BiliDanmakuFormat> DanmakuRequests { get; } = [];
 
         public Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
-            Task.FromResult(new DownloadPlan(new(quality, "1080p", 1080, "avc1"), [new("video", "https://media.example/video", [])], null));
+        public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default)
+        {
+            PlanRequests++;
+            return Task.FromResult(new DownloadPlan(new(quality, "1080p", 1080, "avc1"), [new("video", "https://media.example/video", [])], null));
+        }
         public Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default) => Task.FromResult<string?>(Srt);
         public Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default)
         {
@@ -160,14 +178,26 @@ public sealed class DownloadDanmakuTests
 
     private sealed class TestHttpHandler : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(VideoBytes) });
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(VideoBytes) });
+        }
     }
 
     private sealed class RecordingMuxer : IDanmakuMuxer
     {
+        public BiliDanmakuFormat? CheckedFormat { get; private set; }
         public BiliDanmakuFormat? Format { get; private set; }
         public byte[]? Danmaku { get; private set; }
+
+        public Task CheckCapabilitiesAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct)
+        {
+            CheckedFormat = format;
+            return Task.CompletedTask;
+        }
 
         public async Task MuxAsync(string ffmpeg, BiliDanmakuFormat format, IReadOnlyList<string> videos, string? audio,
             ReadOnlyMemory<byte> ass, string work, string output, Func<double?, bool, Task>? progress, CancellationToken ct)

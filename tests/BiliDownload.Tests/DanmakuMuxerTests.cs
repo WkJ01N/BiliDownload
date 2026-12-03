@@ -78,6 +78,21 @@ public sealed class DanmakuMuxerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("h264_nvenc", "-rc vbr -cq 20 -b:v 0")]
+    [InlineData("h264_qsv", "-global_quality 20")]
+    [InlineData("h264_amf", "-rc cqp -qp_i 20 -qp_p 20")]
+    [InlineData("h264_mf", "-hw_encoding 1 -rate_control quality -quality 75")]
+    [InlineData("libopenh264", "-b:v 6M -maxrate 10M")]
+    public void BurnUsesEncoderSpecificQualityArguments(string encoder, string expectedQuality)
+    {
+        var args = DanmakuMuxer.BuildArguments(BiliDanmakuFormat.BurnMp4, [Path.Combine(work, "video.part")],
+            null, Path.Combine(work, "merged.mp4"), encoder);
+
+        var qualityIndex = args.IndexOf("-c:v") + 2;
+        Assert.Equal(expectedQuality.Split(' '), args.Skip(qualityIndex).TakeWhile(arg => arg != "-pix_fmt").ToArray());
+    }
+
+    [Theory]
     [InlineData(BiliDanmakuFormat.EmbedMkv, "-muxers", " E  mp4   MP4")]
     [InlineData(BiliDanmakuFormat.EmbedMkv, "-demuxers", " D  asf   ASF")]
     [InlineData(BiliDanmakuFormat.BurnMp4, "-filters", " .. assp   V->V")]
@@ -87,10 +102,13 @@ public sealed class DanmakuMuxerTests : IDisposable
         var muxer = new DanmakuMuxer((exe, arg, ct) => arg == option ? Task.FromResult<string?>(listing) : Capabilities(exe, arg, ct),
             (_, _, _, _, _, _) => throw new InvalidOperationException("Should not attempt FFmpeg"));
 
+        var preflight = await Assert.ThrowsAsync<BiliException>(() => muxer.CheckCapabilitiesAsync("ffmpeg", format, CancellationToken.None));
         var error = await Assert.ThrowsAsync<BiliException>(() => muxer.MuxAsync("ffmpeg", format, [Path.Combine(work, "video.part")],
             null, Ass, work, Path.Combine(work, "merged.mp4"), null, CancellationToken.None));
 
+        Assert.Equal(BiliErrorKind.AudioComponent, preflight.Kind);
         Assert.Equal(BiliErrorKind.AudioComponent, error.Kind);
+        Assert.Equal(preflight.Message, error.Message);
         Assert.Empty(Directory.EnumerateFileSystemEntries(work));
     }
 

@@ -6,6 +6,7 @@ namespace BiliDownload.Core;
 
 internal interface IDanmakuMuxer
 {
+    Task CheckCapabilitiesAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct);
     Task MuxAsync(string ffmpeg, BiliDanmakuFormat format, IReadOnlyList<string> videos, string? audio,
         ReadOnlyMemory<byte> ass, string work, string output, Func<double?, bool, Task>? progress, CancellationToken ct);
 }
@@ -37,6 +38,17 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
     public static async Task<bool> SupportsAsync(string executable, BiliDanmakuFormat format, CancellationToken ct = default) =>
         (await GetEncodersAsync(executable, format, AudioExporter.ReadCapabilitiesAsync, ct)).Length > 0;
 
+    public Task CheckCapabilitiesAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct) =>
+        RequireEncodersAsync(ffmpeg, format, ct);
+
+    private async Task<string[]> RequireEncodersAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var encoders = await GetEncodersAsync(ffmpeg, format, readCapabilities, ct);
+        if (encoders.Length == 0) throw NeedFullFfmpeg();
+        return encoders;
+    }
+
     private static async Task<string[]> GetEncodersAsync(string executable, BiliDanmakuFormat format,
         Func<string, string, CancellationToken, Task<string?>> read, CancellationToken ct)
     {
@@ -62,8 +74,7 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
         ct.ThrowIfCancellationRequested();
         if (ffmpeg.Contains(Path.DirectorySeparatorChar) || ffmpeg.Contains(Path.AltDirectorySeparatorChar))
             ffmpeg = Path.GetFullPath(ffmpeg);
-        var encoders = await GetEncodersAsync(ffmpeg, format, readCapabilities, ct);
-        if (encoders.Length == 0) throw NeedFullFfmpeg();
+        var encoders = await RequireEncodersAsync(ffmpeg, format, ct);
 
         work = Path.GetFullPath(work);
         output = Path.GetFullPath(output);
@@ -136,7 +147,15 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
         if (burn)
         {
             args.AddRange(["-vf", $"ass={AssFile}", "-c:v", encoder]);
-            if (encoder == "h264_mf") args.AddRange(["-hw_encoding", "1"]);
+            args.AddRange(encoder switch
+            {
+                "h264_nvenc" => ["-rc", "vbr", "-cq", "20", "-b:v", "0"],
+                "h264_qsv" => ["-global_quality", "20"],
+                "h264_amf" => ["-rc", "cqp", "-qp_i", "20", "-qp_p", "20"],
+                "h264_mf" => ["-hw_encoding", "1", "-rate_control", "quality", "-quality", "75"],
+                SoftwareEncoder => ["-b:v", "6M", "-maxrate", "10M"],
+                _ => throw new ArgumentOutOfRangeException(nameof(encoder)),
+            });
             args.AddRange(["-pix_fmt", "yuv420p", "-c:a", "copy",
                 "-movflags", "+faststart", "-nostats", "-stats_period", "0.5", "-progress", "pipe:1", "-f", "mp4", output]);
         }

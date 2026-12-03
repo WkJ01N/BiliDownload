@@ -352,7 +352,8 @@ public sealed class DownloadQueue : IAsyncDisposable
                         var executable = item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif ? "" : ffmpeg();
                         if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
                         else if (item.Item.X?.ExportGif == true) await AudioExporter.CheckGifAsync(executable, ct);
-                        else if (item.Item.X == null && item.Item.Netease == null && !inVideoDanmaku)
+                        else if (inVideoDanmaku) await danmakuMuxer.CheckCapabilitiesAsync(executable, danmakuFormat, ct);
+                        else if (item.Item.X == null && item.Item.Netease == null)
                             await MediaDownloader.CheckFfmpegAsync(executable, ct);
                         Directory.CreateDirectory(item.Directory);
                         var work = Path.Combine(cache, id.ToString("N")); Directory.CreateDirectory(work);
