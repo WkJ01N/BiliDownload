@@ -135,7 +135,10 @@ public sealed partial class QueuePage : Page
 
     private void CompletedWindow_Activated(object sender, WindowActivatedEventArgs e)
     {
-        if (e.WindowActivationState != WindowActivationState.Deactivated) ScheduleFileCheck(soon: true);
+        if (e.WindowActivationState == WindowActivationState.Deactivated)
+            fileCheckTimer.Stop();
+        else
+            ScheduleFileCheck(soon: true);
     }
 
     private void TaskContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs e)
@@ -250,10 +253,24 @@ public sealed partial class QueuePage : Page
             else ReconcileVisibleRows(next);
         }
 
-        CompletedCountText.Text = completed ? $"已完成 {visible.Length}" : $"队列 {visible.Length}";
+        if (selectionMode)
+        {
+            var visibleSet = next.ToHashSet();
+            changingSelection = true;
+            try
+            {
+                foreach (var row in knownRows.Values)
+                    if (!visibleSet.Contains(row) && row.IsSelected) row.IsSelected = false;
+            }
+            finally { changingSelection = false; }
+        }
+
+        var hasFilters = query.Length > 0 || platform != QueuePlatform.All;
+        CompletedCountText.Text = completed
+            ? (hasFilters ? $"已完成 {visible.Length}/{pageTasks.Length}" : $"已完成 {visible.Length}")
+            : (hasFilters ? $"队列 {visible.Length}/{pageTasks.Length}" : $"队列 {visible.Length}");
         if (!completed)
             ActiveCountText.Text = $"进行中 {visible.Count(task => QueueBatch.CanApply(task, QueueBatchAction.PauseAll))}";
-        var hasFilters = query.Length > 0 || platform != QueuePlatform.All;
         Empty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Tasks.Visibility = visible.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyTitle.Text = hasFilters
@@ -324,7 +341,7 @@ public sealed partial class QueuePage : Page
 
     private void SelectNone_Click(object sender, RoutedEventArgs e)
     {
-        SetSelectedRows(rows, false);
+        SetSelectedRows(knownRows.Values, false);
     }
 
     private void SetSelectedRows(IEnumerable<DownloadTaskViewModel> targets, bool selected)
@@ -414,7 +431,7 @@ public sealed partial class QueuePage : Page
                 {
                     XamlRoot = XamlRoot,
                     Title = "清空全部记录",
-                    Content = new TextBlock { Text = "将清空全部已完成记录，已下载的本地文件会保留。", TextWrapping = TextWrapping.Wrap },
+                    Content = new TextBlock { Text = $"将清空全部 {pageTasks.Length} 条已完成记录，已下载的本地文件会保留。", TextWrapping = TextWrapping.Wrap },
                     PrimaryButtonText = "清空记录",
                     CloseButtonText = "取消",
                     DefaultButton = ContentDialogButton.Close
@@ -479,6 +496,8 @@ public sealed partial class QueuePage : Page
     {
         var fileTargets = await Task.Run(() => targets.Count(t =>
             t.State == DownloadState.Completed && CompletedFile.Check(t.FilePath) == CompletedFileStatus.Available));
+        var root = XamlRoot;
+        if (!IsLoaded || root == null) return;
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock
         {
@@ -499,7 +518,7 @@ public sealed partial class QueuePage : Page
         }
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
+            XamlRoot = root,
             Title = targets.Count > 1 ? $"移除 {targets.Count} 条记录？" : "移除任务记录？",
             Content = panel,
             PrimaryButtonText = "移除",

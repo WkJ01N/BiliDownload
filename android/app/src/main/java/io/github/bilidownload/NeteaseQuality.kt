@@ -31,7 +31,15 @@ object NeteaseQuality {
 
     fun levelFor(code: Int): Level? = levels.firstOrNull { it.code == code }
 
-    fun levelForLevel(level: String): Level? = levels.firstOrNull { it.level.equals(level, ignoreCase = true) }
+    fun levelForLevel(level: String): Level? = when (level.trim().lowercase(java.util.Locale.ROOT)) {
+        "standard" -> standard
+        "higher" -> higher
+        "exhigh" -> exhigh
+        "lossless" -> lossless
+        "hires" -> hires
+        "jymaster", "sky", "jyeffect", "dolby", "vivid" -> jymaster
+        else -> null
+    }
 
     fun codeForLevel(level: String): Int? = levelForLevel(level)?.code
 

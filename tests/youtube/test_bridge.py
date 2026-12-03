@@ -58,7 +58,8 @@ class EngineTests(unittest.TestCase):
 
     def test_proxy_option_reaches_youtube_client(self):
         for value, expected in [(None, None), ("", ""), ("HTTP://localhost/", "http://localhost:80"),
-                                ("socks5://[::1]:1081", "socks5://[::1]:1081")]:
+                                ("socks5://[::1]:1081", "socks5h://[::1]:1081"),
+                                ("socks5h://[::1]:1081", "socks5h://[::1]:1081")]:
             with self.subTest(value=value):
                 module = MagicMock()
                 module.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = self.info

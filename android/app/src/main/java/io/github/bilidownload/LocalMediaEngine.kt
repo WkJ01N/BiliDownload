@@ -236,14 +236,27 @@ internal class LocalMediaEngine(
     }
 
     suspend fun run(request: JSONObject, directory: File?, progress: (Float) -> Unit, transfer: DownloadTransfer? = null,
-                    error: (String) -> BiliException): JSONObject = slots.withPermit {
+                    error: (String) -> BiliException): JSONObject {
         val x = request.optString("platform") == "x"
         val archive = requireArchive(x)
         if (request.optString("op") != "fetch" && testDiagnostics == null) {
-            return@withPermit runWithWorker(request, archive, error)
+            return runWithWorker(request, archive, error)
         }
+        return slots.withPermit {
+            runProcess(request, archive, directory, progress, transfer, error)
+        }
+    }
+
+    private suspend fun runProcess(
+        request: JSONObject,
+        archive: File,
+        directory: File?,
+        progress: (Float) -> Unit,
+        transfer: DownloadTransfer?,
+        error: (String) -> BiliException
+    ): JSONObject {
         val diagnostics = testDiagnostics?.let { File.createTempFile("runtime-diagnostics-", ".log", context.cacheDir) }
-        try {
+        return try {
             val runtime = prepareRuntime()
             currentCoroutineContext().ensureActive()
             val home = File(runtime, "usr")

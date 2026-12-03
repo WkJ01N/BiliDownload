@@ -389,7 +389,7 @@ internal fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(0.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val showModeMenu = media.any { it.netease == null && (it.x == null || it.x.audio) }
+                            val showModeMenu = media.any { it.netease == null && it.externalPlatform?.audioOnly != true && (it.x == null || it.x.audio) }
                             val showAudioFormat = media.any { it.netease == null && audioMode(it) }
                             val showNeteaseQuality = neteaseQualityOptions.isNotEmpty() && media.any { it.netease != null }
                             val showBitrate = mp3 && showAudioFormat

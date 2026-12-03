@@ -158,10 +158,12 @@ object AudioTags {
                 ?: throw BiliException("请选择 JPG 或 PNG 封面。")
             if (replacementCover.size > LOCAL_COVER_LIMIT) throw BiliException("封面不能超过 8 MB。")
             val existing = localMetadata(file, withPictures = true)?.pictures.orEmpty()
-            val front = existing.indexOfFirst { it.pictureType.equals("Front Cover", ignoreCase = true) }
-                .let { if (it < 0) 0 else it }
-            val pictures = listOf(Picture(replacementCover, "", "Front Cover", mime)) +
-                existing.filterIndexed { index, _ -> index != front }
+            val otherPictures = if (file.extension.equals("m4a", ignoreCase = true)) {
+                existing.drop(1)
+            } else {
+                existing.filterNot { it.pictureType.equals("Front Cover", ignoreCase = true) }
+            }
+            val pictures = listOf(Picture(replacementCover, "", "Front Cover", mime)) + otherPictures
             saveLocalPictures(file, pictures.toTypedArray())
         }
     }

@@ -104,6 +104,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     // ---------- 会话 ----------
 
+    public void ClearNetworkCache()
+    {
+        lock (_cacheLock) _cache.Clear();
+    }
+
     public void RestoreSession(string cookieHeader, string? nickname = null)
     {
         var filtered = NeteaseSession.FromCookieHeader(cookieHeader);
@@ -874,7 +879,11 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 if (checkpoint?.Source == key)
                 {
                     offset = new FileInfo(partial).Length;
-                    if (checkpoint.Total is { } knownTotal && offset > knownTotal) offset = 0;
+                    if (checkpoint.Total is { } knownTotal)
+                    {
+                        if (offset == knownTotal && offset > 0) return DownloadPartResult.Complete;
+                        if (offset > knownTotal) offset = 0;
+                    }
                 }
             }
             catch (JsonException) { /* An interrupted write left no usable checkpoint. */ }

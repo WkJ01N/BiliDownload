@@ -85,7 +85,7 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     private static partial Regex DouyinVideo();
     [GeneratedRegex(@"\A/(?:explore|discovery/item)/([A-Fa-f0-9]{24})\z", RegexOptions.CultureInvariant)]
     private static partial Regex XiaohongshuNote();
-    [GeneratedRegex(@"\A/(?:a/)?[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A/(?:[aomn]/)?[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex XiaohongshuShort();
     [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,512}={0,2}\z", RegexOptions.CultureInvariant)]
     private static partial Regex XsecToken();

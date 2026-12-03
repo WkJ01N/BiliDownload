@@ -121,6 +121,8 @@ public sealed class AppServices : IAsyncDisposable
     }
     public void ClearSession(bool x) => File.Delete(SessionFile(x));
     private string SettingsFile => Path.Combine(DataDirectory, "settings.json");
+    public event Action? NetworkSettingsChanged;
+
     public void SaveSettings(AppSettings settings)
     {
         settings = settings with
@@ -136,6 +138,11 @@ public sealed class AppServices : IAsyncDisposable
         if (previous.ConcurrentDownloads != settings.ConcurrentDownloads ||
             previous.TaskSpeedLimitKbPerSecond != settings.TaskSpeedLimitKbPerSecond)
             Queue?.UpdateLimits(settings.ConcurrentDownloads, settings.TaskSpeedLimitKbPerSecond);
+        if (previous.Network != settings.Network)
+        {
+            Netease.ClearNetworkCache();
+            NetworkSettingsChanged?.Invoke();
+        }
     }
     public void SaveSession()
     {

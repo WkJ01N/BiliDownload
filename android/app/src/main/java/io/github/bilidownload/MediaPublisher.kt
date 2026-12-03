@@ -64,11 +64,11 @@ internal class MediaPublisher(private val context: Context) {
                         sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
                         onSaved: (Uri) -> Unit = {}): Uri {
         val (target, slot, sidecarKeys) = synchronized(reservations) {
-            // MediaStore restricts placing arbitrary documents beside videos in Movies.
-            val withDanmaku = tree == null && sidecars.any {
-                it.format == SidecarFormat.DanmakuXml || it.format == SidecarFormat.DanmakuAss
+            // MediaStore restricts placing arbitrary document sidecars beside media in Movies/Music.
+            val withDocumentSidecar = tree == null && sidecars.any {
+                it.format == SidecarFormat.Lyrics || it.format == SidecarFormat.DanmakuXml || it.format == SidecarFormat.DanmakuAss
             }
-            val target = resolveDestination(mime, destination, x, tree, collectionDirectory, withDanmaku)
+            val target = resolveDestination(mime, destination, x, tree, collectionDirectory, withDocumentSidecar)
             val occupied = occupiedNames(target)
             val occupiedSidecars = if (sidecars.isNotEmpty() && target.parent == null) {
                 runCatching { occupiedNames(target.copy(collection = sidecarCollection)) }.getOrDefault(occupied)
@@ -149,9 +149,9 @@ internal class MediaPublisher(private val context: Context) {
     }
 
     private fun resolveDestination(mime: String, destination: XDestination?, x: XContent?, tree: String?,
-                                   collectionDirectory: String?, withDanmaku: Boolean): Destination {
+                                   collectionDirectory: String?, withDocumentSidecar: Boolean): Destination {
         val folder = when {
-            withDanmaku -> Environment.DIRECTORY_DOWNLOADS
+            withDocumentSidecar -> Environment.DIRECTORY_DOWNLOADS
             mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
             mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
             mime.startsWith("image/") -> Environment.DIRECTORY_PICTURES

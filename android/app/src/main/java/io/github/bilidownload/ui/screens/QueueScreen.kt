@@ -187,8 +187,10 @@ internal fun QueueScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val isFiltered = query.isNotBlank() || platform != QueuePlatform.All
                     if (completedOnly) {
-                        SaltStatusBadge("共 ${visible.size} 项", if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
+                        val badge = if (isFiltered) "共 ${visible.size}/${entries.size} 项" else "共 ${visible.size} 项"
+                        SaltStatusBadge(badge, if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
                         SaltAnimatedAction(
                             visible = !selectionMode && visible.isNotEmpty(),
                             startSpacing = 6.dp,
@@ -211,7 +213,7 @@ internal fun QueueScreen(
                     } else {
                         SaltStatusBadge("进行中 $activeCount", if (activeCount > 0) BadgeTone.Info else BadgeTone.Neutral)
                         Spacer(Modifier.width(6.dp))
-                        SaltStatusBadge("队列 ${visible.size}", BadgeTone.Neutral)
+                        SaltStatusBadge(if (isFiltered) "队列 ${visible.size}/${entries.size}" else "队列 ${visible.size}", BadgeTone.Neutral)
                     }
                     Spacer(Modifier.width(4.dp))
                     QueueBatchMenu(completedOnly, entries, batchInProgress, onBatchAction)

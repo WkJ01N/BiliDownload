@@ -19,6 +19,11 @@ internal object KgmDecoder {
         0x91.toByte(), 0xAA.toByte(), 0xBD.toByte(), 0xD0.toByte(), 0x7A, 0xF5.toByte(), 0x36, 0x31
     )
     private val SLOT_KEY = byteArrayOf(0x6C, 0x2C, 0x2F, 0x27)
+    private val VPR_MASK_DIFF = byteArrayOf(
+        0x25, 0xDF.toByte(), 0xE8.toByte(), 0xA6.toByte(), 0x75, 0x1E, 0x75, 0x0E,
+        0x2F, 0x80.toByte(), 0xF3.toByte(), 0x2D, 0xB8.toByte(), 0xB6.toByte(), 0xE3.toByte(), 0x11,
+        0x00
+    )
 
     fun isKgm(head: ByteArray): Boolean = startsWith(head, KGM_MAGIC) || startsWith(head, VPR_MAGIC)
 
@@ -39,6 +44,7 @@ internal object KgmDecoder {
         if (audioStart < HEADER_SIZE || audioStart >= size) throw BiliException(DAMAGED)
 
         // Unlock Music CLI's v3 cipher uses a reordered MD5 digest for each of its two tables.
+        val isVpr = startsWith(head, VPR_MAGIC)
         val slotMask = kugouDigest(SLOT_KEY)
         val fileMask = kugouDigest(head.copyOfRange(0x2C, HEADER_SIZE)) + 0x6B.toByte()
         return AudioPayload(audioStart, size - audioStart, unknownHeaderMessage = DAMAGED) { buffer, count, offset ->
@@ -48,7 +54,9 @@ internal object KgmDecoder {
                 val slotByte = slotMask[(position % slotMask.size).toInt()].toInt()
                 val value = buffer[index].toInt() xor fileByte
                 val positionMask = position xor (position ushr 8) xor (position ushr 16) xor (position ushr 24)
-                buffer[index] = (value xor (value shl 4) xor slotByte xor positionMask.toInt()).toByte()
+                var plain = value xor (value shl 4) xor slotByte xor positionMask.toInt()
+                if (isVpr) plain = plain xor VPR_MASK_DIFF[(position % VPR_MASK_DIFF.size).toInt()].toInt()
+                buffer[index] = plain.toByte()
             }
         }
     }

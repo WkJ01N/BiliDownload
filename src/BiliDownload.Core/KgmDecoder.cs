@@ -13,6 +13,12 @@ public static class KgmDecoder
     private static readonly byte[] KgmMagic = Convert.FromHexString("7CD532EB86027F4BA8AFA68E0FFF9914");
     private static readonly byte[] VprMagic = Convert.FromHexString("0528BC96E9E45A4391AABDD07AF53631");
     private static readonly byte[] SlotKey = [0x6C, 0x2C, 0x2F, 0x27];
+    private static readonly byte[] VprMaskDiff =
+    [
+        0x25, 0xDF, 0xE8, 0xA6, 0x75, 0x1E, 0x75, 0x0E,
+        0x2F, 0x80, 0xF3, 0x2D, 0xB8, 0xB6, 0xE3, 0x11,
+        0x00
+    ];
 
     public static bool IsKgmName(string? fileName) =>
         Path.GetExtension(fileName)?.ToLowerInvariant() is ".kgm" or ".kgma" or ".vpr";
@@ -43,6 +49,7 @@ public static class KgmDecoder
             throw new BiliException(InvalidMessage, BiliErrorKind.Unknown);
 
         // Unlock Music CLI's v3 cipher uses a reordered MD5 digest for each of its two tables.
+        var isVpr = header.StartsWith(VprMagic);
         var slotMask = KugouDigest(SlotKey, 16);
         var fileMask = KugouDigest(header[0x2C..], 17);
         fileMask[16] = 0x6B;
@@ -57,7 +64,9 @@ public static class KgmDecoder
                 var value = chunk[index] ^ fileMask[(int)(position % fileMask.Length)];
                 value ^= value << 4;
                 value ^= slotMask[(int)(position % slotMask.Length)];
-                chunk[index] = (byte)(value ^ position ^ (position >> 8) ^ (position >> 16) ^ (position >> 24));
+                var plain = value ^ position ^ (position >> 8) ^ (position >> 16) ^ (position >> 24);
+                if (isVpr) plain ^= VprMaskDiff[(int)(position % VprMaskDiff.Length)];
+                chunk[index] = (byte)plain;
             }
         }, requireAudioHeader: true);
         return EncryptedAudio.AudioResult(extension!, length);

@@ -133,8 +133,8 @@ public sealed class MediaDownloader : IDisposable
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
         process.Start();
         using var registration = ct.Register(() => { try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { } });
-        var errors = process.StandardError.ReadToEndAsync(ct);
-        var output = process.StandardOutput.ReadToEndAsync(ct);
+        var errors = ReadBoundedTextAsync(process.StandardError, 4 * 1024 * 1024, ct);
+        var output = DrainTextAsync(process.StandardOutput, ct);
         await process.WaitForExitAsync(ct); await output;
         var diagnostic = await errors;
         if (process.ExitCode != 0 && requireAudio && diagnostic.Contains("matches no streams", StringComparison.OrdinalIgnoreCase))
@@ -142,6 +142,26 @@ public sealed class MediaDownloader : IDisposable
         // Do not surface stderr: it can contain signed source URLs or local sensitive paths.
         if (process.ExitCode != 0) throw new BiliException("FFmpeg 处理失败，请确认媒体源完整、目标目录可写且 FFmpeg 可运行。");
         return diagnostic;
+    }
+
+    private static async Task<string> ReadBoundedTextAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buffer = new char[8192];
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), ct);
+            if (read == 0) break;
+            var remaining = maxChars - sb.Length;
+            if (remaining > 0) sb.Append(buffer, 0, Math.Min(read, remaining));
+        }
+        return sb.ToString();
+    }
+
+    private static async Task DrainTextAsync(StreamReader reader, CancellationToken ct)
+    {
+        var buffer = new char[8192];
+        while (await reader.ReadAsync(buffer.AsMemory(), ct) > 0) { }
     }
     public void Dispose() => http.Dispose();
 }

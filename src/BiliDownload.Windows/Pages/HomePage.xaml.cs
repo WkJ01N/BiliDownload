@@ -297,6 +297,7 @@ public sealed partial class HomePage : Page
         NavigationCacheMode = NavigationCacheMode.Enabled;
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
+        App.Services.NetworkSettingsChanged += () => DispatcherQueue.TryEnqueue(InvalidateParseCache);
         UpdateClearVisibility();
     }
 
@@ -479,7 +480,7 @@ public sealed partial class HomePage : Page
             List<MediaCatalog> catalogs;
             var failedLinks = 0;
             Exception? firstFailure = null;
-            if (!fromClipboard && requestInput == importedBatchInput)
+            if (!fromClipboard && importedBatchInput is not null && NormalizeBatchInput(requestInput) == importedBatchInput)
             {
                 (catalogs, failedLinks, firstFailure) = await ResolveImportedLinksAsync(requestInput, ct);
                 if (catalogs.Count == 0 && firstFailure is not null)

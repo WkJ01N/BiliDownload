@@ -149,7 +149,16 @@ public static class EncryptedAudio
         {
             _ when name.EndsWith(".qmcflac", StringComparison.Ordinal) => ".flac",
             _ when name.EndsWith(".qmcogg", StringComparison.Ordinal) => ".ogg",
+            _ when name.EndsWith(".qmc2", StringComparison.Ordinal) || name.EndsWith(".qmc4", StringComparison.Ordinal) ||
+                   name.EndsWith(".qmc6", StringComparison.Ordinal) || name.EndsWith(".qmc8", StringComparison.Ordinal) => ".ogg",
             _ when name.EndsWith(".tkm", StringComparison.Ordinal) => ".m4a",
+            _ when name.EndsWith(".bkcmp3", StringComparison.Ordinal) => ".mp3",
+            _ when name.EndsWith(".bkcm4a", StringComparison.Ordinal) => ".m4a",
+            _ when name.EndsWith(".bkcflac", StringComparison.Ordinal) => ".flac",
+            _ when name.EndsWith(".bkcwav", StringComparison.Ordinal) => ".wav",
+            _ when name.EndsWith(".bkcape", StringComparison.Ordinal) => ".ape",
+            _ when name.EndsWith(".bkcogg", StringComparison.Ordinal) => ".ogg",
+            _ when name.EndsWith(".bkcwma", StringComparison.Ordinal) => ".wma",
             _ when name.EndsWith(".666c6163", StringComparison.Ordinal) => ".flac",
             _ when name.EndsWith(".6d7033", StringComparison.Ordinal) => ".mp3",
             _ when name.EndsWith(".6f6767", StringComparison.Ordinal) => ".ogg",

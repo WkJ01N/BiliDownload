@@ -62,10 +62,14 @@ public sealed partial class HomePage
         if (remainingImportedLinks.Count == 0) return;
         var batch = new string[Math.Min(remainingImportedLinks.Count, ImportedLinkBatchSize)];
         for (var i = 0; i < batch.Length; i++) batch[i] = remainingImportedLinks.Dequeue();
-        importedBatchInput = string.Join(Environment.NewLine, batch);
-        LinkInput.Text = importedBatchInput;
+        var text = string.Join(Environment.NewLine, batch);
+        importedBatchInput = NormalizeBatchInput(text);
+        LinkInput.Text = text;
         await ParseAsync(false, preserveSelection: false, forceRefresh: true);
     }
+
+    private static string NormalizeBatchInput(string input) =>
+        string.Join('\n', input.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
     private void UpdateImportedLinkControls()
     {
@@ -77,7 +81,7 @@ public sealed partial class HomePage
     private async Task<(List<MediaCatalog> Catalogs, int FailedLinks, Exception? FirstFailure)> ResolveImportedLinksAsync(
         string input, CancellationToken ct)
     {
-        var links = input.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var links = input.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var catalogs = new List<MediaCatalog>();
         var failed = 0;
         Exception? firstFailure = null;

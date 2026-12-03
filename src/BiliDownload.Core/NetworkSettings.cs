@@ -6,7 +6,7 @@ public enum ProxyMode { System, Disabled, Custom }
 
 public sealed record NetworkSettings(ProxyMode Mode = ProxyMode.System, string ProxyAddress = "", string NeteaseRealIp = "")
 {
-    private const string InvalidProxyAddress = "代理地址须为 http:// 或 socks5://，且仅包含主机和可选端口。";
+    private const string InvalidProxyAddress = "代理地址须为 http://、socks5:// 或 socks5h://，且仅包含主机和可选端口。";
     public static NetworkSettings Default { get; } = new();
 
     public string? BridgeProxyFor(Uri destination)
@@ -72,7 +72,7 @@ public sealed record NetworkSettings(ProxyMode Mode = ProxyMode.System, string P
         var authority = address.AsSpan(separator + 3);
         if (authority.EndsWith("/")) authority = authority[..^1];
         if (authority.IsEmpty || authority.Contains('/') || authority.EndsWith(":")) return null;
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "socks5") ||
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "socks5" or "socks5h") ||
             uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6) ||
             uri.Port is 0 or > 65535) return null;
         if (uri.HostNameType != UriHostNameType.IPv6)
@@ -81,7 +81,7 @@ public sealed record NetworkSettings(ProxyMode Mode = ProxyMode.System, string P
             var host = portSeparator < 0 ? authority : authority[..portSeparator];
             if (!IsDnsName(host) || (uri.HostNameType == UriHostNameType.IPv4 && !host.SequenceEqual(uri.Host))) return null;
         }
-        return uri.Port < 0 ? new UriBuilder(uri) { Port = 1080 }.Uri : uri;
+        return uri.Port < 0 ? new UriBuilder(uri) { Port = uri.Scheme == "http" ? 80 : 1080 }.Uri : uri;
     }
 
     private static bool IsDnsName(ReadOnlySpan<char> host)

@@ -372,14 +372,13 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
         !item.UsesBridge ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("该平台使用媒体下载组件获取视频。");
     public async Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default)
     {
-        if (item.X != null || item.Netease != null || item.ExternalPlatform == BridgePlatform.SoundCloud) return null;
+        if (item.X != null || item.Netease != null || item.ExternalPlatform != null) return null;
         if (!item.UsesBridge) return await bili.GetSubtitlesAsync(item, ct);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
-            var request = item.ExternalPlatform != null ? ExternalRequest(item, "subtitles") :
-                new { op = "subtitles", id = item.YoutubeId, music = item.Music };
+            var request = new { op = "subtitles", id = item.YoutubeId, music = item.Music };
             var captions = await runBridge(request, budget.Token);
             return VideoSubtitles.ToSrt(captions);
         }

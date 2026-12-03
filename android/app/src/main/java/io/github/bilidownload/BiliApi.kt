@@ -239,7 +239,20 @@ class BiliApi(private val session: Session) {
         }
         try {
             if (conn.responseCode != 200) return@withContext null
-            val json = conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val count = input.read(buf)
+                    if (count < 0) break
+                    total += count
+                    if (total > 4 * 1024 * 1024) return@withContext null
+                    out.write(buf, 0, count)
+                }
+                out.toByteArray()
+            }
+            val json = JSONObject(String(bytes, Charsets.UTF_8))
             VideoSubtitles.toSrt(json)
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()

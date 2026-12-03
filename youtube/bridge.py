@@ -429,7 +429,7 @@ def proxy_option(request):
     try:
         uri = urlsplit(value)
         host = uri.hostname
-        if uri.scheme not in ("http", "socks5") or not host or uri.path not in ("", "/"):
+        if uri.scheme not in ("http", "socks5", "socks5h") or not host or uri.path not in ("", "/"):
             raise ValueError
         if uri.netloc.startswith("["):
             ipaddress.IPv6Address(host)
@@ -441,9 +441,11 @@ def proxy_option(request):
             raise ValueError
     except ValueError:
         raise EngineError("InvalidProxy") from None
-    port = uri.port if uri.port is not None else (1080 if uri.scheme == "socks5" else 80)
+    port = uri.port if uri.port is not None else (80 if uri.scheme == "http" else 1080)
     endpoint = f"[{host}]" if ":" in host else host
-    return f"{uri.scheme}://{endpoint}:{port}"
+    # Always resolve destination hostnames through the SOCKS5 proxy to avoid local DNS poisoning.
+    scheme = "socks5h" if uri.scheme in ("socks5", "socks5h") else uri.scheme
+    return f"{scheme}://{endpoint}:{port}"
 
 
 def platform_url(platform, value, from_share=False):
@@ -461,7 +463,10 @@ def platform_url(platform, value, from_share=False):
         return None
     path = uri.path.removesuffix("/")
     if host == SHORT_HOSTS[platform]:
-        token = path.removeprefix("/a/") if platform == "xiaohongshu" and path.startswith("/a/") else path[1:]
+        if platform == "xiaohongshu" and len(path) > 3 and path[0] == "/" and path[1] in ("a", "o", "m", "n") and path[2] == "/":
+            token = path[3:]
+        else:
+            token = path[1:]
         if SHARE_CODE.fullmatch(token):
             public = f"https://{host}{path}"
             return public, public, True
@@ -471,13 +476,14 @@ def platform_url(platform, value, from_share=False):
             public = "https://soundcloud.com" + path
             return public, public, False
     if platform == "douyin":
-        route = "/video/" if host in ("douyin.com", "www.douyin.com") else None
-        if from_share and host in ("iesdouyin.com", "www.iesdouyin.com"):
-            route = "/share/video/"
-        if route and (match := re.fullmatch(route + r"([1-9][0-9]{0,19})", path)):
-            public = "https://www.douyin.com/video/" + match[1]
-            return public, public, False
-    if platform == "xiaohongshu" and host == "www.xiaohongshu.com":
+        routes = ("/video/",) if host in ("douyin.com", "www.douyin.com") else ()
+        if from_share and host in ("iesdouyin.com", "www.iesdouyin.com", "m.douyin.com"):
+            routes = ("/share/video/", "/video/")
+        for route in routes:
+            if match := re.fullmatch(route + r"([1-9][0-9]{0,19})", path):
+                public = "https://www.douyin.com/video/" + match[1]
+                return public, public, False
+    if platform == "xiaohongshu" and host in ("xiaohongshu.com", "www.xiaohongshu.com"):
         if match := re.fullmatch(r"(/(?:explore|discovery/item)/)([A-Fa-f0-9]{24})", path):
             note_id = match[2].lower()
             public = "https://www.xiaohongshu.com/explore/" + note_id
@@ -501,7 +507,7 @@ def platform_source(ydl, platform, source):
     try:
         target = redirected_url("HEAD")
     except ydl_module.networking.exceptions.HTTPError as exc:
-        if exc.status not in (405, 501):
+        if exc.status not in (400, 403, 405, 501):
             raise
         target = source[1]
     if platform_url(platform, target, from_share=True) == source:
@@ -524,7 +530,8 @@ def platform_cover(platform, value):
         host = uri.hostname or ""
         if uri.scheme in ("http", "https") and uri.username is None and uri.port in (None, 80, 443) and uri.path and any(
                 host == parent or host.endswith("." + parent) for parent in domains[platform]):
-            return "https://" + host + uri.path
+            query = ("?" + uri.query) if (platform != "soundcloud" and uri.query) else ""
+            return "https://" + host + uri.path + query
     except ValueError:
         pass
     return ""
@@ -613,17 +620,22 @@ def execute(request, qjs, work, state=None):
     proxy = proxy_option(request)
     if not proxy or not proxy.startswith("http://"):
         return execute_request(request, qjs, work, state, proxy)
-    # urllib also checks the process bypass list for explicit HTTP proxies.
-    # Each bridge worker handles one request at a time, so restore it before the next request.
-    previous_bypass = os.environ.get("no_proxy")
+    # urllib also checks both lowercase and uppercase bypass env vars on POSIX.
+    previous_lower = os.environ.get("no_proxy")
+    previous_upper = os.environ.get("NO_PROXY")
     os.environ["no_proxy"] = "localhost.invalid"
+    os.environ["NO_PROXY"] = "localhost.invalid"
     try:
         return execute_request(request, qjs, work, state, proxy)
     finally:
-        if previous_bypass is None:
+        if previous_lower is None:
             os.environ.pop("no_proxy", None)
         else:
-            os.environ["no_proxy"] = previous_bypass
+            os.environ["no_proxy"] = previous_lower
+        if previous_upper is None:
+            os.environ.pop("NO_PROXY", None)
+        else:
+            os.environ["NO_PROXY"] = previous_upper
 
 
 def execute_request(request, qjs, work, state, proxy):

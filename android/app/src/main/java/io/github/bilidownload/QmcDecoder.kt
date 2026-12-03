@@ -130,7 +130,7 @@ internal object QmcDecoder {
     }
 
     private fun decodeBase64(text: String): ByteArray = try {
-        Base64.getDecoder().decode(text.trim())
+        Base64.getDecoder().decode(text.trim().trimEnd('\u0000'))
     } catch (_: IllegalArgumentException) {
         throw BiliException(DAMAGED)
     }
@@ -210,15 +210,15 @@ internal object QmcDecoder {
         fun apply(buffer: ByteArray, count: Int, offset: Long) {
             val first = (FIRST_SEGMENT_SIZE - offset).coerceIn(0, count.toLong()).toInt()
             for (index in 0 until first) {
-                val keyIndex = segmentKey(offset + index)
-                if (keyIndex >= 0) buffer[index] = (buffer[index].toInt() xor key[keyIndex].toInt()).toByte()
+                val keyIndex = (segmentSkip(offset + index) % key.size).toInt()
+                buffer[index] = (buffer[index].toInt() xor key[keyIndex].toInt()).toByte()
             }
             var processed = first
             while (processed < count) {
                 val position = offset + processed
                 val withinSegment = (position % SEGMENT_SIZE).toInt()
                 val end = minOf(count, processed + SEGMENT_SIZE - withinSegment)
-                val skip = withinSegment + segmentKey(position / SEGMENT_SIZE).coerceAtLeast(0)
+                val skip = withinSegment + (segmentSkip(position / SEGMENT_SIZE) and 0x1FFL).toInt()
                 seed.copyInto(state)
                 var j = 0
                 var k = 0
@@ -237,11 +237,10 @@ internal object QmcDecoder {
             }
         }
 
-        private fun segmentKey(id: Long): Int {
+        private fun segmentSkip(id: Long): Long {
             val value = key[(id % key.size).toInt()].toUByte().toInt()
-            if (value == 0) return -1
-            val index = (hash / ((id + 1).toDouble() * value) * 100).toLong()
-            return (index % key.size).toInt()
+            if (value == 0) return 0L
+            return (hash / ((id + 1).toDouble() * value) * 100.0).toLong()
         }
     }
 

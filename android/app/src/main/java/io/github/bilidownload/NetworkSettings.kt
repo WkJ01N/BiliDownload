@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.HttpURLConnection
+import java.net.IDN
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -28,7 +29,7 @@ internal class NetworkSettings private constructor(
             ProxyMode.Disabled -> url.openConnection(Proxy.NO_PROXY)
             ProxyMode.Custom -> {
                 val endpoint = checkNotNull(proxy)
-                val type = if (endpoint.scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
+                val type = if (endpoint.scheme == "socks5" || endpoint.scheme == "socks5h") Proxy.Type.SOCKS else Proxy.Type.HTTP
                 url.openConnection(Proxy(type, InetSocketAddress(endpoint.host, endpoint.port)))
             }
         }
@@ -36,14 +37,18 @@ internal class NetworkSettings private constructor(
     }
 
     fun bridgeProxy(target: URI, selector: ProxySelector? = ProxySelector.getDefault()): String = when (mode) {
-        ProxyMode.System -> {
+        ProxyMode.System -> runCatching {
             val selected = selector?.select(target)?.firstOrNull()
             val address = selected?.address() as? InetSocketAddress
-            if (address == null) "" else {
-                val scheme = if (selected?.type() == Proxy.Type.SOCKS) "socks5" else "http"
-                URI(scheme, null, address.hostString, address.port, null, null, null).toASCIIString()
+            if (address == null || address.port !in 1..65535) "" else {
+                val scheme = if (selected.type() == Proxy.Type.SOCKS) "socks5" else "http"
+                val rawHost = address.hostString?.substringBefore('%')?.trim().orEmpty()
+                if (rawHost.isEmpty()) "" else {
+                    val asciiHost = normalizeProxyHost(rawHost) ?: return@runCatching ""
+                    URI(scheme, null, asciiHost, address.port, null, null, null).toASCIIString()
+                }
             }
-        }
+        }.getOrDefault("")
         ProxyMode.Disabled -> ""
         ProxyMode.Custom -> proxyAddress
     }
@@ -75,16 +80,33 @@ internal class NetworkSettings private constructor(
             val address = value.trim(' ')
             if (address.isEmpty()) return null
             require('@' !in address) { "代理地址不能包含用户名或密码。" }
-            val error = "代理地址须为 http:// 或 socks5://，且仅包含主机和可选端口。"
+            val error = "代理地址须为 http://、socks5:// 或 socks5h://，且仅包含主机和可选端口。"
             require(address.none { it.isWhitespace() || it.isISOControl() || it == '%' }) { error }
             val uri = try { URI(address) } catch (_: URISyntaxException) { throw IllegalArgumentException(error) }
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
-            require(scheme == "http" || scheme == "socks5") { error }
+            require(scheme == "http" || scheme == "socks5" || scheme == "socks5h") { error }
             val host = requireNotNull(uri.host) { error }
             require(!uri.rawAuthority.endsWith(':') && uri.rawQuery == null && uri.rawFragment == null &&
                 (uri.rawPath.isEmpty() || uri.rawPath == "/") && (uri.port == -1 || uri.port in 1..65535)) { error }
-            val port = if (uri.port != -1) uri.port else if (scheme == "socks5") 1080 else 80
-            return URI(scheme, null, host.lowercase(Locale.ROOT), port, null, null, null)
+            val asciiHost = requireNotNull(normalizeProxyHost(host)) { error }
+            val port = if (uri.port != -1) uri.port else if (scheme == "http") 80 else 1080
+            val normalized = URI(scheme, null, asciiHost, port, null, null, null)
+            require('%' !in normalized.toASCIIString()) { error }
+            return normalized
+        }
+
+        private fun normalizeProxyHost(rawHost: String): String? {
+            val trimmed = rawHost.trim()
+            if (trimmed.isEmpty() || '%' in trimmed) return null
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) return trimmed.lowercase(Locale.ROOT)
+            if (':' in trimmed) return trimmed.lowercase(Locale.ROOT)
+            val ascii = try {
+                IDN.toASCII(trimmed, IDN.USE_STD3_ASCII_RULES)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }.lowercase(Locale.ROOT)
+            if (ascii.isEmpty() || ascii.any { it.code !in 33..126 || it in "@%?#\\" }) return null
+            return ascii
         }
 
         private fun parseRealIp(value: String): String {

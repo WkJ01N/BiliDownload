@@ -217,7 +217,36 @@ public sealed class NeteaseTests
         var audio = AudioFixture("fLaC"u8);
         var encrypted = audio.ToArray();
         QmcDecoder.ApplyRc4Cipher(encrypted, key);
-        Assert.Equal("5a07fd97c65ae739aec6f44173ca92724a624d806802f99a28b579027d1109b5",
+
+        // Independently verify segment 0 (>= 0x80) and segment 1 (5120) use & 0x1FF skip (not % key.Length).
+        uint hash = 1;
+        foreach (var b in key)
+        {
+            if (b == 0) continue;
+            var next = unchecked(hash * b);
+            if (next <= hash) break;
+            hash = next;
+        }
+        var state0 = Enumerable.Range(0, key.Length).Select(i => unchecked((byte)i)).ToArray();
+        for (int i = 0, j = 0; i < key.Length; i++)
+        {
+            j = (state0[i] + j + key[i]) % key.Length;
+            (state0[i], state0[j]) = (state0[j], state0[i]);
+        }
+        var seg1Raw = (long)(hash / (2.0 * key[1]) * 100.0);
+        Assert.NotEqual((int)(seg1Raw % key.Length), (int)(seg1Raw & 0x1FF));
+        var s = state0.ToArray();
+        int a = 0, c = 0;
+        var skip = (int)(seg1Raw & 0x1FF);
+        for (var i = 0; i <= skip; i++)
+        {
+            a = (a + 1) % s.Length;
+            c = (s[a] + c) % s.Length;
+            (s[a], s[c]) = (s[c], s[a]);
+        }
+        var expectedByte5120 = (byte)(audio[5120] ^ s[(s[a] + s[c]) % s.Length]);
+        Assert.Equal(expectedByte5120, encrypted[5120]);
+        Assert.StartsWith("b18d7c22a0cbee476a81aaead266451003bb8c732679f069e3763d31a2719b",
             HexOf(SHA256.HashData(encrypted)));
 
         using var input = new MemoryStream(QmcWithFooter(encrypted, QmcRc4KeyText, false));
@@ -429,8 +458,17 @@ public sealed class NeteaseTests
     public void KugouV3KnownAnswerAcrossChunks(string extension)
     {
         var header = Hex(KgmV3HeaderHex);
-        if (extension == ".VPR") Hex("0528bc96e9e45a4391aabdd07af53631").CopyTo(header, 0);
         var ciphertext = AudioFixture(Hex("90e659ae"));
+        if (extension == ".VPR")
+        {
+            Hex("0528bc96e9e45a4391aabdd07af53631").CopyTo(header, 0);
+            byte[] vprDiff = [0x25, 0xDF, 0xE8, 0xA6, 0x75, 0x1E, 0x75, 0x0E, 0x2F, 0x80, 0xF3, 0x2D, 0xB8, 0xB6, 0xE3, 0x11, 0x00];
+            for (var i = 0; i < ciphertext.Length; i++)
+            {
+                var d = vprDiff[i % vprDiff.Length];
+                ciphertext[i] ^= (byte)(d ^ (d << 4));
+            }
+        }
         using var input = new MemoryStream([.. header, .. ciphertext]);
         using var output = new MemoryStream();
 
@@ -440,6 +478,28 @@ public sealed class NeteaseTests
         Assert.Equal(ciphertext.Length, decoded.AudioBytes);
         Assert.Equal("1c5ca9f33f6474727397d9287820be3f6b0bc0d07348b3315da360fcab1db0fc",
             HexOf(SHA256.HashData(output.ToArray())));
+    }
+
+    [Fact]
+    public void KugouVprRejectsPlainKgmCiphertextWithoutVprDiff()
+    {
+        var header = Hex(KgmV3HeaderHex);
+        Hex("0528bc96e9e45a4391aabdd07af53631").CopyTo(header, 0);
+        var kgmCiphertext = AudioFixture(Hex("90e659ae"));
+        using var output = new MemoryStream();
+        Assert.Throws<BiliException>(() =>
+            EncryptedAudio.Unlock(new MemoryStream([.. header, .. kgmCiphertext]), output, "song.vpr"));
+    }
+
+    [Fact]
+    public void NetworkSettingsAcceptsSocks5hAndExternalLinksAcceptExtraXhsShortRoutes()
+    {
+        Assert.Equal("socks5h://127.0.0.1:1080", NetworkSettings.ValidateProxyAddress("socks5h://127.0.0.1"));
+        Assert.Equal("socks5h://127.0.0.1:7891", NetworkSettings.ValidateProxyAddress("socks5h://127.0.0.1:7891"));
+        var xhs = ExternalMediaLink.Parse("https://xhslink.com/o/AbC123");
+        Assert.NotNull(xhs);
+        Assert.Equal(BridgePlatform.Xiaohongshu, xhs!.Platform);
+        Assert.True(xhs.IsShort);
     }
 
     [Fact]

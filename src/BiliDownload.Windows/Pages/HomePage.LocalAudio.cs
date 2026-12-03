@@ -7,7 +7,7 @@ namespace BiliDownload_Windows.Pages;
 
 public sealed partial class HomePage
 {
-    private bool localAudioToolOpen;
+    private Task? activeLocalAudioTool;
 
     private async void UnlockAudio_Click(object sender, RoutedEventArgs e) =>
         await PickAndProcessLocalAudioAsync(unlock: true);
@@ -24,9 +24,13 @@ public sealed partial class HomePage
             await LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory, unlock);
     });
 
-    internal Task UnlockLocalAudioAsync(IReadOnlyList<string> paths) => RunLocalAudioToolAsync(root =>
-        LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory,
-            unlock: true, startImmediately: true));
+    internal async Task UnlockLocalAudioAsync(IReadOnlyList<string> paths)
+    {
+        if (activeLocalAudioTool is { } running) await running;
+        await RunLocalAudioToolAsync(root =>
+            LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory,
+                unlock: true, startImmediately: true));
+    }
 
     private async void EditAudioTags_Click(object sender, RoutedEventArgs e) => await RunLocalAudioToolAsync(async root =>
     {
@@ -36,11 +40,17 @@ public sealed partial class HomePage
             Show("标签与封面已保存。", InfoBarSeverity.Success);
     });
 
-    private async Task RunLocalAudioToolAsync(Func<XamlRoot, Task> action)
+    private Task RunLocalAudioToolAsync(Func<XamlRoot, Task> action)
     {
         var root = XamlRoot ?? (App.Main.Content as FrameworkElement)?.XamlRoot;
-        if (localAudioToolOpen || root == null) return;
-        localAudioToolOpen = true;
+        if (activeLocalAudioTool != null || root == null) return Task.CompletedTask;
+        var run = ExecuteLocalAudioToolAsync(root, action);
+        activeLocalAudioTool = run;
+        return run;
+    }
+
+    private async Task ExecuteLocalAudioToolAsync(XamlRoot root, Func<XamlRoot, Task> action)
+    {
         UnlockAudioButton.IsEnabled = AudioToolboxButton.IsEnabled = false;
         try { await action(root); }
         catch (Exception ex)
@@ -49,7 +59,7 @@ public sealed partial class HomePage
         }
         finally
         {
-            localAudioToolOpen = false;
+            activeLocalAudioTool = null;
             UnlockAudioButton.IsEnabled = AudioToolboxButton.IsEnabled = true;
         }
     }

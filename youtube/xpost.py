@@ -205,7 +205,8 @@ class CdnProxy(HTTPSHandler):
             request.set_proxy(endpoint.netloc, "http")
             return super().https_open(request)
         from yt_dlp.networking._urllib import make_socks_conn_class
-        connection = make_socks_conn_class(HTTPSConnection, self.proxy)
+        socks_url = "socks5h://" + self.proxy[9:] if endpoint.scheme == "socks5" else self.proxy
+        connection = make_socks_conn_class(HTTPSConnection, socks_url)
         return self.do_open(connection, request, context=self._context)
 
 

@@ -157,7 +157,10 @@ public sealed partial class HomePage
         catch (Exception ex)
         {
             if (!request.IsCancellationRequested)
+            {
+                Recovery(ex);
                 Show(ex is BiliException ? ex.Message : fallbackError, InfoBarSeverity.Error);
+            }
         }
         finally
         {

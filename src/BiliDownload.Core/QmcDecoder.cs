@@ -262,8 +262,8 @@ public static class QmcDecoder
                 var firstLength = Math.Min(audio.Length, FirstSegmentSize - (int)offset);
                 for (var i = 0; i < firstLength; i++)
                 {
-                    var index = GetSegmentKey(offset + i);
-                    if (index >= 0) audio[i] ^= _key[index];
+                    var index = (int)(GetSegmentSkip(offset + i) % _key.Length);
+                    audio[i] ^= _key[index];
                 }
                 audio = audio[firstLength..];
                 offset += firstLength;
@@ -273,7 +273,7 @@ public static class QmcDecoder
             {
                 var withinSegment = (int)(offset % SegmentSize);
                 var length = Math.Min(audio.Length, SegmentSize - withinSegment);
-                var skip = withinSegment + Math.Max(0, GetSegmentKey(offset / SegmentSize));
+                var skip = withinSegment + (int)(GetSegmentSkip(offset / SegmentSize) & 0x1FF);
                 ApplySegment(audio[..length], skip);
                 audio = audio[length..];
                 offset += length;
@@ -295,12 +295,11 @@ public static class QmcDecoder
             }
         }
 
-        private int GetSegmentKey(long id)
+        private long GetSegmentSkip(long id)
         {
             var seed = _key[(int)(id % _key.Length)];
-            if (seed == 0) return -1;
-            var index = (long)(_hash / ((id + 1.0) * seed) * 100);
-            return (int)(index % _key.Length);
+            if (seed == 0) return 0;
+            return (long)(_hash / ((id + 1.0) * seed) * 100.0);
         }
     }
 

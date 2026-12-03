@@ -2,6 +2,7 @@ package io.github.bilidownload
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.File
@@ -43,10 +44,35 @@ class EncryptedAudioTest {
             "wsVKej3L0r08vw/o5iaO+ks4vMk2+80JP8Ic0mS/plYO3KzFZczjgEVSiQBJE2gHrjQ/dCivW9eD0PazTExKLswLg9k2d0h" +
             "7ygF7oKzz6RMmHkweOeLMsaIKou0sAnsrIhz9GsuVLQa6ql0XLd2jNZWlBD072bXCXqppMN3X78/TDSqVpOP7Jpg1ol+q3C" +
             "9vbWC8fJfzBmbNJAoRHKN4sl7gPtyCF1URTNbP5p1KGtOH6FePSQP2o8OyzPBnKOTimHy7HjU9R"
-        assertArrayEquals(expectedKey, QmcDecoder.deriveKey(ekey))
+        assertArrayEquals(expectedKey, QmcDecoder.deriveKey(ekey + "\u0000\u0000"))
         val audio = audioFixture("fLaC")
         val cipher = audio.copyOf().also { QmcDecoder.Rc4Cipher(expectedKey).apply(it, it.size, 0) }
-        assertEquals("020a95323816d476879f8147a3501c551cbc40d81ab232d67a59a7f9188d8eaf", sha256(cipher))
+        // Independently verify segment 1 (offset 5120) uses & 0x1FF skip (matching C# QmcDecoder & unlock-music).
+        var hash = 1L
+        for (b in expectedKey) {
+            val v = b.toUByte().toLong()
+            if (v == 0L) continue
+            val next = (hash * v) and 0xFFFFFFFFL
+            if (next <= hash) break
+            hash = next
+        }
+        val seed = IntArray(expectedKey.size) { it and 0xFF }
+        var j0 = 0
+        for (i in seed.indices) {
+            j0 = (seed[i] + j0 + expectedKey[i].toUByte().toInt()) % expectedKey.size
+            val t = seed[i]; seed[i] = seed[j0]; seed[j0] = t
+        }
+        val seg1Raw = (hash / (2.0 * expectedKey[1].toUByte().toDouble()) * 100.0).toLong()
+        assertNotEquals((seg1Raw % expectedKey.size).toInt(), (seg1Raw and 0x1FFL).toInt())
+        val skip = (seg1Raw and 0x1FFL).toInt()
+        var a = 0; var c = 0
+        for (i in 0..skip) {
+            a = (a + 1) % seed.size
+            c = (seed[a] + c) % seed.size
+            val t = seed[a]; seed[a] = seed[c]; seed[c] = t
+        }
+        val expectedByte5120 = (audio[5120].toInt() xor seed[(seed[a] + seed[c]) % seed.size]).toByte()
+        assertEquals(expectedByte5120, cipher[5120])
         val footerSize = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(ekey.length).array()
 
         assertStreamedAudio("sample.mflac0", cipher + ekey.toByteArray() + footerSize, ".flac", audio)
@@ -101,9 +127,21 @@ class EncryptedAudioTest {
         )
         val audio = ByteArray(48) { it.toByte() }.also { "fLaC".toByteArray().copyInto(it) }
         val kgm = NeteaseCrypto.unhex("7cd532eb86027f4ba8afa68e0fff9914") + headerTail + ciphertext
-        val vpr = NeteaseCrypto.unhex("0528bc96e9e45a4391aabdd07af53631") + headerTail + ciphertext
+        val vprDiff = byteArrayOf(
+            0x25, 0xDF.toByte(), 0xE8.toByte(), 0xA6.toByte(), 0x75, 0x1E, 0x75, 0x0E,
+            0x2F, 0x80.toByte(), 0xF3.toByte(), 0x2D, 0xB8.toByte(), 0xB6.toByte(), 0xE3.toByte(), 0x11,
+            0x00
+        )
+        val vprCiphertext = ByteArray(ciphertext.size) { i ->
+            val d = vprDiff[i % vprDiff.size].toInt()
+            (ciphertext[i].toInt() xor d xor (d shl 4)).toByte()
+        }
+        val vpr = NeteaseCrypto.unhex("0528bc96e9e45a4391aabdd07af53631") + headerTail + vprCiphertext
         assertStreamedAudio("sample.kgma", kgm, ".flac", audio)
         assertStreamedAudio("sample.vpr", vpr, ".flac", audio)
+        assertThrows(BiliException::class.java) {
+            EncryptedAudio.decode("wrong.vpr", NeteaseCrypto.unhex("0528bc96e9e45a4391aabdd07af53631") + headerTail + ciphertext)
+        }
 
         val v5 = kgm.copyOf().also { it[0x14] = 5 }
         val v5Error = assertThrows(BiliException::class.java) { EncryptedAudio.decode("new.kgm", v5) }

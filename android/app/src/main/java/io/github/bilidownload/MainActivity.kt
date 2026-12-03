@@ -369,7 +369,10 @@ class MainActivity : ComponentActivity() {
             var sizeLoading by remember { mutableStateOf(false) }
             var detailRetry by remember { mutableStateOf(false) }
             var detailAttempt by remember { mutableIntStateOf(0) }
-            var removeIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
+            var removeIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
+                save = { if (it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
+                restore = { it.toSet() },
+            )) { mutableStateOf(emptySet()) }
             var deleteLocalFiles by remember { mutableStateOf(false) }
             var removeRecordOnly by rememberSaveable { mutableStateOf(false) }
             var confirmClearCompleted by rememberSaveable { mutableStateOf(false) }
@@ -459,10 +462,14 @@ class MainActivity : ComponentActivity() {
             }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
-            var selectedCompleted by rememberSaveable(stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })) { mutableStateOf(emptySet()) }
+            var selectedCompleted by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
+                save = { if (it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
+                restore = { it.toSet() },
+            )) { mutableStateOf(emptySet()) }
 
-            LaunchedEffect(currentTab, completedIds) {
-                selectedCompleted = selectedCompleted.intersect(completedIds)
+            LaunchedEffect(currentTab, completedIds, visibleCompleted) {
+                val visibleIds = visibleCompleted.mapTo(HashSet()) { it.id }
+                selectedCompleted = selectedCompleted.intersect(completedIds).intersect(visibleIds)
                 if (currentTab != 2 || completedIds.isEmpty()) {
                     completedSelectionMode = false
                     if (completedIds.isEmpty()) selectedCompleted = emptySet()
@@ -1284,41 +1291,47 @@ class MainActivity : ComponentActivity() {
             }
 
             renameId?.let { id ->
-                fun finish(custom: String?) {
-                    val updated = customNamesMap.toMutableMap()
-                    if (custom == null) updated.remove(id)
-                    else updated[id] = FileNaming.normalize(custom, ext(media.first { it.id == id })).substringBeforeLast('.')
-                    customNamesJson = BiliApplication.gson.toJson(updated)
-                    renameId = null
+                val targetItem = media.firstOrNull { it.id == id }
+                if (targetItem == null) {
+                    LaunchedEffect(id) { renameId = null }
+                } else {
+                    val targetExt = ext(targetItem)
+                    fun finish(custom: String?) {
+                        val updated = customNamesMap.toMutableMap()
+                        if (custom == null) updated.remove(id)
+                        else updated[id] = FileNaming.normalize(custom, targetExt).substringBeforeLast('.')
+                        customNamesJson = BiliApplication.gson.toJson(updated)
+                        renameId = null
+                    }
+                    AlertDialog(
+                        onDismissRequest = { renameId = null },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = saltColors().card,
+                        title = { Text("修改文件名") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SaltTextField(
+                                    value = renameText,
+                                    onValueChange = { renameText = it },
+                                    label = "文件名（自动添加 $targetExt）",
+                                    placeholder = "输入文件名",
+                                )
+                                Text(
+                                    text = "实际文件名：" + FileNaming.normalize(renameText, targetExt),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        confirmButton = { SaltTextButton(onClick = { finish(renameText) }) { Text("保存") } },
+                        dismissButton = {
+                            Row {
+                                SaltTextButton(onClick = { finish(null) }) { Text("恢复默认") }
+                                SaltTextButton(onClick = { renameId = null }) { Text("取消") }
+                            }
+                        },
+                    )
                 }
-                AlertDialog(
-                    onDismissRequest = { renameId = null },
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = saltColors().card,
-                    title = { Text("修改文件名") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SaltTextField(
-                                value = renameText,
-                                onValueChange = { renameText = it },
-                                label = "文件名（自动添加 " + ext(media.first { it.id == id }) + "）",
-                                placeholder = "输入文件名",
-                            )
-                            Text(
-                                text = "实际文件名：" + FileNaming.normalize(renameText, ext(media.first { it.id == id })),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    confirmButton = { SaltTextButton(onClick = { finish(renameText) }) { Text("保存") } },
-                    dismissButton = {
-                        Row {
-                            SaltTextButton(onClick = { finish(null) }) { Text("恢复默认") }
-                            SaltTextButton(onClick = { renameId = null }) { Text("取消") }
-                        }
-                    },
-                )
             }
 
             RedownloadSheetHost(

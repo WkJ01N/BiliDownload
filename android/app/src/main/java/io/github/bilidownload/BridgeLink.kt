@@ -28,7 +28,7 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
         private val shortPath = Regex("/[A-Za-z0-9_-]{1,64}")
         private val douyinVideo = Regex("/video/([1-9][0-9]{0,19})")
         private val redNote = Regex("/(?:explore|discovery/item)/([a-fA-F0-9]{24})")
-        private val redShort = Regex("/(?:a/)?[A-Za-z0-9_-]{1,64}")
+        private val redShort = Regex("/(?:[aomn]/)?[A-Za-z0-9_-]{1,64}")
         private val redToken = Regex("[A-Za-z0-9_-]{1,512}={0,2}")
 
         fun parse(value: String): BridgeLink? = runCatching {

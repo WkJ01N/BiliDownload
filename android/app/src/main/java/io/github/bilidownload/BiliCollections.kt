@@ -47,7 +47,8 @@ data class BiliCollectionLink internal constructor(
             val path = uri.path.trimEnd('/')
             val query = uri.rawQuery.orEmpty().split('&').mapNotNull { parameter ->
                 val key = parameter.substringBefore('=').takeIf(String::isNotEmpty) ?: return@mapNotNull null
-                val value = URLDecoder.decode(parameter.substringAfter('=', ""), "UTF-8")
+                val value = runCatching { URLDecoder.decode(parameter.substringAfter('=', ""), "UTF-8") }.getOrNull()
+                    ?: return@mapNotNull null
                 key to value
             }.toMap()
             val favorite = favoritePath.matchEntire(path)

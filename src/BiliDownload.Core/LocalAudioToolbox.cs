@@ -201,22 +201,39 @@ public static class LocalAudioToolbox
     private static void CopyTags(string source, string output, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var original = TagLib.File.Create(source, TagLib.ReadStyle.None);
-        using var converted = TagLib.File.Create(output, TagLib.ReadStyle.None);
-        // FFmpeg carries format-specific metadata. TagLib also restores portable tags and pictures.
-        var sourceTag = original.Tag;
-        var targetTag = converted.Tag;
-        if (converted is TagLib.Mpeg4.File)
-            CopyAppleTags(sourceTag, targetTag);
-        else
-            sourceTag.CopyTo(targetTag, true);
-        if (sourceTag.Lyrics is { Length: > 0 } lyrics) targetTag.Lyrics = lyrics;
-        if (double.IsFinite(sourceTag.ReplayGainTrackGain)) targetTag.ReplayGainTrackGain = sourceTag.ReplayGainTrackGain;
-        if (double.IsFinite(sourceTag.ReplayGainTrackPeak)) targetTag.ReplayGainTrackPeak = sourceTag.ReplayGainTrackPeak;
-        if (double.IsFinite(sourceTag.ReplayGainAlbumGain)) targetTag.ReplayGainAlbumGain = sourceTag.ReplayGainAlbumGain;
-        if (double.IsFinite(sourceTag.ReplayGainAlbumPeak)) targetTag.ReplayGainAlbumPeak = sourceTag.ReplayGainAlbumPeak;
-        targetTag.Pictures = sourceTag.Pictures;
-        converted.Save();
+        TagLib.File original;
+        try
+        {
+            original = TagLib.File.Create(source, TagLib.ReadStyle.None);
+        }
+        catch (Exception error) when (error is TagLib.UnsupportedFormatException or TagLib.CorruptFileException)
+        {
+            // Some unlocked containers (e.g. raw .aac/.dff) are not readable by TagLib; keep FFmpeg's converted output.
+            return;
+        }
+        using (original)
+        using (var converted = TagLib.File.Create(output, TagLib.ReadStyle.None))
+        {
+            // FFmpeg carries format-specific metadata. TagLib also restores portable tags and pictures.
+            var sourceTag = original.Tag;
+            var targetTag = converted.Tag;
+            if (converted is TagLib.Mpeg4.File)
+                CopyAppleTags(sourceTag, targetTag);
+            else
+                sourceTag.CopyTo(targetTag, true);
+            if (sourceTag.Lyrics is { Length: > 0 } lyrics) targetTag.Lyrics = lyrics;
+            if (double.IsFinite(sourceTag.ReplayGainTrackGain) && double.IsFinite(sourceTag.ReplayGainTrackPeak))
+                WriteReplayGainTag(converted, sourceTag.ReplayGainTrackGain, sourceTag.ReplayGainTrackPeak);
+            else
+            {
+                if (double.IsFinite(sourceTag.ReplayGainTrackGain)) targetTag.ReplayGainTrackGain = sourceTag.ReplayGainTrackGain;
+                if (double.IsFinite(sourceTag.ReplayGainTrackPeak)) targetTag.ReplayGainTrackPeak = sourceTag.ReplayGainTrackPeak;
+            }
+            if (double.IsFinite(sourceTag.ReplayGainAlbumGain)) targetTag.ReplayGainAlbumGain = sourceTag.ReplayGainAlbumGain;
+            if (double.IsFinite(sourceTag.ReplayGainAlbumPeak)) targetTag.ReplayGainAlbumPeak = sourceTag.ReplayGainAlbumPeak;
+            targetTag.Pictures = sourceTag.Pictures;
+            converted.Save();
+        }
     }
 
     private static void CopyAppleTags(TagLib.Tag source, TagLib.Tag target)
@@ -249,17 +266,31 @@ public static class LocalAudioToolbox
         if (source.MusicBrainzTrackId is { Length: > 0 } trackId) target.MusicBrainzTrackId = trackId;
     }
 
+    private static bool WriteReplayGainTag(TagLib.File file, double gainDecibels, double peak)
+    {
+        if (file.GetTag(TagLib.TagTypes.Apple) is TagLib.Mpeg4.AppleTag apple)
+        {
+            var gainText = FormattableString.Invariant($"{gainDecibels:+0.00;-0.00;+0.00} dB");
+            var peakText = peak.ToString("0.00000000", CultureInfo.InvariantCulture);
+            apple.SetDashBox("com.apple.iTunes", "replaygain_track_gain", gainText);
+            apple.SetDashBox("com.apple.iTunes", "replaygain_track_peak", peakText);
+            return string.Equals(apple.GetDashBox("com.apple.iTunes", "replaygain_track_gain"), gainText, StringComparison.Ordinal) &&
+                   string.Equals(apple.GetDashBox("com.apple.iTunes", "replaygain_track_peak"), peakText, StringComparison.Ordinal);
+        }
+        file.Tag.ReplayGainTrackGain = gainDecibels;
+        file.Tag.ReplayGainTrackPeak = peak;
+        return double.IsFinite(file.Tag.ReplayGainTrackGain) && double.IsFinite(file.Tag.ReplayGainTrackPeak);
+    }
+
     private static async Task<string?> ApplyReplayGainAsync(string ffmpeg, string path, CancellationToken ct)
     {
         try
         {
             var diagnostic = await MediaDownloader.RunWithDiagnosticsAsync(ffmpeg, BuildReplayGainArguments(path), ct);
             if (ParseReplayGain(diagnostic) is not { } gain) return NoReplayGain;
-            await EditAtomicAsync(path, tag =>
+            await EditAtomicFileAsync(path, file =>
             {
-                tag.ReplayGainTrackGain = gain.GainDecibels;
-                tag.ReplayGainTrackPeak = gain.Peak;
-                if (!double.IsFinite(tag.ReplayGainTrackGain) || !double.IsFinite(tag.ReplayGainTrackPeak))
+                if (!WriteReplayGainTag(file, gain.GainDecibels, gain.Peak))
                     throw new BiliException(NoReplayGain);
             }, ct);
             return null;
@@ -330,7 +361,10 @@ public static class LocalAudioToolbox
         return new TagLib.Picture(new TagLib.ByteVector(bytes)) { Type = TagLib.PictureType.FrontCover, MimeType = mime, Description = "Cover" };
     }
 
-    private static async Task EditAtomicAsync(string path, Action<TagLib.Tag> edit, CancellationToken ct)
+    private static Task EditAtomicAsync(string path, Action<TagLib.Tag> edit, CancellationToken ct) =>
+        EditAtomicFileAsync(path, file => edit(file.Tag), ct);
+
+    private static async Task EditAtomicFileAsync(string path, Action<TagLib.File> edit, CancellationToken ct)
     {
         var source = Path.GetFullPath(path);
         if (File.GetAttributes(source).HasFlag(FileAttributes.ReparsePoint)) throw new BiliException("请选择音频文件本身。");
@@ -346,7 +380,7 @@ public static class LocalAudioToolbox
             ct.ThrowIfCancellationRequested();
             using (var file = TagLib.File.Create(staging, TagLib.ReadStyle.None))
             {
-                edit(file.Tag);
+                edit(file);
                 file.Save();
             }
             ct.ThrowIfCancellationRequested();

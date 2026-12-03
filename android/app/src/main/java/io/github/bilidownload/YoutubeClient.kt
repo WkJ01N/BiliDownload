@@ -132,7 +132,7 @@ class YoutubeClient(private val context: Context, val session: Session) {
         metadata(mediaRequest(item, "inspect").put("mode", if (audio) "audio" else "video"))
 
     suspend fun getSubtitles(item: MediaItem): String? {
-        if (item.youtubeId == null && item.externalPlatform == null) return null
+        if (item.youtubeId == null) return null
         return withTimeoutOrNull(25_000) {
             VideoSubtitles.toSrt(execute(mediaRequest(item, "subtitles")))
         }

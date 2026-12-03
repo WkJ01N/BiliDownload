@@ -7,6 +7,9 @@ public static class UcDecoder
 
     public static DecodedAudio Decode(Stream input, Stream output)
     {
+        using var bufferedInput = EncryptedAudio.BufferUnseekable(input);
+        input = bufferedInput ?? input;
+        if (bufferedInput != null) input.Position = 0;
         var length = input.Length - input.Position;
         var extension = EncryptedAudio.CopyAudio(input, output, length, InvalidMessage,
             static (chunk, _) =>

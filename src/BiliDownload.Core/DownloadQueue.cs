@@ -466,7 +466,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         finally
                         {
                             foreach (var sidecar in sidecars) DeleteOptionalStaging(staging + sidecar.Extension);
-                            if (File.Exists(staging)) File.Delete(staging);
+                            DeleteOptionalStaging(staging);
                         }
                         ct.ThrowIfCancellationRequested();
                         // Only this task's generated cache is removed; user output is never deleted.

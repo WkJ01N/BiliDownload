@@ -227,9 +227,16 @@ public sealed partial class MainWindow : Window
         return hasWebLink || hasText && !hasFiles ? args.AllowedOperations & DataPackageOperation.Link : DataPackageOperation.None;
     }
 
+    private static bool IsTextOnlyDragHandledByControl(DragEventArgs args)
+    {
+        if (!args.Handled) return false;
+        var data = args.DataView;
+        return !data.Contains(StandardDataFormats.StorageItems) && !data.Contains(StandardDataFormats.WebLink);
+    }
+
     private void Root_DragOver(object sender, DragEventArgs args)
     {
-        if (exiting) return;
+        if (exiting || IsTextOnlyDragHandledByControl(args)) return;
         var operation = SupportedDropOperation(args);
         if (operation == DataPackageOperation.None) return;
         args.AcceptedOperation = operation;
@@ -242,7 +249,7 @@ public sealed partial class MainWindow : Window
 
     private async void Root_Drop(object sender, DragEventArgs args)
     {
-        if (exiting) return;
+        if (exiting || IsTextOnlyDragHandledByControl(args)) return;
         var operation = SupportedDropOperation(args);
         if (operation == DataPackageOperation.None) return;
         args.AcceptedOperation = operation;

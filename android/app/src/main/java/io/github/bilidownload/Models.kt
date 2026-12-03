@@ -65,7 +65,7 @@ object Links {
     private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])")
     internal fun urlCandidates(text: String): Sequence<String> =
-        pattern.findAll(text).map { it.value.trimEnd('.', ',', ')', ']') }
+        pattern.findAll(text).map { it.value.trimEnd('.', ',', ';', ')', ']', '!', '?') }
     internal fun videoIdCandidates(text: String): Sequence<String> =
         videoIds.findAll(text).map { "https://www.bilibili.com/video/${it.value}" }
     fun allowed(url: String): Boolean = runCatching {

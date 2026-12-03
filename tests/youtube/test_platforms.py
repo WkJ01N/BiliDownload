@@ -54,7 +54,7 @@ class PlatformTests(unittest.TestCase):
                            proxy="socks5://localhost:1080")
         self.client.extract_info.assert_called_once_with("https://soundcloud.com/artist/track", download=False)
         self.client.cookiejar.load.assert_not_called()
-        self.assertEqual(self.module.YoutubeDL.call_args.args[0]["proxy"], "socks5://localhost:1080")
+        self.assertEqual(self.module.YoutubeDL.call_args.args[0]["proxy"], "socks5h://localhost:1080")
         self.assertEqual(result["url"], "https://soundcloud.com/artist/track")
         self.assertEqual(result["artist"], "First, Second")
         self.assertEqual(result["album"], "Album")
@@ -145,3 +145,36 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(result["tags"]["artist"], "Performer")
         self.assertEqual(result["tags"]["url"], source)
         self.assertEqual(result["tags"]["cover"], "https://i1.sndcdn.com/cover.jpg")
+
+    def test_douyin_and_xhs_cover_preserves_signed_query_and_extra_short_routes(self):
+        self.assertEqual(
+            bridge.platform_cover("douyin", "http://p3-sign.douyinpic.com/img.jpeg?x-expires=123&x-signature=abc"),
+            "https://p3-sign.douyinpic.com/img.jpeg?x-expires=123&x-signature=abc",
+        )
+        self.assertEqual(
+            bridge.platform_url("xiaohongshu", "https://xhslink.com/o/ShareCode"),
+            ("https://xhslink.com/o/ShareCode", "https://xhslink.com/o/ShareCode", True),
+        )
+        self.assertEqual(
+            bridge.platform_url("douyin", f"https://m.douyin.com/share/video/{DOUYIN_ID}", from_share=True),
+            (f"https://www.douyin.com/video/{DOUYIN_ID}", f"https://www.douyin.com/video/{DOUYIN_ID}", False),
+        )
+        self.assertEqual(
+            bridge.platform_url("xiaohongshu", f"https://xiaohongshu.com/explore/{XHS_ID}"),
+            (f"https://www.xiaohongshu.com/explore/{XHS_ID}", f"https://www.xiaohongshu.com/explore/{XHS_ID}", False),
+        )
+
+    def test_short_link_falls_back_to_get_on_403_head(self):
+        class FakeHttpError(Exception):
+            def __init__(self, status):
+                self.status = status
+        self.module.networking.exceptions.HTTPError = FakeHttpError
+        self.response.url = f"https://www.douyin.com/video/{DOUYIN_ID}"
+        context = MagicMock()
+        context.__enter__.return_value = self.response
+        self.client.urlopen.side_effect = [FakeHttpError(403), context]
+        self.client.extract_info.return_value = dict(id=DOUYIN_ID, title="Video", formats=[stream("play")])
+        result = self.call("douyin", "https://v.douyin.com/Short403")
+        self.assertEqual(result["url"], f"https://www.douyin.com/video/{DOUYIN_ID}")
+        self.assertEqual(self.module.networking.Request.call_args_list[0].kwargs["method"], "HEAD")
+        self.assertEqual(self.module.networking.Request.call_args_list[1].kwargs["method"], "GET")

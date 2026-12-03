@@ -58,7 +58,10 @@ internal data class LocalAudioTags(
     fun applyTo(properties: HashMap<String, Array<String>>) {
         val existing = from(properties)
         if (existing.title != title) properties.replaceText("TITLE", title)
-        if (existing.artist != artist) properties.replaceText("ARTIST", artist)
+        if (existing.artist != artist) {
+            val artists = artist.split(" / ").map(String::trim).filter(String::isNotEmpty)
+            if (artists.isEmpty()) properties.remove("ARTIST") else properties["ARTIST"] = artists.toTypedArray()
+        }
         if (existing.album != album) properties.replaceText("ALBUM", album)
     }
 

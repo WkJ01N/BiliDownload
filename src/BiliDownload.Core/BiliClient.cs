@@ -87,7 +87,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             else if (LinkParser.ParseBiliCollection(uri) is { } collection)
             {
                 catalog = await PageAsync(new(collection.Key, 1, BiliCollection: collection), ct);
-                while (catalog.Items.Count == 0 && catalog.More is { } next)
+                for (var skipped = 0; skipped < 2 && catalog.Items.Count == 0 && catalog.More is { } next; skipped++)
                     catalog = await PageAsync(next, ct);
             }
             else if (path.Contains("/bangumi/", StringComparison.OrdinalIgnoreCase) || path.Contains("/cheese/", StringComparison.OrdinalIgnoreCase))
@@ -258,7 +258,9 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 {
                     using var response = await http.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, budget.Token);
                     if (!response.IsSuccessStatusCode) continue;
-                    using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(budget.Token), cancellationToken: budget.Token);
+                    await using var body = await response.Content.ReadAsStreamAsync(budget.Token);
+                    var bytes = await PortableLinkImport.ReadBoundedAsync(body, 4 * 1024 * 1024, "字幕文件过大。", budget.Token);
+                    using var document = JsonDocument.Parse(bytes);
                     if (VideoSubtitles.ToSrt(document.RootElement) is { } srt) return srt;
                 }
                 catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException) { }

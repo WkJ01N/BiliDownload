@@ -102,7 +102,8 @@ class XPostTests(unittest.TestCase):
                 xpost.CdnRedirects("video.twimg.com").redirect_request(None, None, 302, "", {}, url)
 
     def test_proxy_reaches_x_lookup_and_cdn_download(self):
-        for proxy in ("", "http://localhost:8888", "socks5://localhost:1080"):
+        for proxy, expected in [("", ""), ("http://localhost:8888", "http://localhost:8888"),
+                                ("socks5://localhost:1080", "socks5h://localhost:1080")]:
             with self.subTest(proxy=proxy):
                 module = MagicMock()
                 request = dict(platform="x", op="fetch", id=POST, attachment="11", proxy=proxy)
@@ -110,8 +111,8 @@ class XPostTests(unittest.TestCase):
                         patch.object(xpost, "read_tweet", return_value=tweet([PHOTO])), \
                         patch.object(xpost, "download", return_value={}) as download:
                     bridge.execute(request, "", Path.cwd())
-                self.assertEqual(module.YoutubeDL.call_args.args[0]["proxy"], proxy)
-                self.assertEqual(download.call_args.args[-1], proxy)
+                self.assertEqual(module.YoutubeDL.call_args.args[0]["proxy"], expected)
+                self.assertEqual(download.call_args.args[-1], expected)
 
     def test_direct_cdn_mode_disables_system_proxies(self):
         opener = xpost.cdn_opener("pbs.twimg.com", "")
