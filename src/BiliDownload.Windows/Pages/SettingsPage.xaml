@@ -516,6 +516,28 @@
                            AutomationProperties.HelpText="KB/s，0 表示不限速" VerticalAlignment="Center"
                            ValueChanged="TaskSpeedLimit_Changed"/>
               </Grid>
+              <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+              <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="加入后打开下载队列" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                <ToggleSwitch x:Name="AutoJumpQueueSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                              AutomationProperties.AutomationId="AutoJumpQueueSwitch" AutomationProperties.Name="加入后打开下载队列"
+                              Toggled="AutoNavigation_Changed"/>
+              </Grid>
+              <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+              <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="下载完成后打开已完成页" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                <ToggleSwitch x:Name="AutoJumpCompletedSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                              AutomationProperties.AutomationId="AutoJumpCompletedSwitch" AutomationProperties.Name="下载完成后打开已完成页"
+                              Toggled="AutoNavigation_Changed"/>
+              </Grid>
             </StackPanel>
           </Border>
           <StackPanel>

@@ -4,15 +4,12 @@
       xmlns:vm="using:BiliDownload_Windows.ViewModels"
       xmlns:controls="using:BiliDownload_Windows.Controls">
   <Page.Resources>
-    <Style x:Key="PlatformChipStyle" TargetType="ToggleButton">
-      <Setter Property="MinWidth" Value="0"/>
-      <Setter Property="MinHeight" Value="30"/>
-      <Setter Property="Padding" Value="10,3"/>
-      <Setter Property="CornerRadius" Value="15"/>
-      <Setter Property="FontSize" Value="12"/>
+    <Style x:Key="QueueSearchButtonStyle" TargetType="Button" BasedOn="{StaticResource SaltCompactButtonStyle}">
+      <Setter Property="Height" Value="36"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
     </Style>
   </Page.Resources>
-  <Grid Padding="24,14,24,0" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
+  <Grid Padding="24,14,24,0" MaxWidth="980" HorizontalAlignment="Stretch">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -21,7 +18,7 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <Grid MinHeight="40" ColumnSpacing="12">
+    <Grid MinHeight="40" ColumnSpacing="12" Margin="0,0,0,12">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
@@ -34,52 +31,53 @@
         <Border x:Name="QueueOrCompletedBadge" Style="{StaticResource SaltPillBadgeStyle}">
           <TextBlock x:Name="CompletedCountText" Text="队列 0" FontSize="12" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
         </Border>
-        <Button x:Name="BatchSelectButton" Content="批量选择" Style="{StaticResource SaltCompactButtonStyle}"
-                Visibility="Collapsed" Click="BatchSelect_Click"/>
+        <Button x:Name="BatchSelectButton" Style="{StaticResource SaltCompactButtonStyle}" MinWidth="76"
+                Visibility="Collapsed" Click="BatchSelect_Click">
+          <TextBlock x:Name="BatchSelectLabel" Text="批量选择"/>
+        </Button>
       </StackPanel>
     </Grid>
 
-    <StackPanel Grid.Row="1" Spacing="8">
-      <Grid ColumnSpacing="8">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <TextBox x:Name="TaskSearchBox" CornerRadius="9" MinWidth="0" PlaceholderText="搜索标题、歌手或文件名"
-                 AutomationProperties.AutomationId="TaskSearchBox" AutomationProperties.Name="搜索标题、歌手或文件名"
-                 TextChanged="TaskSearch_TextChanged"/>
-        <Button x:Name="BatchActionsButton" Grid.Column="1" Content="批量操作" Style="{StaticResource SaltCompactButtonStyle}"
-                VerticalAlignment="Stretch" AutomationProperties.AutomationId="QueueBatchActionsButton" IsEnabled="False">
-          <Button.Flyout>
-            <MenuFlyout>
-              <MenuFlyoutItem x:Name="PauseAllMenuItem" Text="暂停全部" Tag="PauseAll" Click="QueueBatch_Click"/>
-              <MenuFlyoutItem x:Name="ResumeAllMenuItem" Text="继续全部" Tag="ResumeAll" Click="QueueBatch_Click"/>
-              <MenuFlyoutItem x:Name="RetryFailedMenuItem" Text="重试全部失败" Tag="RetryFailed" Click="QueueBatch_Click"/>
-              <MenuFlyoutItem x:Name="ClearCanceledMenuItem" Text="清理已取消任务" Tag="ClearCanceled" Click="QueueBatch_Click"/>
-              <MenuFlyoutItem x:Name="ClearCompletedMenuItem" Text="清空全部记录" Tag="ClearCompleted"
-                              Visibility="Collapsed" Click="QueueBatch_Click"/>
-            </MenuFlyout>
-          </Button.Flyout>
-        </Button>
-      </Grid>
-      <controls:SaltWrapPanel x:Name="PlatformChips" HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="按平台筛选">
-        <ToggleButton Content="全部" Tag="All" IsChecked="True" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="B 站" Tag="Bilibili" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="YouTube" Tag="YouTube" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="网易云" Tag="Netease" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="X" Tag="X" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="SoundCloud" Tag="SoundCloud" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="抖音" Tag="Douyin" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-        <ToggleButton Content="小红书" Tag="Xiaohongshu" Style="{StaticResource PlatformChipStyle}" Click="PlatformChip_Click"/>
-      </controls:SaltWrapPanel>
-    </StackPanel>
+    <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,0,0,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="TaskSearchBox" Height="36" CornerRadius="9" MinWidth="0" FontSize="12"
+               Background="{ThemeResource SaltSubCardBackgroundBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+               BorderThickness="1" Padding="11,5" PlaceholderText="搜索标题、歌手或文件名"
+               AutomationProperties.AutomationId="TaskSearchBox" AutomationProperties.Name="搜索标题、歌手或文件名"
+               TextChanged="TaskSearch_TextChanged"/>
+      <Button x:Name="QueueFilterButton" Grid.Column="1" Style="{StaticResource QueueSearchButtonStyle}"
+              AutomationProperties.AutomationId="QueueFilterButton" AutomationProperties.Name="筛选与排序" Click="QueueFilter_Click">
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <TextBlock x:Name="QueueFilterLabel" Text="筛选"/>
+          <TextBlock x:Name="QueueFilterCount" Visibility="Collapsed" FontWeight="SemiBold"
+                     Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+        </StackPanel>
+      </Button>
+      <Button x:Name="BatchActionsButton" Grid.Column="2" Content="批量操作" Style="{StaticResource QueueSearchButtonStyle}"
+              AutomationProperties.AutomationId="QueueBatchActionsButton" IsEnabled="False">
+        <Button.Flyout>
+          <MenuFlyout>
+            <MenuFlyoutItem x:Name="PauseAllMenuItem" Text="暂停全部" Tag="PauseAll" Click="QueueBatch_Click"/>
+            <MenuFlyoutItem x:Name="ResumeAllMenuItem" Text="继续全部" Tag="ResumeAll" Click="QueueBatch_Click"/>
+            <MenuFlyoutItem x:Name="RetryFailedMenuItem" Text="重试全部失败" Tag="RetryFailed" Click="QueueBatch_Click"/>
+            <MenuFlyoutItem x:Name="ClearCanceledMenuItem" Text="清理已取消任务" Tag="ClearCanceled" Click="QueueBatch_Click"/>
+            <MenuFlyoutItem x:Name="ClearCompletedMenuItem" Text="清空全部记录" Tag="ClearCompleted"
+                            Visibility="Collapsed" Click="QueueBatch_Click"/>
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+    </Grid>
 
-    <Grid x:Name="NoticeHost" Grid.Row="2" Visibility="Collapsed" CornerRadius="12">
+    <Grid x:Name="NoticeHost" Grid.Row="2" Visibility="Collapsed" CornerRadius="12" Margin="0,0,0,12">
       <InfoBar x:Name="Notice" IsOpen="False" CornerRadius="12"/>
       <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
     </Grid>
 
-    <Border x:Name="BatchBar" Grid.Row="3" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10">
+    <Border x:Name="BatchBar" Grid.Row="3" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10" Margin="0,0,0,12">
       <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
         <TextBlock x:Name="SelectedCountText" Text="已选 0 项" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
         <Button x:Name="SelectAllButton" Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
@@ -91,7 +89,7 @@
     </Border>
 
     <!-- Empty State Card -->
-    <Border x:Name="Empty" Grid.Row="4" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top" Margin="0,8,0,0">
+    <Border x:Name="Empty" Grid.Row="4" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top">
       <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="16,28">
         <Border Width="56" Height="56" CornerRadius="28" Background="{ThemeResource SaltAccentSoftBackgroundBrush}" HorizontalAlignment="Center">
           <FontIcon Glyph="&#xE896;" FontSize="24" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
@@ -116,25 +114,34 @@
           <Setter Property="Padding" Value="0"/>
           <Setter Property="Margin" Value="0,0,0,10"/>
           <Setter Property="CornerRadius" Value="14"/>
+          <Setter Property="AutomationProperties.ItemStatus" Value="{Binding SelectionItemStatus}"/>
         </Style>
       </ListView.ItemContainerStyle>
       <ListView.ItemTemplate>
         <DataTemplate x:DataType="vm:DownloadTaskViewModel">
-          <Border Style="{StaticResource SaltCardStyle}" Padding="{x:Bind CardPadding, Mode=OneWay}">
+          <Border x:Name="QueueTaskCard" Style="{StaticResource SaltCardStyle}" Padding="{x:Bind CardPadding, Mode=OneWay}"
+                  Background="{x:Bind CardBackground, Mode=OneWay}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}">
             <StackPanel Spacing="{x:Bind CardSpacing, Mode=OneWay}">
-              <Grid ColumnSpacing="12">
+              <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto"/>
                   <ColumnDefinition Width="Auto"/>
                   <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <CheckBox Grid.Column="0" IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
-                          Visibility="{x:Bind SelectionCheckboxVisibility, Mode=OneWay}"
-                          MinWidth="0" Padding="0" VerticalAlignment="Center"/>
+                <Border x:Name="QueueSelectionIndicator" Grid.Column="0" Width="20" Height="20" CornerRadius="6"
+                        Margin="0,0,12,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                        Visibility="{x:Bind SelectionIndicatorVisibility, Mode=OneWay}"
+                        Background="{x:Bind SelectionIndicatorBackground, Mode=OneWay}"
+                        BorderBrush="{x:Bind SelectionIndicatorBorderBrush, Mode=OneWay}" BorderThickness="1">
+                  <FontIcon Glyph="&#xE73E;" FontSize="12" Foreground="White"
+                            Visibility="{x:Bind SelectionGlyphVisibility, Mode=OneWay}"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
 
-                <Border Grid.Column="1" Width="{x:Bind CoverWidth, Mode=OneWay}" Height="{x:Bind CoverHeight, Mode=OneWay}"
+                <Border x:Name="QueueTaskCover" Grid.Column="1" Width="{x:Bind CoverWidth, Mode=OneWay}" Height="{x:Bind CoverHeight, Mode=OneWay}"
                         CornerRadius="9"
+                        Margin="0,0,12,0"
                         Background="{ThemeResource SaltSubCardBackgroundBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         VerticalAlignment="Center">
@@ -317,5 +324,11 @@
         </DataTemplate>
       </ListView.ItemTemplate>
     </ListView>
+    <Button x:Name="QueueScrollTopButton" Grid.Row="4" Visibility="Collapsed" Style="{StaticResource SaltTonalButtonStyle}"
+            Width="46" Height="46" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="23"
+            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,14"
+            AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
+      <FontIcon Glyph="&#xE70E;" FontSize="18"/>
+    </Button>
   </Grid>
 </Page>

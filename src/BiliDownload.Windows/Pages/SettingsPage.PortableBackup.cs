@@ -137,6 +137,8 @@ public sealed partial class SettingsPage
                 ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled);
             ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
             TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
+            AutoJumpQueueSwitch.IsOn = settings.AutoJumpToQueueOnDownload;
+            AutoJumpCompletedSwitch.IsOn = settings.AutoJumpToCompletedOnFinish;
             NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
             NetworkProxyAddressBox.Text = settings.EffectiveNetwork.ProxyAddress;
             NetworkRealIpBox.Text = settings.EffectiveNetwork.NeteaseRealIp;

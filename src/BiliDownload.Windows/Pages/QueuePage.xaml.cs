@@ -7,29 +7,24 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using BiliDownload_Windows.ViewModels;
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
-using System.ComponentModel;
 using BiliDownload_Windows.Services;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace BiliDownload_Windows.Pages;
 
 public sealed partial class QueuePage : Page
 {
     private bool completed;
-    private readonly VisibleRows rows = new();
+    private readonly ObservableCollection<DownloadTaskViewModel> rows = new();
     private readonly Dictionary<Guid, DownloadTaskViewModel> knownRows = new();
     private readonly Dictionary<Guid, (DownloadTaskData Task, string Text)> searchIndex = new();
     private readonly DispatcherQueueTimer searchDelay;
     private readonly DispatcherQueueTimer fileCheckTimer;
     private DownloadTaskData[] pageTasks = [];
-    private QueueFilter filter = new(null, QueuePlatform.All);
-    private string query = "";
-    private QueuePlatform platform = QueuePlatform.All;
     private bool smoke;
     private bool selectionMode;
     private bool changingSelection;
+    private bool displayedSelectionMode;
     private bool applyingBatch;
     private int refreshQueued;
     private CancellationTokenSource? noticeCts;
@@ -48,7 +43,7 @@ public sealed partial class QueuePage : Page
             Transfer = state == DownloadState.Downloading ? new DownloadTelemetry(4.2 * 1024 * 1024, TimeSpan.FromSeconds(12)) : null
         };
         pageTasks = [task];
-        ApplyVisibleRows(reset: true);
+        ApplyVisibleRows();
         UpdateBatchActions();
     }
 
@@ -67,6 +62,7 @@ public sealed partial class QueuePage : Page
         };
         InitializeComponent();
         Tasks.ItemsSource = rows;
+        Tasks.Loaded += (_, _) => AttachQueueScrollViewer();
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         Loaded += (_, _) =>
         {
@@ -79,6 +75,7 @@ public sealed partial class QueuePage : Page
         };
         Unloaded += (_, _) =>
         {
+            DetachQueueScrollViewer();
             App.Services.Queue.Changed -= Refresh;
             noticeCts?.Cancel();
             searchDelay.Stop();
@@ -127,8 +124,9 @@ public sealed partial class QueuePage : Page
             knownRows.Remove(id);
         }
         foreach (var id in searchIndex.Keys.Where(id => !ids.Contains(id)).ToArray()) searchIndex.Remove(id);
+        foreach (var id in checkedFiles.Keys.Where(id => !ids.Contains(id)).ToArray()) checkedFiles.Remove(id);
         if (pageTasks.Length == 0 && selectionMode) SetSelectionMode(false);
-        ApplyVisibleRows(reset: false);
+        ApplyVisibleRows();
         UpdateBatchActions();
     }
 
@@ -173,20 +171,21 @@ public sealed partial class QueuePage : Page
         checkingFiles = true;
         try
         {
-            // Only probe the viewport. Large, filtered histories stay cheap to open and scroll.
-            if (Tasks.ItemsPanelRoot is not ItemsStackPanel panel || panel.FirstVisibleIndex < 0) return;
-            var first = panel.FirstVisibleIndex;
-            var count = Math.Min(panel.LastVisibleIndex, rows.Count - 1) - first + 1;
-            if (count <= 0) return;
-            var targets = rows.Skip(first).Take(count).Select(row => (Row: row, Path: row.Data.FilePath)).ToArray();
+            var targets = FileCheckTargets();
+            if (targets.Count == 0) return;
             var results = await Task.Run(() => targets.Select(target =>
             {
                 ct.ThrowIfCancellationRequested();
-                return (target.Row, target.Path, Status: CompletedFile.Check(target.Path));
+                return (target.Id, target.FilePath, Status: CompletedFile.Check(target.FilePath));
             }).ToArray(), ct);
             ct.ThrowIfCancellationRequested();
-            foreach (var result in results) result.Row.UpdateFileStatus(result.Path, result.Status);
-            if (selectionMode) UpdateBatchChrome();
+            var currentPaths = pageTasks.ToDictionary(task => task.Id, task => task.FilePath);
+            var changed = false;
+            foreach (var result in results)
+                if (currentPaths.TryGetValue(result.Id, out var path) && path == result.FilePath)
+                    changed |= RecordFileStatus(result.Id, path, result.Status);
+            if (FiltersByFile && changed) ApplyVisibleRows();
+            else if (selectionMode) UpdateBatchChrome();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally
@@ -198,47 +197,12 @@ public sealed partial class QueuePage : Page
         }
     }
 
-    private void PlatformChip_Click(object sender, RoutedEventArgs e)
+    private void ApplyVisibleRows()
     {
-        if (sender is not ToggleButton { Tag: string value } || !Enum.TryParse<QueuePlatform>(value, out var selected)) return;
-        platform = selected;
-        UpdatePlatformChips();
-        ApplyFilters();
-    }
-
-    private void UpdatePlatformChips()
-    {
-        foreach (var chip in PlatformChips.Children.OfType<ToggleButton>())
-            chip.IsChecked = Equals(chip.Tag, platform.ToString());
-    }
-
-    private void ApplyFilters()
-    {
-        searchDelay.Stop();
-        query = TaskSearchBox.Text.Trim();
-        filter = new QueueFilter(query, platform);
-        ApplyVisibleRows(reset: true);
-    }
-
-    private bool MatchesFilter(DownloadTaskData task)
-    {
-        if (query.Length == 0) return filter.Matches(task);
-        if (!searchIndex.TryGetValue(task.Id, out var indexed) ||
-            indexed.Task.Item != task.Item || indexed.Task.AudioOutput?.Track.Tags != task.AudioOutput?.Track.Tags ||
-            indexed.Task.FilePath != task.FilePath || indexed.Task.OutputFileName != task.OutputFileName ||
-            indexed.Task.FinalFileName != task.FinalFileName)
-        {
-            indexed = (task, QueueFilter.SearchText(task));
-            searchIndex[task.Id] = indexed;
-        }
-        return filter.Matches(QueueFilter.PlatformOf(task), indexed.Text);
-    }
-
-    private void ApplyVisibleRows(bool reset)
-    {
-        var visible = pageTasks.Where(MatchesFilter).ToArray();
-        var next = new DownloadTaskViewModel[visible.Length];
-        for (var index = 0; index < visible.Length; index++)
+        var filters = PageCriteria;
+        var visible = FilterTasks(filters);
+        var next = new DownloadTaskViewModel[visible.Count];
+        for (var index = 0; index < visible.Count; index++)
         {
             var task = visible[index];
             if (!knownRows.TryGetValue(task.Id, out var row))
@@ -249,14 +213,11 @@ public sealed partial class QueuePage : Page
                 knownRows.Add(task.Id, row);
             }
             else row.Update(task);
+            ApplyCachedFileStatus(row, task);
             next[index] = row;
         }
 
-        if (!rows.SequenceEqual(next))
-        {
-            if (reset || Math.Abs(rows.Count - next.Length) > 32) rows.ReplaceAll(next);
-            else ReconcileVisibleRows(next);
-        }
+        ReconcileVisibleRows(next);
 
         if (selectionMode)
         {
@@ -270,15 +231,17 @@ public sealed partial class QueuePage : Page
             finally { changingSelection = false; }
         }
 
-        var hasFilters = query.Length > 0 || platform != QueuePlatform.All;
+        var hasFilters = filters.HasActiveFilters;
+        RefreshFilterChrome();
         CompletedCountText.Text = completed
-            ? (hasFilters ? $"已完成 {visible.Length}/{pageTasks.Length}" : $"已完成 {visible.Length}")
-            : (hasFilters ? $"队列 {visible.Length}/{pageTasks.Length}" : $"队列 {visible.Length}");
+            ? (hasFilters ? $"已完成 {visible.Count}/{pageTasks.Length}" : $"已完成 {visible.Count}")
+            : (hasFilters ? $"队列 {visible.Count}/{pageTasks.Length}" : $"队列 {visible.Count}");
         if (!completed)
             ActiveCountText.Text = $"进行中 {visible.Count(task => QueueBatch.CanApply(task, QueueBatchAction.PauseAll))}";
-        Empty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Tasks.Visibility = visible.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        EmptyTitle.Text = hasFilters
+        UiMotion.SetVisibilityAnimated(Empty, visible.Count == 0, offsetY: 8, revealMs: 220, hideMs: 140);
+        Tasks.IsHitTestVisible = Tasks.IsTabStop = visible.Count > 0;
+        UpdateQueueScrollTop();
+        EmptyTitle.Text = visible.Count == 0 && AwaitingFileStatus() ? "正在检查本地文件…" : hasFilters
             ? (completed ? "没有符合筛选条件的记录" : "没有符合筛选条件的任务")
             : (completed ? "暂无已完成内容" : "暂无下载任务");
         EmptySubtitle.Visibility = hasFilters ? Visibility.Collapsed : Visibility.Visible;
@@ -289,6 +252,7 @@ public sealed partial class QueuePage : Page
 
     private void ReconcileVisibleRows(IReadOnlyList<DownloadTaskViewModel> next)
     {
+        if (rows.Count == next.Count && rows.SequenceEqual(next)) return;
         var retained = next.ToHashSet();
         for (var index = rows.Count - 1; index >= 0; index--)
         {
@@ -296,7 +260,12 @@ public sealed partial class QueuePage : Page
         }
         for (var index = 0; index < next.Count; index++)
         {
-            if (index < rows.Count && ReferenceEquals(rows[index], next[index])) continue;
+            if (index == rows.Count)
+            {
+                rows.Add(next[index]);
+                continue;
+            }
+            if (ReferenceEquals(rows[index], next[index])) continue;
             var existing = rows.IndexOf(next[index]);
             if (existing >= 0) rows.Move(existing, index);
             else rows.Insert(index, next[index]);
@@ -317,8 +286,17 @@ public sealed partial class QueuePage : Page
 
     private void UpdateBatchChrome()
     {
-        BatchSelectButton.Visibility = completed && rows.Count > 0 && !selectionMode ? Visibility.Visible : Visibility.Collapsed;
-        BatchBar.Visibility = completed && selectionMode ? Visibility.Visible : Visibility.Collapsed;
+        UiMotion.SetVisibilityAnimated(BatchSelectButton, completed && (rows.Count > 0 || selectionMode), offsetY: -4);
+        UiMotion.SetVisibilityAnimated(BatchBar, completed && selectionMode, offsetY: -6, revealMs: 210, hideMs: 160);
+        BatchBar.IsHitTestVisible = completed && selectionMode;
+        if (displayedSelectionMode != selectionMode)
+        {
+            displayedSelectionMode = selectionMode;
+            var label = selectionMode ? "取消" : "批量选择";
+            BatchSelectButton.Style = (Style)Application.Current.Resources[selectionMode ? "SaltPillAccentCompactButtonStyle" : "SaltCompactButtonStyle"];
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BatchSelectButton, label);
+            UiMotion.AnimateFloatingButtonState(BatchSelectLabel, () => BatchSelectLabel.Text = label);
+        }
         if (!selectionMode) return;
 
         var count = rows.Count(r => r.IsSelected);
@@ -326,12 +304,13 @@ public sealed partial class QueuePage : Page
         SelectAllButton.IsEnabled = count < rows.Count;
         SelectNoneButton.IsEnabled = count > 0;
         BatchCopyButton.IsEnabled = rows.Any(row => row.IsSelected && row.CanUseFile);
-        BatchRemoveButton.IsEnabled = count > 0;
+        BatchRemoveButton.IsEnabled = count > 0 && !applyingBatch;
     }
 
     private void BatchSelect_Click(object sender, RoutedEventArgs e)
     {
-        if (completed && rows.Count > 0 && !selectionMode) SetSelectionMode(true);
+        if (!completed) return;
+        if (selectionMode || rows.Count > 0) SetSelectionMode(!selectionMode);
     }
 
     private void BatchExit_Click(object sender, RoutedEventArgs e)
@@ -393,19 +372,18 @@ public sealed partial class QueuePage : Page
     {
         var targets = rows.Where(r => r.IsSelected).Select(r => r.Data).ToArray();
         if (targets.Length == 0) return;
-        await ConfirmRemoveAsync(targets);
+        await ConfirmRemoveAsync(targets, batchSelection: true);
     }
 
     private void EmptyAction_Click(object sender, RoutedEventArgs e)
     {
-        if (query.Length == 0 && platform == QueuePlatform.All)
+        if (!PageCriteria.HasActiveFilters)
         {
             App.Main.OpenHome();
             return;
         }
         TaskSearchBox.Text = "";
-        platform = QueuePlatform.All;
-        UpdatePlatformChips();
+        criteria = new QueueFilterCriteria { SeparateYouTubeMusic = true };
         ApplyFilters();
     }
 
@@ -428,23 +406,12 @@ public sealed partial class QueuePage : Page
             !Enum.TryParse<QueueBatchAction>(tag, out var action) || !CanApply(action)) return;
         applyingBatch = true;
         UpdateBatchActions();
+        UpdateBatchChrome();
         try
         {
-            if (action == QueueBatchAction.ClearCompleted)
-            {
-                var dialog = new ContentDialog
-                {
-                    XamlRoot = XamlRoot,
-                    Title = "清空全部记录",
-                    Content = new TextBlock { Text = $"将清空全部 {pageTasks.Length} 条已完成记录，已下载的本地文件会保留。", TextWrapping = TextWrapping.Wrap },
-                    PrimaryButtonText = "清空记录",
-                    CloseButtonText = "取消",
-                    DefaultButton = ContentDialogButton.Close
-                };
-                if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return;
-            }
-
-            var count = await App.Services.Queue.ApplyBatchAsync(action);
+            var count = action == QueueBatchAction.ClearCompleted
+                ? await ConfirmClearCompletedAsync()
+                : await App.Services.Queue.ApplyBatchAsync(action);
             if (count == 0) return;
             var message = action switch
             {
@@ -463,6 +430,8 @@ public sealed partial class QueuePage : Page
         finally
         {
             applyingBatch = false;
+            UpdateBatchActions();
+            UpdateBatchChrome();
             Refresh();
         }
     }
@@ -487,7 +456,7 @@ public sealed partial class QueuePage : Page
         {
             if ((await CheckFileAsync(row)).Status != CompletedFileStatus.Missing) return;
             if (await App.Services.Queue.RedownloadCompletedAsync(row.Data.Id))
-                App.Main.OpenQueue();
+                App.Main.OnDownloadsQueued(this);
             else
                 Show("记录已更新，或相同任务已在队列中。", InfoBarSeverity.Informational);
         }
@@ -495,66 +464,6 @@ public sealed partial class QueuePage : Page
         {
             Show("无法加入下载队列，请重试。", InfoBarSeverity.Error);
         }
-    }
-
-    private async Task ConfirmRemoveAsync(IReadOnlyList<DownloadTaskData> targets)
-    {
-        var fileTargets = await Task.Run(() => targets.Count(t =>
-            t.State == DownloadState.Completed && CompletedFile.Check(t.FilePath) == CompletedFileStatus.Available));
-        var root = XamlRoot;
-        if (!IsLoaded || root == null) return;
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = targets.All(t => t.State == DownloadState.Completed)
-                ? (targets.Count > 1 ? $"将移除选中的 {targets.Count} 条下载记录。" : "将移除此下载记录。")
-                : "进行中的下载会停止，并清理该任务的临时缓存。已下载的文件会保留。",
-            TextWrapping = TextWrapping.Wrap,
-        });
-        CheckBox? deleteBox = null;
-        if (fileTargets > 0)
-        {
-            deleteBox = new CheckBox
-            {
-                Content = fileTargets > 1 ? $"同时删除已下载的本地文件（{fileTargets} 个）" : "同时删除已下载的本地文件",
-                IsChecked = false,
-            };
-            panel.Children.Add(deleteBox);
-        }
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = targets.Count > 1 ? $"移除 {targets.Count} 条记录？" : "移除任务记录？",
-            Content = panel,
-            PrimaryButtonText = "移除",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return;
-
-        var deleteFiles = deleteBox?.IsChecked == true;
-        var fileFailures = 0;
-        var failedAny = false;
-        foreach (var target in targets)
-        {
-            try
-            {
-                await App.Services.Queue.RemoveAsync(target.Id, deleteFiles);
-            }
-            catch (BiliException)
-            {
-                fileFailures++;
-            }
-            catch
-            {
-                failedAny = true;
-            }
-        }
-        if (selectionMode && targets.Count > 1)
-            SetSelectionMode(false);
-        if (failedAny) Show("部分记录移除失败，请重试。", InfoBarSeverity.Error);
-        else if (fileFailures > 0) Show($"记录已移除，有 {fileFailures} 个本地文件正在使用或无权删除。", InfoBarSeverity.Warning);
-        else if (deleteFiles && fileTargets > 0) Show("记录与所选本地文件已删除。", InfoBarSeverity.Success);
     }
 
     private async void YoutubeSettings_Click(object sender, RoutedEventArgs e)
@@ -1102,11 +1011,15 @@ public sealed partial class QueuePage : Page
 
             var dir = targetItem.X?.DirectoryUnder(settings.DownloadDirectory, settings.XSortByType, audio != null) ?? settings.DownloadDirectory;
             var fileName = FileNaming.Render(targetItem, settings.FileNameTemplate, null, extension, quality, audio);
-            await App.Services.Queue.AddAsync([targetItem], quality, dir, new Dictionary<string, string> { [targetItem.Id] = fileName },
+            var count = await App.Services.Queue.EnqueueAsync([targetItem], quality, dir, new Dictionary<string, string> { [targetItem.Id] = fileName },
                 formatId, audio, allowCompletedDuplicate: true,
                 fileNameTemplate: targetItem.Netease != null ? settings.FileNameTemplate : null);
-            Show("已加入下载队列", InfoBarSeverity.Success);
-            if (completed) App.Main.OpenQueue();
+            if (count > 0)
+            {
+                Show("已加入下载队列", InfoBarSeverity.Success);
+                App.Main.OnDownloadsQueued(this);
+            }
+            else Show("相同任务已在队列中。", InfoBarSeverity.Informational);
         }
         catch (Exception ex)
         {
@@ -1147,29 +1060,19 @@ public sealed partial class QueuePage : Page
         return path ?? throw new BiliException("找不到可用的本地文件。");
     }
 
-    private static async Task<(string? Path, CompletedFileStatus Status)> CheckFileAsync(DownloadTaskViewModel row)
+    private async Task<(string? Path, CompletedFileStatus Status)> CheckFileAsync(DownloadTaskViewModel row)
     {
         if (row.Data.State != DownloadState.Completed) return (null, CompletedFileStatus.Unknown);
         var path = row.Data.FilePath;
         var status = await Task.Run(() => CompletedFile.Check(path));
         if (row.Data.State != DownloadState.Completed || row.Data.FilePath != path)
             return (null, CompletedFileStatus.Unknown);
-        row.UpdateFileStatus(path, status);
+        if (RecordFileStatus(row.Data.Id, path, status) && FiltersByFile)
+            DispatcherQueue.TryEnqueue(() => { if (IsLoaded) ApplyVisibleRows(); });
         return (path, status);
     }
 
     private void Show(string text, InfoBarSeverity severity) =>
         UiMotion.ShowAnimatedNotice(NoticeHost, Notice, NoticeProgress, text, severity, hasActions: false, noticeCts, c => noticeCts = c);
 
-    private sealed class VisibleRows : ObservableCollection<DownloadTaskViewModel>
-    {
-        public void ReplaceAll(IReadOnlyList<DownloadTaskViewModel> next)
-        {
-            Items.Clear();
-            foreach (var row in next) Items.Add(row);
-            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
-            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
-        }
-    }
 }

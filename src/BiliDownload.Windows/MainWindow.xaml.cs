@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using BiliDownload_Windows.Controls;
 using BiliDownload_Windows.Pages;
 using BiliDownload_Windows.Services;
 using Microsoft.UI;
@@ -25,6 +26,9 @@ public sealed partial class MainWindow : Window
     private int clipboardRevision;
     private int dropRevision;
     private readonly DispatcherQueueTimer dragLeaveTimer;
+    private readonly DispatcherQueueTimer completedNavigationTimer;
+    private readonly HashSet<Guid> pendingCompletedNavigation = new();
+    private long suppressCompletedNavigationUntil;
     private Task<DropContent>? dragPreview;
     private SystemLifetime? lifetime;
     private readonly Queue<ActivationRequest> activations = new();
@@ -61,6 +65,10 @@ public sealed partial class MainWindow : Window
         dragLeaveTimer.Interval = TimeSpan.FromMilliseconds(75);
         dragLeaveTimer.IsRepeating = false;
         dragLeaveTimer.Tick += (_, _) => ClearDropPreview();
+        completedNavigationTimer = DispatcherQueue.CreateTimer();
+        completedNavigationTimer.Interval = TimeSpan.FromMilliseconds(400);
+        completedNavigationTimer.IsRepeating = false;
+        completedNavigationTimer.Tick += (_, _) => NavigateAfterCompletion();
         // Editable controls can handle drag events before they reach the window's root.
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Root_DragOver), true);
         Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Root_DragLeave), true);
@@ -88,6 +96,7 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.Content == null) NavigateToPage("home");
 
         App.Services.Queue.Changed += UpdateBadges;
+        App.Services.Queue.TaskCompleted += Queue_TaskCompleted;
         UpdateBadges();
 
         tray = new(WinRT.Interop.WindowNative.GetWindowHandle(this), RestoreWindow, () => _ = RequestExitAsync());
@@ -134,7 +143,9 @@ public sealed partial class MainWindow : Window
         {
             dragLeaveTimer.Stop();
             dragPreview = null;
+            CancelCompletedNavigation();
             App.Services.Queue.Changed -= UpdateBadges;
+            App.Services.Queue.TaskCompleted -= Queue_TaskCompleted;
             watcher?.Dispose();
             tray?.Dispose();
             lifetime?.Dispose();
@@ -208,6 +219,7 @@ public sealed partial class MainWindow : Window
         ApplyTitleBarColors();
         switch (ContentFrame.Content)
         {
+            case HomePage homePage: homePage.RefreshTheme(); break;
             case QueuePage queuePage: queuePage.RefreshTheme(); break;
             case SettingsPage settingsPage: settingsPage.RefreshTheme(); break;
         }
@@ -318,7 +330,7 @@ public sealed partial class MainWindow : Window
     {
         dragLeaveTimer.Stop();
         var operation = SupportedDropOperation(args);
-        if (exiting || IsTextOnlyDragHandledByControl(args) || operation == DataPackageOperation.None)
+        if (exiting || ToolboxDialog.IsOpen || IsTextOnlyDragHandledByControl(args) || operation == DataPackageOperation.None)
         {
             ClearDropPreview();
             return;
@@ -351,7 +363,7 @@ public sealed partial class MainWindow : Window
     private async void Root_Drop(object sender, DragEventArgs args)
     {
         ClearDropPreview();
-        if (exiting || IsTextOnlyDragHandledByControl(args)) return;
+        if (exiting || ToolboxDialog.IsOpen || IsTextOnlyDragHandledByControl(args)) return;
         var operation = SupportedDropOperation(args);
         if (operation == DataPackageOperation.None) return;
         args.AcceptedOperation = operation;
@@ -435,6 +447,46 @@ public sealed partial class MainWindow : Window
     {
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "queue");
         NavigateToPage("queue");
+    }
+
+    internal void OnDownloadsQueued(Page source)
+    {
+        if (App.Services.Settings.AutoJumpToQueueOnDownload && CanAutoNavigate() && ReferenceEquals(source, ContentFrame.Content))
+            OpenQueue();
+    }
+
+    private bool CanAutoNavigate() => !exiting && !closePrompt && !DialogCoordinator.IsActive && ContentFrame.Content is not SettingsPage;
+
+    private bool CanNavigateAfterCompletion() => App.Services.Settings.AutoJumpToCompletedOnFinish && CanAutoNavigate() &&
+        currentPageIndex != PageIndexForTag("completed") && Environment.TickCount64 >= suppressCompletedNavigationUntil;
+
+    private void Queue_TaskCompleted(DownloadTaskData task)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!CanNavigateAfterCompletion()) return;
+            pendingCompletedNavigation.Add(task.Id);
+            if (!completedNavigationTimer.IsRunning) completedNavigationTimer.Start();
+        });
+    }
+
+    private void NavigateAfterCompletion()
+    {
+        var shouldNavigate = pendingCompletedNavigation.Count > 0 && CanNavigateAfterCompletion() &&
+            App.Services.Queue.Snapshot().Any(task => task.State == DownloadState.Completed && pendingCompletedNavigation.Contains(task.Id));
+        pendingCompletedNavigation.Clear();
+        if (!shouldNavigate) return;
+
+        // Treat nearby completions as one jump even if the user immediately leaves the completed page.
+        suppressCompletedNavigationUntil = Environment.TickCount64 + 2000;
+        Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "completed");
+        NavigateToPage("completed");
+    }
+
+    private void CancelCompletedNavigation()
+    {
+        completedNavigationTimer.Stop();
+        pendingCompletedNavigation.Clear();
     }
 
     public void EnqueueActivation(ActivationRequest request)
@@ -576,7 +628,12 @@ public sealed partial class MainWindow : Window
             }
         }
         if (expectResultSelection) details.Add(await ((HomePage)ContentFrame.Content).VerifyResultSelectionSmokeAsync());
-        if (ContentFrame.Content is SettingsPage) details.Add(await VerifyShellSmokeAsync());
+        if (expectCommands && ContentFrame.Content is QueuePage queuePage) details.Add(await queuePage.VerifyQueueSmokeAsync());
+        if (ContentFrame.Content is SettingsPage settings)
+        {
+            details.Add(await VerifyShellSmokeAsync());
+            details.Add(await VerifyAutomaticQueueNavigationSmokeAsync(settings));
+        }
         return string.Join("\n", details);
     }
 
@@ -663,7 +720,11 @@ public sealed partial class MainWindow : Window
         var targetIndex = PageIndexForTag(tag);
         var targetType = tag switch { "home" => typeof(HomePage), "settings" => typeof(SettingsPage), _ => typeof(QueuePage) };
         if (currentPageIndex == targetIndex && ContentFrame.Content?.GetType() == targetType) return;
-        if (ContentFrame.Navigate(targetType, tag, SlideTransitionTo(targetIndex))) currentPageIndex = targetIndex;
+        if (ContentFrame.Navigate(targetType, tag, SlideTransitionTo(targetIndex)))
+        {
+            currentPageIndex = targetIndex;
+            CancelCompletedNavigation();
+        }
     }
 
     public async Task CheckClipboardAsync()

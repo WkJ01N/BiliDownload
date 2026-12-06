@@ -1,0 +1,136 @@
+using BiliDownload.Core;
+using BiliDownload_Windows.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace BiliDownload_Windows.Pages;
+
+public sealed partial class HomePage
+{
+    private sealed record LinkResults(
+        string? Key, string? QualityReference, bool ClipboardMode, bool LastParseFailed,
+        MediaItem[] Items, ResultRow[] Rows, HashSet<string> Selection, PlaylistCursor[] Pages,
+        IReadOnlyDictionary<string, IReadOnlyList<MediaVariant>> Estimates,
+        IReadOnlyDictionary<string, IReadOnlyList<AudioTrack>> Tracks,
+        IReadOnlyDictionary<string, string> TrackIds, IReadOnlyDictionary<string, string> Names, string[] GifExports,
+        int Mode, int Export, int Rate, object? QualityOptions, object? Quality, double ScrollOffset);
+
+    private LinkResults? savedLinkResults;
+    private bool showingCollections;
+    private bool closingResults;
+
+    private LinkResults CaptureLinkResults() => new(activeParsedKey, qualityReference, clipboardMode, lastParseFailed,
+        resolvedItems, Results.Items.OfType<ResultRow>().ToArray(),
+        Results.SelectedItems.OfType<ResultRow>().Select(row => row.Id).ToHashSet(), pages.ToArray(),
+        new Dictionary<string, IReadOnlyList<MediaVariant>>(estimates), new Dictionary<string, IReadOnlyList<AudioTrack>>(audioTracks),
+        new Dictionary<string, string>(trackIds), new Dictionary<string, string>(names), gifExports.ToArray(),
+        ModeBox.SelectedIndex, ExportBox.SelectedIndex, RateBox.SelectedIndex, QualityBox.ItemsSource, QualityBox.SelectedItem,
+        GetHomeScrollViewer()?.VerticalOffset ?? 0);
+
+    private void RestoreLinkResults(LinkResults state)
+    {
+        updatingQuality = true;
+        try
+        {
+            activeParsedKey = state.Key;
+            qualityReference = state.QualityReference;
+            clipboardMode = state.ClipboardMode;
+            lastParseFailed = state.LastParseFailed;
+            resolvedItems = state.Items;
+            foreach (var cursor in state.Pages) pages.Enqueue(cursor);
+            foreach (var pair in state.Estimates) estimates.Add(pair.Key, pair.Value);
+            foreach (var pair in state.Tracks) audioTracks.Add(pair.Key, pair.Value);
+            foreach (var pair in state.TrackIds) trackIds.Add(pair.Key, pair.Value);
+            foreach (var pair in state.Names) names.Add(pair.Key, pair.Value);
+            gifExports.UnionWith(state.GifExports);
+            ModeBox.SelectedIndex = state.Mode;
+            ExportBox.SelectedIndex = state.Export;
+            RateBox.SelectedIndex = state.Rate;
+            QualityBox.Header = resolvedItems.FirstOrDefault(item => item.Id == state.QualityReference)?.Netease != null ? "音质上限" : "画质上限";
+            QualityBox.ItemsSource = state.QualityOptions;
+            QualityBox.SelectedItem = state.Quality;
+            Results.ItemsSource = state.Rows;
+            foreach (var row in state.Rows.Where(row => state.Selection.Contains(row.Id))) Results.SelectedItems.Add(row);
+            MoreButton.Visibility = pages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (resolvedItems.Length > 0) RevealResultActions($"找到 {resolvedItems.Length} 个条目");
+        }
+        finally { updatingQuality = false; }
+        Estimate_Changed(this, null!);
+        if (state.ScrollOffset > 0)
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!searchMode && ReferenceEquals(Results.ItemsSource, state.Rows))
+                    GetHomeScrollViewer()?.ChangeView(null, state.ScrollOffset, null, disableAnimation: true);
+            });
+    }
+
+    private void SetResultList(bool collections)
+    {
+        if (showingCollections == collections) return;
+        showingCollections = collections;
+        Results.ItemsSource = null;
+        Results.SelectionMode = collections ? ListViewSelectionMode.None : ListViewSelectionMode.Multiple;
+        Results.IsItemClickEnabled = collections;
+        Results.ItemTemplate = (DataTemplate)Resources[collections ? "HomeCollectionTemplate" : "HomeResultTemplate"];
+        Results.ItemContainerStyle = (Style)Resources[collections ? "HomeCollectionContainerStyle" : "HomeResultContainerStyle"];
+    }
+
+    private void RevealResultActions(string title)
+    {
+        ResultTitle.Text = title;
+        ResultTitle.Visibility = Visibility.Visible;
+        UiMotion.SetVisibilityAnimated(EmptyGuide, false, offsetY: 4);
+        UiMotion.SetVisibilityAnimated(ResultActions, true, offsetY: -6, revealMs: 220);
+        UpdateDismissResultsAction();
+    }
+
+    private void CancelResultClose()
+    {
+        if (!closingResults) return;
+        closingResults = false;
+        UiMotion.SetVisibilityAnimated(ResultActions, true);
+        if (Results.ItemsPanelRoot is { } panel) UiMotion.SetVisibilityAnimated(panel, true, offsetY: 4);
+    }
+
+    private void UpdateDismissResultsAction()
+    {
+        if (DismissResultsLabel == null || DismissResultsButton == null || Results == null) return;
+        var label = Results.SelectedItems.Count > 0 ? "取消" : "关闭";
+        if (Equals(DismissResultsButton.Tag, label)) return;
+        DismissResultsButton.Tag = label;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DismissResultsButton, label);
+        UiMotion.AnimateFloatingButtonState(DismissResultsLabel, () => DismissResultsLabel.Text = label);
+    }
+
+    private void SelectNone_Click(object sender, RoutedEventArgs e)
+    {
+        if (closingResults || preparingDownloads || resolvedItems.Length == 0) return;
+        if (Results.SelectedItems.Count > 0)
+        {
+            Results.SelectedItems.Clear();
+            return;
+        }
+
+        closingResults = true;
+        CancelPending();
+        var panel = Results.ItemsPanelRoot;
+        if (panel != null) UiMotion.AnimateHide(panel, toOffsetY: 6, durationMs: 140);
+        UiMotion.AnimateHide(ResultActions, toOffsetY: 6, durationMs: 170, onHidden: () =>
+        {
+            if (!closingResults) return;
+            closingResults = false;
+            if (searchMode && expandedSearchCollection != null)
+            {
+                SearchBack_Click(this, null!);
+            }
+            else
+            {
+                if (searchMode) ClearSearchResults();
+                else ClearDownloadResults();
+                UiMotion.SetVisibilityAnimated(EmptyGuide, true, offsetY: 6);
+            }
+            if (panel != null) UiMotion.AnimateReveal(panel, durationMs: 0);
+            RefreshQuickActions();
+        });
+    }
+}

@@ -1,0 +1,40 @@
+<UserControl x:Class="BiliDownload_Windows.Controls.QueueFilterDialog"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:BiliDownload_Windows.Controls">
+  <UserControl.Resources>
+    <Style x:Key="FilterChipStyle" TargetType="ToggleButton">
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="CornerRadius" Value="8"/>
+    </Style>
+  </UserControl.Resources>
+  <ScrollViewer MaxHeight="440" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+    <StackPanel Spacing="16" Padding="0,0,0,4">
+      <StackPanel Spacing="8">
+        <TextBlock Text="平台" Style="{StaticResource SaltCardTitleStyle}"/>
+        <controls:SaltWrapPanel x:Name="Platforms" HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="平台">
+          <ToggleButton Content="全部" Tag="All" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="Bilibili" Tag="Bilibili" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="YouTube" Tag="YouTube" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="YT Music" Tag="YouTubeMusic" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="网易云" Tag="Netease" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="X" Tag="X" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="SoundCloud" Tag="SoundCloud" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="抖音" Tag="Douyin" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+          <ToggleButton Content="小红书" Tag="Xiaohongshu" Style="{StaticResource FilterChipStyle}" Click="Platform_Click"/>
+        </controls:SaltWrapPanel>
+      </StackPanel>
+      <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <ComboBox x:Name="Media" Header="媒体类型" MinWidth="0" HorizontalAlignment="Stretch"/>
+        <ComboBox x:Name="State" Grid.Column="1" MinWidth="0" HorizontalAlignment="Stretch"/>
+      </Grid>
+      <ComboBox x:Name="Sort" Header="排序方式" HorizontalAlignment="Stretch"/>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

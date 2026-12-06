@@ -110,24 +110,47 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         {
             if (isSelected == value) return;
             isSelected = value;
-            PropertyChanged?.Invoke(this, new(nameof(IsSelected)));
+            RefreshSelectionAppearance();
             SelectionChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
     public event EventHandler? SelectionChanged;
 
-    public Visibility SelectionCheckboxVisibility => selectionMode && Data.State == DownloadState.Completed
-        ? Visibility.Visible
-        : Visibility.Collapsed;
+    private bool ShowSelectionIndicator => selectionMode && Data.State == DownloadState.Completed;
+    private bool HighlightSelection => ShowSelectionIndicator && isSelected;
+
+    public Visibility SelectionIndicatorVisibility => ShowSelectionIndicator ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SelectionGlyphVisibility => HighlightSelection ? Visibility.Visible : Visibility.Collapsed;
+    public string SelectionItemStatus => ShowSelectionIndicator ? (isSelected ? "已选中" : "未选中") : "";
+    public Brush SelectionIndicatorBackground => ResolveBrush(HighlightSelection ? "AccentFillColorDefaultBrush" : "SaltSubCardBackgroundBrush");
+    public Brush SelectionIndicatorBorderBrush => ResolveBrush(HighlightSelection ? "AccentFillColorDefaultBrush" : "ControlStrokeColorDefaultBrush");
+    public Brush CardBackground => ResolveBrush(HighlightSelection ? "SaltAccentSoftBackgroundBrush" : "SaltCardBackgroundBrush");
+    public Brush CardBorderBrush => ResolveBrush(HighlightSelection ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
 
     public void SetSelectionMode(bool enabled)
     {
         if (selectionMode == enabled) return;
         selectionMode = enabled;
         if (!enabled) isSelected = false;
-        PropertyChanged?.Invoke(this, new(nameof(SelectionCheckboxVisibility)));
+        PropertyChanged?.Invoke(this, new(nameof(SelectionIndicatorVisibility)));
+        RefreshSelectionAppearance();
+    }
+
+    private void RefreshSelectionAppearance()
+    {
         PropertyChanged?.Invoke(this, new(nameof(IsSelected)));
+        PropertyChanged?.Invoke(this, new(nameof(SelectionItemStatus)));
+        PropertyChanged?.Invoke(this, new(nameof(SelectionGlyphVisibility)));
+        RefreshSelectionBrushes();
+    }
+
+    private void RefreshSelectionBrushes()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(SelectionIndicatorBackground)));
+        PropertyChanged?.Invoke(this, new(nameof(SelectionIndicatorBorderBrush)));
+        PropertyChanged?.Invoke(this, new(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new(nameof(CardBorderBrush)));
     }
 
     public Thickness CardPadding => App.Services.Settings.EffectiveListDensity switch
@@ -272,6 +295,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         PropertyChanged?.Invoke(this, new(nameof(StateBadgeBackground)));
         PropertyChanged?.Invoke(this, new(nameof(StateBadgeForeground)));
         PropertyChanged?.Invoke(this, new(nameof(MessageForeground)));
+        RefreshSelectionBrushes();
     }
     public void RefreshDensity() => PropertyChanged?.Invoke(this, new(null));
 

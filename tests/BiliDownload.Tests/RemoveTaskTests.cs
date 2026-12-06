@@ -38,6 +38,42 @@ public class RemoveTaskTests {
             Assert.Empty(store.Load());
         } finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public async Task ConfirmedClearKeepsUnconfirmedOrUpdatedRecordsAndLocalFiles()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var root = directory.FullName;
+            var store = new TaskStore(Path.Combine(root, "data"));
+            var item = new MediaItem("video:1", "标题", "", "", MediaKind.Video, 1, "BV1xx411c7mD", 1, 0, 1, "");
+            var selected = new DownloadTaskData(Guid.NewGuid(), item, 80, root, DownloadState.Completed,
+                FilePath: Path.Combine(root, "selected.mp4"), CreatedAt: DateTimeOffset.UtcNow);
+            var updated = selected with { Id = Guid.NewGuid(), FilePath = Path.Combine(root, "updated.mp4") };
+            var unconfirmed = selected with { Id = Guid.NewGuid(), FilePath = Path.Combine(root, "new.mp4") };
+            var stale = updated with { CreatedAt = updated.CreatedAt.AddMinutes(-1) };
+            foreach (var task in new[] { selected, updated, unconfirmed })
+            {
+                await File.WriteAllTextAsync(task.FilePath!, "keep");
+                await store.SaveAsync(task);
+            }
+            await using var queue = new DownloadQueue(new BlockedMedia(), store, Path.Combine(root, "cache"), () => "missing-ffmpeg");
+
+            Assert.Equal(1, await queue.ClearCompletedAsync([selected, stale]));
+            Assert.False(await queue.RemoveCompletedAsync(stale, deleteFile: true));
+            Assert.Equal(new[] { updated.Id, unconfirmed.Id }.Order(), store.Load().Select(task => task.Id).Order());
+            Assert.True(File.Exists(selected.FilePath));
+            Assert.True(File.Exists(updated.FilePath));
+            Assert.True(File.Exists(unconfirmed.FilePath));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact] public async Task RemovingQueuedWorkDoesNotKillWorkersOrResurrectTask() {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try {

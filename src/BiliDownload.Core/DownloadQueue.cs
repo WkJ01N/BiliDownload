@@ -103,11 +103,15 @@ public sealed class DownloadQueue : IAsyncDisposable
         return null;
     }
 
-    public async Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
+    public Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
+        string? fileNameTemplate = null) => EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate);
+
+    public async Task<int> EnqueueAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
         string? fileNameTemplate = null)
     {
         var preferences = settings?.Invoke();
         var groupCollections = preferences?.AutoCollectionDirectory == true;
+        var added = 0;
         foreach (var item in items)
         {
             var output = audio;
@@ -135,9 +139,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                 store.SaveAsync(data).GetAwaiter().GetResult();
             }
             channel.Writer.TryWrite((data.Id, 0));
+            added++;
         }
         Changed?.Invoke();
-        await Task.CompletedTask;
+        return added;
     }
 
     public Task<bool> RedownloadCompletedAsync(Guid id) => Task.Run(() =>
@@ -202,13 +207,19 @@ public sealed class DownloadQueue : IAsyncDisposable
         }
     }
 
-    public Task<int> ApplyBatchAsync(QueueBatchAction action) => Task.Run(async () =>
+    public Task<int> ApplyBatchAsync(QueueBatchAction action) => ApplyBatchAsync(action, null);
+
+    public Task<int> ClearCompletedAsync(IEnumerable<DownloadTaskData> expected) =>
+        ApplyBatchAsync(QueueBatchAction.ClearCompleted, expected.DistinctBy(task => task.Id).ToDictionary(task => task.Id));
+
+    private Task<int> ApplyBatchAsync(QueueBatchAction action, Dictionary<Guid, DownloadTaskData>? expected) => Task.Run(async () =>
     {
         var removals = new List<(Guid Id, SemaphoreSlim Execution)>();
         int count;
         lock (sync)
         {
-            var eligible = tasks.Values.Where(task => QueueBatch.CanApply(task, action)).ToArray();
+            var eligible = tasks.Values.Where(task => QueueBatch.CanApply(task, action) && (expected == null ||
+                expected.TryGetValue(task.Id, out var previous) && SameCompletedRecord(task, previous))).ToArray();
             count = eligible.Length;
             if (count == 0) return 0;
             var cancellations = new List<CancellationTokenSource>();
@@ -695,11 +706,17 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     public Task RemoveAsync(Guid id) => RemoveAsync(id, false);
-    public async Task RemoveAsync(Guid id, bool deleteFile) {
+    public Task RemoveAsync(Guid id, bool deleteFile) => RemoveTaskAsync(id, deleteFile, null);
+
+    public Task<bool> RemoveCompletedAsync(DownloadTaskData expected, bool deleteFile) =>
+        expected.State == DownloadState.Completed ? RemoveTaskAsync(expected.Id, deleteFile, expected) : Task.FromResult(false);
+
+    private async Task<bool> RemoveTaskAsync(Guid id, bool deleteFile, DownloadTaskData? expectedCompleted) {
         SemaphoreSlim execution;
         DownloadTaskData? removed;
         lock (sync) {
-            if (!tasks.TryGetValue(id, out removed)) return;
+            if (!tasks.TryGetValue(id, out removed)) return false;
+            if (expectedCompleted != null && !SameCompletedRecord(removed, expectedCompleted)) return false;
             (execution, var active) = DetachTaskLocked(id);
             WakeDocuments(id);
             active?.Cancel();
@@ -718,7 +735,12 @@ public sealed class DownloadQueue : IAsyncDisposable
                 }
             }
         } finally { execution.Release(); }
+        return true;
     }
+
+    private static bool SameCompletedRecord(DownloadTaskData current, DownloadTaskData expected) =>
+        current.State == DownloadState.Completed && expected.State == DownloadState.Completed &&
+        current.CreatedAt == expected.CreatedAt && current.FilePath == expected.FilePath;
 
     private (SemaphoreSlim Execution, CancellationTokenSource? Active) DetachTaskLocked(Guid id)
     {

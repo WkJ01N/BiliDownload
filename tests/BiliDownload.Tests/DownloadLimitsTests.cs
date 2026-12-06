@@ -72,6 +72,29 @@ public sealed class DownloadLimitsTests
         }
     }
 
+    [Fact]
+    public async Task EnqueueReportsOnlyNewTasksWhenSomeAreAlreadyQueued()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-admission-");
+        var fake = new GatedNetease();
+        try
+        {
+            using var media = new BiliClient();
+            await using var queue = new DownloadQueue(media, new TaskStore(Path.Combine(root.FullName, "data")),
+                Path.Combine(root.FullName, "cache"), () => "", fake);
+            var output = Path.Combine(root.FullName, "output");
+            Assert.Equal(1, await queue.EnqueueAsync([Song(1), Song(1)], 320, output));
+            Assert.Equal(1, await queue.EnqueueAsync([Song(1), Song(2)], 320, output));
+            Assert.Equal(0, await queue.EnqueueAsync([Song(1), Song(2)], 320, output));
+            Assert.Equal(2, queue.Snapshot().Count);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(true);
+        }
+    }
+
     private static async Task AssertNoNewTransferAsync(ChannelReader<RunningTransfer> reader)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));

@@ -215,6 +215,14 @@ public sealed partial class SettingsPage : Page
         });
     }
 
+    private void AutoNavigation_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle) return;
+        PersistInstant(settings => ReferenceEquals(toggle, AutoJumpQueueSwitch)
+            ? settings with { AutoJumpToQueueOnDownload = toggle.IsOn }
+            : settings with { AutoJumpToCompletedOnFinish = toggle.IsOn });
+    }
+
     private ProxyMode SelectedProxyMode => NetworkProxyModeBox.SelectedValue is string value && Enum.TryParse<ProxyMode>(value, out var mode)
         ? mode : ProxyMode.System;
 

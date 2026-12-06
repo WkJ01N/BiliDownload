@@ -1,5 +1,6 @@
 using BiliDownload.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
@@ -12,6 +13,8 @@ public sealed partial class HomePage
 
     internal void ShowResultSmokeState()
     {
+        SetSearchMode(false);
+        SetResultList(false);
         const string source = "https://x.com/i/status/123";
         const string cover = "ms-appx:///Assets/AppIcon.ico";
         var format = new MediaVariant(720, "720p", 720, "H.264", 2304, "fixture");
@@ -27,12 +30,12 @@ public sealed partial class HomePage
         audioTracks[resolvedItems[1].Id] = [new("fixture", "AAC", 128, "", 2, 1, false, 2048, 2048)];
         ModeBox.SelectedIndex = 2;
         LinkInput.Text = source;
-        EmptyGuide.Visibility = Visibility.Collapsed;
-        ResultActions.Visibility = ResultTitle.Visibility = Results.Visibility = Visibility.Visible;
-        ResultTitle.Text = $"找到 {resolvedItems.Length} 个条目";
+        activeParsedKey = CanonicalParseKey(source);
         var rows = resolvedItems.Select(item => new ResultRow(item, NameFor(item))).ToArray();
         Results.ItemsSource = rows;
         Results.SelectedItems.Add(rows[0]);
+        RevealResultActions($"找到 {rows.Length} 个条目");
+        RefreshQuickActions();
     }
 
     internal async Task<string> VerifyResultSelectionSmokeAsync()
@@ -40,21 +43,30 @@ public sealed partial class HomePage
         if (Results.SelectionMode != ListViewSelectionMode.Multiple || Results.SelectedItems.Count != 1)
             throw new InvalidOperationException("Result list did not retain its multiple selection and initial selected item.");
 
-        var first = CheckCard(0, enabled: true, selected: true, "修改文件名", "动图格式：原始 MP4");
+        var input = LinkInput.Text;
+        CheckQuickAction("下载选中内容");
+        LinkInput.Text = "";
+        CheckQuickAction("粘贴剪贴板链接");
+        LinkInput.Text = "https://www.bilibili.com/video/BV1MU411S7iJ";
+        CheckQuickAction("解析链接");
+        LinkInput.Text = input;
+
+        var first = await CheckCardAsync(0, enabled: true, selected: true, "修改文件名", "动图格式：原始 MP4");
         if (!Descendants(first).OfType<TextBlock>().Any(text => text.Text == SmokePostText && text.IsTextSelectionEnabled))
             throw new InvalidOperationException("Result post text is no longer selectable.");
-        CheckCard(1, enabled: true, selected: false, "修改文件名", "音质：自动最高");
-        CheckCard(2, enabled: false, selected: false, "修改文件名");
+        await CheckCardAsync(1, enabled: true, selected: false, "修改文件名", "音质：自动最高");
+        await CheckCardAsync(2, enabled: false, selected: false, "修改文件名");
 
         SelectAll_Click(this, null!);
         await Task.Yield();
         if (Results.SelectedItems.Count != 2 || Results.SelectedItems.Contains(Results.Items[2]))
             throw new InvalidOperationException("Select all did not honor the disabled result.");
-        CheckCard(1, enabled: true, selected: true, "修改文件名", "音质：自动最高");
+        await CheckCardAsync(1, enabled: true, selected: true, "修改文件名", "音质：自动最高");
         SelectNone_Click(this, null!);
         await Task.Yield();
-        if (Results.SelectedItems.Count != 0) throw new InvalidOperationException("Clear selection did not clear all results.");
-        CheckCard(0, enabled: true, selected: false, "修改文件名", "动图格式：原始 MP4");
+        if (Results.SelectedItems.Count != 0 || DismissResultsLabel.Text != "关闭" || Results.Items.Count != 3)
+            throw new InvalidOperationException("The first dismissal did not clear only the selection and reveal the close action.");
+        await CheckCardAsync(0, enabled: true, selected: false, "修改文件名", "动图格式：原始 MP4");
         Results.SelectedItems.Add(Results.Items[0]);
         var selectedResult = (ResultRow)Results.Items[0];
         var cover = selectedResult.CoverImage;
@@ -63,15 +75,77 @@ public sealed partial class HomePage
             throw new InvalidOperationException("Refreshing result filenames replaced an unchanged cover image.");
 
         var titleTop = HomeTitle.TransformToVisual(this).TransformPoint(new Point()).Y;
-        HomeContentScroll.ChangeView(null, HomeContentScroll.ScrollableHeight, null, disableAnimation: true);
-        await Task.Yield();
-        if (Math.Abs(titleTop - HomeTitle.TransformToVisual(this).TransformPoint(new Point()).Y) > 0.5)
-            throw new InvalidOperationException("The home title moved with the scrollable content.");
-        return "Result cards passed selection, command layout and labels, selectable post text, cover reuse, and pinned title checks.";
+        var originalAudioFormat = ExportBox.SelectedIndex;
+        names[selectedResult.Id] = "模式切换保留的文件名";
+        RefreshNames();
+        SetSearchMode(true);
+        searchCollections = Enumerable.Range(1, 120).Select(index => new NeteaseSearchCollection(index.ToString(),
+            $"歌单 {index}", "本地测试条目", "", $"https://music.163.com/playlist?id={index}", 10)).ToArray();
+        RenderSearchCollections();
+        if (Results.SelectionMode != ListViewSelectionMode.None || !Results.IsItemClickEnabled)
+            throw new InvalidOperationException("Search collections did not switch to the clickable list template.");
+        await VerifyVirtualizationAsync();
 
-        Border CheckCard(int index, bool enabled, bool selected, params string[] labels)
+        SetSearchMode(false);
+        if (Results.Items.Count != 3 || Results.SelectedItems.Count != 1 || Results.SelectedItems[0] is not ResultRow restored ||
+            restored.Id != selectedResult.Id || ExportBox.SelectedIndex != originalAudioFormat ||
+            names.GetValueOrDefault(selectedResult.Id) != "模式切换保留的文件名" || DismissResultsLabel.Text != "取消")
+            throw new InvalidOperationException("Returning from search did not restore the parsed link results and controls.");
+        if (!ReferenceEquals(cover, restored.CoverImage))
+            throw new InvalidOperationException("Returning from search replaced an unchanged cover image.");
+
+        var savedRows = Results.Items.OfType<ResultRow>().ToArray();
+        Results.ItemsSource = Enumerable.Range(1, 120).Select(index => new ResultRow(
+            selectedResult.Item with { Id = $"fixture:{index}", Title = $"解析结果 {index}" }, $"结果 {index}.mp4")).ToArray();
+        await VerifyVirtualizationAsync();
+        if (GetHomeScrollViewer() is not { VerticalOffset: > 0 } ||
+            Math.Abs(titleTop - HomeTitle.TransformToVisual(this).TransformPoint(new Point()).Y) > 0.5)
+            throw new InvalidOperationException("The home title moved with the scrollable content.");
+        Results.ItemsSource = savedRows;
+        Results.SelectedItems.Add(savedRows[0]);
+        SelectNone_Click(this, null!);
+        SelectNone_Click(this, null!);
+        if (Results.Items.Count != 0 || ResultActions.Visibility != Visibility.Collapsed || EmptyGuide.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("The second dismissal did not return to the initial guide.");
+
+        ShowResultSmokeState();
+        await RealizeCardAsync(0);
+        await Task.Delay(120);
+        await CheckCardAsync(0, enabled: true, selected: true, "修改文件名", "动图格式：原始 MP4");
+        return "Result cards passed selection and inset, commands, cover reuse, pinned title, mode restoration, dismissal, list virtualization, and FAB states.";
+
+        void CheckQuickAction(string expected)
         {
-            if (Results.ContainerFromIndex(index) is not ListViewItem item || item.IsEnabled != enabled || item.IsSelected != selected)
+            RefreshQuickActions();
+            if (AutomationProperties.GetName(HomeQuickFab) != expected)
+                throw new InvalidOperationException("The floating action did not reflect the current link state.");
+        }
+
+        async Task<ListViewItem> RealizeCardAsync(int index)
+        {
+            Results.UpdateLayout();
+            Results.ScrollIntoView(Results.Items[index], ScrollIntoViewAlignment.Leading);
+            for (var attempt = 0; attempt < 15; attempt++)
+            {
+                Results.UpdateLayout();
+                if (Results.ContainerFromIndex(index) is ListViewItem { ActualWidth: > 0, ActualHeight: > 0 } item) return item;
+                await Task.Delay(20);
+            }
+            throw new InvalidOperationException($"Result list could not realize row {index}.");
+        }
+
+        async Task VerifyVirtualizationAsync()
+        {
+            var count = Results.Items.Count;
+            await RealizeCardAsync(count - 1);
+            if (Enumerable.Range(0, count).Count(index => Results.ContainerFromIndex(index) != null) >= count)
+                throw new InvalidOperationException("The result list realized the entire source instead of virtualizing it.");
+        }
+
+        async Task<Border> CheckCardAsync(int index, bool enabled, bool selected, params string[] labels)
+        {
+            var item = await RealizeCardAsync(index);
+            if (item.IsEnabled != enabled || item.IsSelected != selected)
                 throw new InvalidOperationException($"Unexpected result container state for row {index}.");
             var visualTree = Descendants(item).ToArray();
             if (visualTree.Any(element => element.GetType().Name == "ListViewItemPresenter"))
@@ -80,7 +154,8 @@ public sealed partial class HomePage
             var indicator = visualTree.OfType<Border>().Single(border => border.Name == "SelectionIndicator");
             var glyph = visualTree.OfType<FontIcon>().Single(icon => icon.Name == "SelectionGlyph");
             var content = visualTree.OfType<ContentPresenter>().Single(presenter => presenter.Name == "ResultContentPresenter");
-            if (card.CornerRadius.TopLeft != 14 || indicator.ActualWidth < 19 || indicator.ActualHeight < 19 ||
+            if (card.CornerRadius.TopLeft != 14 || indicator.CornerRadius.TopLeft != 6 || item.UseSystemFocusVisuals ||
+                indicator.ActualWidth < 19 || indicator.ActualHeight < 19 || Left(indicator, card) < 12 ||
                 Left(content, card) - Left(indicator, card) - indicator.ActualWidth < 11 || (glyph.Opacity > .5) != selected ||
                 (card.Opacity < .75) == enabled)
                 throw new InvalidOperationException($"Incorrect result selection layout for row {index}.");

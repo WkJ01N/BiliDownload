@@ -4,14 +4,238 @@
       xmlns:controls="using:BiliDownload_Windows.Controls"
       SizeChanged="HomePage_SizeChanged">
   <Page.Resources>
-    <Style x:Key="HomeModeChipStyle" TargetType="ToggleButton">
+    <Style x:Key="HomeFabStyle" TargetType="Button" BasedOn="{StaticResource SaltTonalButtonStyle}">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="46"/>
       <Setter Property="MinWidth" Value="0"/>
-      <Setter Property="MinHeight" Value="32"/>
-      <Setter Property="Padding" Value="12,4"/>
-      <Setter Property="CornerRadius" Value="16"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="23"/>
+      <Setter Property="HorizontalAlignment" Value="Right"/>
+      <Setter Property="VerticalAlignment" Value="Bottom"/>
     </Style>
+
+    <Style x:Key="HomeCollectionContainerStyle" TargetType="ListViewItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="CornerRadius" Value="12"/>
+    </Style>
+    <DataTemplate x:Key="HomeCollectionTemplate">
+      <Border Style="{StaticResource SaltCardStyle}" Padding="14,10">
+        <Grid ColumnSpacing="12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel Spacing="3">
+            <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Subtitle}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+          </StackPanel>
+          <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
+                    Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <Style x:Key="HomeResultContainerStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+      <Setter Property="UseSystemFocusVisuals" Value="False"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListViewItem">
+            <Border x:Name="ResultCard" Background="{ThemeResource SaltCardBackgroundBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="14" Padding="14"
+                    Control.IsTemplateFocusTarget="True">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="PointerOver">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Background" Value="{ThemeResource SaltSubCardBackgroundBrush}"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="Pressed">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Background" Value="{ThemeResource SaltSubCardBackgroundBrush}"/>
+                      <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="Selected">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
+                      <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                      <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                      <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
+                      <Setter Target="SelectionGlyph.Opacity" Value="1"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="PointerOverSelected">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
+                      <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                      <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorSecondaryBrush}"/>
+                      <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
+                      <Setter Target="SelectionGlyph.Opacity" Value="1"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="PressedSelected">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
+                      <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                      <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorTertiaryBrush}"/>
+                      <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
+                      <Setter Target="SelectionIndicator.Opacity" Value="0.8"/>
+                      <Setter Target="SelectionGlyph.Opacity" Value="1"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                </VisualStateGroup>
+                <VisualStateGroup x:Name="FocusStates">
+                  <VisualState x:Name="Unfocused"/>
+                  <VisualState x:Name="PointerFocused"/>
+                  <VisualState x:Name="Focused">
+                    <VisualState.Setters>
+                      <Setter Target="ResultFocusRing.Opacity" Value="1"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                </VisualStateGroup>
+                <!-- WinUI updates enabled state independently. The storyboard overrides the selection setters while disabled. -->
+                <VisualStateGroup x:Name="DisabledStates">
+                  <VisualState x:Name="Enabled"/>
+                  <VisualState x:Name="Disabled">
+                    <VisualState.Setters>
+                      <Setter Target="ResultCard.Opacity" Value="0.5"/>
+                    </VisualState.Setters>
+                    <Storyboard>
+                      <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ResultCard" Storyboard.TargetProperty="Background">
+                        <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource SaltCardBackgroundBrush}"/>
+                      </ObjectAnimationUsingKeyFrames>
+                      <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ResultCard" Storyboard.TargetProperty="BorderBrush">
+                        <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+                      </ObjectAnimationUsingKeyFrames>
+                      <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelectionIndicator" Storyboard.TargetProperty="Background">
+                        <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
+                      </ObjectAnimationUsingKeyFrames>
+                      <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelectionIndicator" Storyboard.TargetProperty="BorderBrush">
+                        <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+                      </ObjectAnimationUsingKeyFrames>
+                      <DoubleAnimation Storyboard.TargetName="SelectionGlyph" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="SelectionIndicator" Width="20" Height="20" CornerRadius="6"
+                        Background="Transparent" BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
+                        BorderThickness="1" VerticalAlignment="Center" IsHitTestVisible="False"
+                        AutomationProperties.AccessibilityView="Raw">
+                  <FontIcon x:Name="SelectionGlyph" Glyph="&#xE73E;" FontSize="12" Opacity="0"
+                            Foreground="White"/>
+                </Border>
+                <ContentPresenter x:Name="ResultContentPresenter" Grid.Column="1"
+                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                  ContentTransitions="{TemplateBinding ContentTransitions}" Foreground="{TemplateBinding Foreground}"
+                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                <Border x:Name="ResultFocusRing" Grid.ColumnSpan="2" Margin="-9" CornerRadius="9" Opacity="0"
+                        IsHitTestVisible="False" BorderThickness="1" BorderBrush="{ThemeResource FocusStrokeColorInnerBrush}"/>
+              </Grid>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <DataTemplate x:Key="HomeResultTemplate">
+      <Grid ColumnSpacing="14">
+        <VisualStateManager.VisualStateGroups>
+          <VisualStateGroup>
+            <VisualState x:Name="WideResultContent">
+              <VisualState.StateTriggers>
+                <AdaptiveTrigger MinWindowWidth="560"/>
+              </VisualState.StateTriggers>
+              <VisualState.Setters>
+                <Setter Target="ResultThumbnail.Width" Value="116"/>
+                <Setter Target="ResultThumbnail.Height" Value="72"/>
+                <Setter Target="ResultThumbnail.Margin" Value="0"/>
+                <Setter Target="ResultDetails.(Grid.Row)" Value="0"/>
+                <Setter Target="ResultDetails.(Grid.Column)" Value="1"/>
+                <Setter Target="ResultDetails.(Grid.ColumnSpan)" Value="1"/>
+              </VisualState.Setters>
+            </VisualState>
+            <VisualState x:Name="NarrowResultContent">
+              <VisualState.StateTriggers>
+                <AdaptiveTrigger MinWindowWidth="0"/>
+              </VisualState.StateTriggers>
+            </VisualState>
+          </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Border x:Name="ResultThumbnail" Visibility="{Binding CoverVisibility}" Width="88" Height="56"
+                Margin="0,0,0,8" CornerRadius="10"
+                Background="{ThemeResource SaltSubCardBackgroundBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                HorizontalAlignment="Left" VerticalAlignment="Top">
+          <Grid>
+            <FontIcon Glyph="&#xE714;" FontSize="20" Foreground="{ThemeResource RadixSecondaryTextBrush}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image Source="{Binding CoverImage}" Stretch="UniformToFill"/>
+          </Grid>
+        </Border>
+
+        <StackPanel x:Name="ResultDetails" Grid.Row="1" Grid.ColumnSpan="2" Spacing="6" VerticalAlignment="Center">
+          <controls:SaltWrapPanel HorizontalSpacing="6" VerticalSpacing="4">
+            <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5">
+              <TextBlock Text="{Binding PlatformLabel}" FontSize="11" FontWeight="SemiBold"
+                         Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+            </Border>
+            <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5">
+              <TextBlock Text="{Binding KindLabel}" FontSize="11"
+                         Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+            </Border>
+            <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" Visibility="{Binding SizeVisibility}">
+              <TextBlock Text="{Binding SizeText}" FontSize="11" FontWeight="Medium"/>
+            </Border>
+          </controls:SaltWrapPanel>
+
+          <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding PartTitle}" Visibility="{Binding PartTitleVisibility}"
+                     Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+
+          <Border Visibility="{Binding PostTextVisibility}" Style="{StaticResource SaltSubCardStyle}" Padding="10,8">
+            <TextBlock Text="{Binding PostText}" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontSize="13"/>
+          </Border>
+
+          <TextBlock Text="{Binding FileName}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+
+          <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,2,0,0">
+            <Button Content="{Binding GifLabel}" Visibility="{Binding GifVisibility}"
+                    Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding Id}" Click="GifFormat_Click"/>
+            <Button Content="{Binding AudioChoice}" Visibility="{Binding AudioVisibility}"
+                    Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding Id}" Click="Track_Click"/>
+            <Button Content="修改文件名" Style="{StaticResource SaltCompactButtonStyle}"
+                    AutomationProperties.AutomationId="{Binding Id}" Tag="{Binding Id}" Click="Rename_Click"/>
+          </controls:SaltWrapPanel>
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
   </Page.Resources>
+
   <Grid Padding="24,14,24,0" MaxWidth="980" HorizontalAlignment="Stretch">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -23,482 +247,244 @@
                  Style="{StaticResource SaltPageTitleStyle}" VerticalAlignment="Center"/>
     </Grid>
 
-    <ScrollViewer x:Name="HomeContentScroll" Grid.Row="1">
-    <StackPanel Padding="0,0,0,28" Spacing="16">
-      <!-- Top Notice Banner (Always Above Content) -->
-      <Grid x:Name="NoticeHost" Visibility="Collapsed" CornerRadius="12">
-        <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" CornerRadius="12">
-          <InfoBar.Content>
-            <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,0,0,6">
-              <Button x:Name="LoginButton" Content="登录 B 站" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Login_Click"/>
-              <Button x:Name="RetryButton" Content="重新解析" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Parse_Click"/>
-              <Button x:Name="ComponentButton" Content="安装 / 配置 FFmpeg" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Component_Click"/>
-            </controls:SaltWrapPanel>
-          </InfoBar.Content>
-        </InfoBar>
-        <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
-      </Grid>
-
-      <!-- Hero Input Card -->
-      <Border Style="{StaticResource SaltHeroCardStyle}">
-        <StackPanel Spacing="14">
-          <controls:SaltWrapPanel HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="输入方式">
-            <ToggleButton x:Name="LinkModeButton" Content="链接解析" IsChecked="True" Click="InputMode_Click"
-                          Style="{StaticResource HomeModeChipStyle}"/>
-            <ToggleButton x:Name="SearchModeButton" Content="网易云搜索" Click="InputMode_Click"
-                          Style="{StaticResource HomeModeChipStyle}"/>
-          </controls:SaltWrapPanel>
-          <StackPanel x:Name="LinkModePanel" Spacing="14">
-          <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6">
-            <Border Style="{StaticResource SaltAccentPillBadgeStyle}">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Ellipse Width="7" Height="7" Fill="{ThemeResource AccentFillColorDefaultBrush}"/>
-                <TextBlock Text="Bilibili" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Ellipse Width="7" Height="7" Fill="{ThemeResource SystemFillColorSuccessBrush}"/>
-                <TextBlock Text="YouTube / Music" FontSize="12" FontWeight="Medium"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Ellipse Width="7" Height="7" Fill="#FFC20C0C"/>
-                <TextBlock Text="网易云音乐" FontSize="12" FontWeight="Medium"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Ellipse Width="7" Height="7" Fill="{ThemeResource SystemFillColorAttentionBrush}"/>
-                <TextBlock Text="X" FontSize="12" FontWeight="Medium"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <TextBlock Text="SoundCloud" FontSize="12" FontWeight="Medium"/>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <TextBlock Text="抖音" FontSize="12" FontWeight="Medium"/>
-            </Border>
-            <Border Style="{StaticResource SaltPillBadgeStyle}">
-              <TextBlock Text="小红书" FontSize="12" FontWeight="Medium"/>
-            </Border>
-          </controls:SaltWrapPanel>
-
-          <TextBox x:Name="LinkInput"
-                   PlaceholderText="粘贴分享链接，多条可换行"
-                   AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96" MaxHeight="170"
-                   CornerRadius="10"
-                   TextChanged="LinkInput_TextChanged"/>
-
-          <controls:SaltWrapPanel HorizontalSpacing="10" VerticalSpacing="8">
-            <Button x:Name="ParseButton" Style="{StaticResource SaltPillAccentButtonStyle}" Click="Parse_Click">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <FontIcon Glyph="&#xE721;" FontSize="14"/>
-                <TextBlock x:Name="ParseButtonLabel" Text="解析链接"/>
-              </StackPanel>
-            </Button>
-            <Button Style="{StaticResource SaltTonalButtonStyle}" Click="Paste_Click">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <FontIcon Glyph="&#xE77F;" FontSize="14"/>
-                <TextBlock Text="粘贴"/>
-              </StackPanel>
-            </Button>
-            <Button x:Name="ImportLinkFileButton" Content="导入链接文件（.txt）"
-                    Style="{StaticResource SaltTonalButtonStyle}" Click="ImportLinkFile_Click"/>
-            <Button x:Name="NextImportedLinksButton" Visibility="Collapsed"
-                    Style="{StaticResource SaltTonalButtonStyle}" Click="NextImportedLinks_Click"/>
-            <Button x:Name="ClearButton" Style="{StaticResource SaltTonalButtonStyle}"
-                    Visibility="Collapsed" Click="Clear_Click">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <FontIcon Glyph="&#xE711;" FontSize="13"/>
-                <TextBlock Text="清空"/>
-              </StackPanel>
-            </Button>
-            <Button x:Name="RestoreLinkButton" Style="{StaticResource SaltCompactButtonStyle}"
-                    Content="填回上次链接" Visibility="Collapsed" Click="RestoreLink_Click"/>
-            <Button x:Name="UnlockAudioButton" Style="{StaticResource SaltTonalButtonStyle}" Click="UnlockAudio_Click"
-                    ToolTipService.ToolTip="支持 .ncm、.uc、.qmc*、.mflac、.mflac0、.mgg*、.tkm、.bkc*、.kwm、.xm、.kgm、.kgma 和 .vpr（v3，密钥槽 1）">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <FontIcon Glyph="&#xE785;" FontSize="13"/>
-                <TextBlock Text="解锁本地音频"/>
-              </StackPanel>
-            </Button>
-            <Button x:Name="AudioToolboxButton" Style="{StaticResource SaltTonalButtonStyle}"
-                    AutomationProperties.Name="音频工具箱">
-              <Button.Flyout>
-                <MenuFlyout>
-                  <MenuFlyoutItem Text="批量转码" Click="ConvertAudio_Click"/>
-                  <MenuFlyoutItem Text="编辑标签与封面" Click="EditAudioTags_Click"/>
-                </MenuFlyout>
-              </Button.Flyout>
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <TextBlock Text="音频工具箱"/>
-                <FontIcon Glyph="&#xE70D;" FontSize="11"/>
-              </StackPanel>
-            </Button>
-            <ProgressRing x:Name="Busy" Width="22" Height="22" IsActive="False"/>
-          </controls:SaltWrapPanel>
-          </StackPanel>
-          <StackPanel x:Name="SearchModePanel" Visibility="Collapsed" Spacing="10">
-            <Grid ColumnSpacing="8">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBox x:Name="NeteaseSearchInput" PlaceholderText="搜索歌名、歌手、专辑或歌单" CornerRadius="10"
-                       AutomationProperties.Name="网易云搜索关键词" AutomationProperties.AutomationId="NeteaseSearchInput"
-                       TextChanged="SearchInput_TextChanged" KeyDown="SearchInput_KeyDown" VerticalAlignment="Center"/>
-              <Button x:Name="NeteaseSearchButton" Grid.Column="1" Content="搜索" Click="Search_Click"
-                      Style="{StaticResource SaltPillAccentButtonStyle}"/>
-            </Grid>
-            <controls:SaltWrapPanel x:Name="SearchKinds" HorizontalSpacing="6" VerticalSpacing="6" AutomationProperties.Name="搜索类型">
-              <ToggleButton Content="单曲" Tag="Song" IsChecked="True" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
-              <ToggleButton Content="专辑" Tag="Album" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
-              <ToggleButton Content="歌单" Tag="Playlist" Style="{StaticResource HomeModeChipStyle}" Click="SearchKind_Click"/>
-              <ProgressRing x:Name="SearchBusy" Width="22" Height="22" IsActive="False" Visibility="Collapsed"/>
-            </controls:SaltWrapPanel>
-          </StackPanel>
-        </StackPanel>
-      </Border>
-
-      <!-- Responsive Empty Guidance Card (3-Col Wide -> Stacked Narrow) -->
-      <Border x:Name="EmptyGuide" Style="{StaticResource SaltCardStyle}">
-        <Grid x:Name="GuideGrid" ColumnSpacing="14" RowSpacing="12">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="GuideCol0" Width="*"/>
-            <ColumnDefinition x:Name="GuideCol1" Width="*"/>
-            <ColumnDefinition x:Name="GuideCol2" Width="*"/>
-          </Grid.ColumnDefinitions>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-          </Grid.RowDefinitions>
-          <Border x:Name="GuideStep0" Grid.Column="0" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
-            <StackPanel Spacing="6">
-              <Border Style="{StaticResource SaltAccentPillBadgeStyle}" HorizontalAlignment="Left">
-                <TextBlock Text="01 多平台解析" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-              </Border>
-              <TextBlock Text="可解析视频、音乐、合集链接。小红书支持含视频的笔记。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-            </StackPanel>
-          </Border>
-          <Border x:Name="GuideStep1" Grid.Column="1" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
-            <StackPanel Spacing="6">
-              <Border Style="{StaticResource SaltPillBadgeStyle}" HorizontalAlignment="Left">
-                <TextBlock Text="02 音画与格式" FontSize="11" FontWeight="SemiBold"/>
-              </Border>
-              <TextBlock Text="可选视频画质、原音/MP3 导出、动图 MP4/GIF 与单条改名" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-            </StackPanel>
-          </Border>
-          <Border x:Name="GuideStep2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
-            <StackPanel Spacing="6">
-              <Border Style="{StaticResource SaltPillBadgeStyle}" HorizontalAlignment="Left">
-                <TextBlock Text="03 队列与分享" FontSize="11" FontWeight="SemiBold"/>
-              </Border>
-              <TextBlock Text="后台并行下载与混流，完成后可一键复制文件、打开目录或播放" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-            </StackPanel>
-          </Border>
-        </Grid>
-      </Border>
-
-      <Button x:Name="SearchBackButton" Content="返回搜索结果" Visibility="Collapsed" Click="SearchBack_Click"
-              Style="{StaticResource SaltCompactButtonStyle}"/>
-      <TextBlock x:Name="SearchStatus" Visibility="Collapsed" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Polite"/>
-      <ListView x:Name="SearchCollections" Visibility="Collapsed" SelectionMode="None" IsItemClickEnabled="True"
-                ItemClick="SearchCollection_Click" ScrollViewer.VerticalScrollMode="Disabled"
-                ScrollViewer.VerticalScrollBarVisibility="Disabled">
-        <ListView.ItemContainerStyle>
-          <Style TargetType="ListViewItem">
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="0,0,0,8"/>
-            <Setter Property="CornerRadius" Value="12"/>
-          </Style>
-        </ListView.ItemContainerStyle>
-        <ListView.ItemTemplate>
-          <DataTemplate>
-            <Border Style="{StaticResource SaltCardStyle}" Padding="14,10">
-              <Grid ColumnSpacing="12">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="3">
-                  <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                  <TextBlock Text="{Binding Subtitle}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-                </StackPanel>
-                <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
-                          Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-              </Grid>
-            </Border>
-          </DataTemplate>
-        </ListView.ItemTemplate>
-      </ListView>
-
-      <!-- Results Control Card -->
-      <Border x:Name="ResultActions" Visibility="Collapsed" Style="{StaticResource SaltCardStyle}">
-        <StackPanel Spacing="14">
-          <Grid ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBlock x:Name="ResultTitle" Visibility="Collapsed" Text="" Style="{StaticResource SaltCardTitleStyle}" VerticalAlignment="Center"/>
-            <controls:SaltWrapPanel Grid.Column="1" HorizontalSpacing="6" VerticalSpacing="6">
-              <Button x:Name="RefreshParseButton" Content="刷新" Style="{StaticResource SaltCompactButtonStyle}" Click="RefreshParse_Click"/>
-              <Button Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
-              <Button Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
-            </controls:SaltWrapPanel>
+    <ListView x:Name="Results" Grid.Row="1" SelectionMode="Multiple" HorizontalContentAlignment="Stretch"
+              ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Disabled"
+              Padding="0" ItemContainerStyle="{StaticResource HomeResultContainerStyle}" ItemTemplate="{StaticResource HomeResultTemplate}"
+              ContainerContentChanging="ResultContainer_Changing" SelectionChanged="Estimate_Changed" ItemClick="SearchCollection_Click">
+      <ListView.ItemsPanel>
+        <ItemsPanelTemplate>
+          <ItemsStackPanel/>
+        </ItemsPanelTemplate>
+      </ListView.ItemsPanel>
+      <ListView.ItemContainerTransitions>
+        <TransitionCollection/>
+      </ListView.ItemContainerTransitions>
+      <ListView.Header>
+        <StackPanel Spacing="10" Margin="0,0,0,10">
+          <Grid x:Name="NoticeHost" Visibility="Collapsed" CornerRadius="12">
+            <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" CornerRadius="12">
+              <InfoBar.Content>
+                <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,0,0,6">
+                  <Button x:Name="LoginButton" Content="登录 B 站" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Login_Click"/>
+                  <Button x:Name="RetryButton" Content="重新解析" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Parse_Click"/>
+                  <Button x:Name="ComponentButton" Content="安装 / 配置 FFmpeg" Visibility="Collapsed" Style="{StaticResource SaltCompactButtonStyle}" Click="Component_Click"/>
+                </controls:SaltWrapPanel>
+              </InfoBar.Content>
+            </InfoBar>
+            <Border x:Name="NoticeProgress" Visibility="Collapsed" CornerRadius="12" IsHitTestVisible="False"/>
           </Grid>
 
-          <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0"/>
+          <Border Style="{StaticResource SaltHeroCardStyle}" Padding="14">
+            <StackPanel Spacing="10">
+              <Border x:Name="InputModeSegment" Style="{StaticResource SaltSubCardStyle}" Padding="4" CornerRadius="12"
+                      SizeChanged="HomeSegment_SizeChanged" AutomationProperties.Name="输入方式">
+                <Grid>
+                  <Border x:Name="InputModePill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                          Background="{ThemeResource SaltCardBackgroundBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                          BorderThickness="1" CornerRadius="9" IsHitTestVisible="False"/>
+                  <Grid ColumnSpacing="2">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="LinkModeButton" Content="链接解析" Click="InputMode_Click"
+                            Style="{StaticResource SaltSegmentButtonStyle}" Padding="8,6"/>
+                    <Button x:Name="SearchModeButton" Grid.Column="1" Content="网易云搜索" Click="InputMode_Click"
+                            Style="{StaticResource SaltSegmentButtonStyle}" Padding="8,6"/>
+                  </Grid>
+                </Grid>
+              </Border>
 
-          <StackPanel Spacing="12">
-            <controls:SaltWrapPanel HorizontalSpacing="12" VerticalSpacing="10">
-              <ComboBox x:Name="ModeBox" Header="下载内容" MinWidth="136" SelectionChanged="Estimate_Changed">
-                <ComboBoxItem Content="按链接类型"/>
-                <ComboBoxItem Content="视频"/>
-                <ComboBoxItem Content="音频"/>
-              </ComboBox>
-              <ComboBox x:Name="ExportBox" Header="音频格式" MinWidth="128" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="Estimate_Changed">
-                <ComboBoxItem Content="保留原音"/>
-                <ComboBoxItem Content="MP3"/>
-              </ComboBox>
-              <ComboBox x:Name="RateBox" Header="MP3 码率" MinWidth="124" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="Estimate_Changed">
-                <ComboBoxItem Content="320 kb/s"/>
-                <ComboBoxItem Content="192 kb/s"/>
-                <ComboBoxItem Content="128 kb/s"/>
-              </ComboBox>
-              <ComboBox x:Name="QualityBox" Header="画质上限" MinWidth="184" MaxWidth="320"
-                        DisplayMemberPath="DisplayLabel" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
-            </controls:SaltWrapPanel>
-
-            <Grid ColumnSpacing="14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBlock x:Name="SizeSummary" Visibility="Collapsed" Text="" Style="{StaticResource SaltCaptionStyle}"
-                         VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <Button x:Name="DownloadButton" Grid.Column="1"
-                      AutomationProperties.Name="下载选中内容"
-                      Style="{StaticResource SaltPillAccentButtonStyle}" IsEnabled="False" Click="Download_Click">
-                <StackPanel Orientation="Horizontal" Spacing="7">
-                  <FontIcon Glyph="&#xE896;" FontSize="14"/>
-                  <TextBlock x:Name="DownloadButtonLabel" Text="下载选中内容"/>
+              <Grid>
+                <StackPanel x:Name="LinkModePanel" Spacing="10">
+                  <TextBox x:Name="LinkInput" PlaceholderText="粘贴分享链接，多条可换行"
+                           AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="156"
+                           CornerRadius="10" TextChanged="LinkInput_TextChanged"/>
+                  <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                    <Button x:Name="ParseButton" MinHeight="36" Style="{StaticResource SaltPillAccentButtonStyle}"
+                            Padding="12,7" Click="Parse_Click">
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE721;" FontSize="14"/>
+                        <TextBlock x:Name="ParseButtonLabel" Text="解析链接"/>
+                      </StackPanel>
+                    </Button>
+                    <Button x:Name="PasteButton" Content="粘贴" MinHeight="36" Padding="12,7"
+                            Style="{StaticResource SaltTonalButtonStyle}" Click="Paste_Click"/>
+                    <Button x:Name="ClearButton" Content="清空" Visibility="Collapsed"
+                            MinHeight="36" Padding="12,7" Style="{StaticResource SaltTonalButtonStyle}" Click="Clear_Click"/>
+                    <Button x:Name="RestoreLinkButton" Content="填回上次链接" Visibility="Collapsed"
+                            MinHeight="36" Padding="12,7" Style="{StaticResource SaltTonalButtonStyle}" Click="RestoreLink_Click"/>
+                    <Button x:Name="ToolboxButton" Content="工具箱" MinHeight="36" Padding="12,7"
+                            Style="{StaticResource SaltTonalButtonStyle}" Click="Toolbox_Click"/>
+                    <Button x:Name="NextImportedLinksButton" Visibility="Collapsed"
+                            MinHeight="36" Padding="12,7" Style="{StaticResource SaltTonalButtonStyle}" Click="NextImportedLinks_Click"/>
+                    <ProgressRing x:Name="Busy" Width="20" Height="20" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center"/>
+                  </controls:SaltWrapPanel>
                 </StackPanel>
-              </Button>
-            </Grid>
-          </StackPanel>
-        </StackPanel>
-      </Border>
 
-      <!-- Results List (Single Seamless Page Scroll, No Nested Scrollbar Trap) -->
-      <ListView ContainerContentChanging="ResultContainer_Changing" SelectionChanged="Estimate_Changed"
-                x:Name="Results" Visibility="Collapsed" SelectionMode="Multiple"
-                ScrollViewer.VerticalScrollMode="Disabled"
-                ScrollViewer.VerticalScrollBarVisibility="Disabled">
-        <ListView.ItemContainerTransitions>
-          <TransitionCollection>
-            <AddDeleteThemeTransition/>
-          </TransitionCollection>
-        </ListView.ItemContainerTransitions>
-        <ListView.ItemContainerStyle>
-          <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Margin" Value="0,0,0,10"/>
-            <Setter Property="Template">
-              <Setter.Value>
-                <ControlTemplate TargetType="ListViewItem">
-                  <Border x:Name="ResultCard" Background="{ThemeResource SaltCardBackgroundBrush}"
-                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                          BorderThickness="1" CornerRadius="14" Padding="14"
-                          Control.IsTemplateFocusTarget="True">
-                    <VisualStateManager.VisualStateGroups>
-                      <VisualStateGroup x:Name="CommonStates">
-                        <VisualState x:Name="Normal"/>
-                        <VisualState x:Name="PointerOver">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Background" Value="{ThemeResource SaltSubCardBackgroundBrush}"/>
-                          </VisualState.Setters>
-                        </VisualState>
-                        <VisualState x:Name="Pressed">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Background" Value="{ThemeResource SaltSubCardBackgroundBrush}"/>
-                            <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
-                          </VisualState.Setters>
-                        </VisualState>
-                        <VisualState x:Name="Selected">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
-                            <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
-                            <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
-                            <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
-                            <Setter Target="SelectionGlyph.Opacity" Value="1"/>
-                          </VisualState.Setters>
-                        </VisualState>
-                        <VisualState x:Name="PointerOverSelected">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
-                            <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-                            <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorSecondaryBrush}"/>
-                            <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
-                            <Setter Target="SelectionGlyph.Opacity" Value="1"/>
-                          </VisualState.Setters>
-                        </VisualState>
-                        <VisualState x:Name="PressedSelected">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Background" Value="{ThemeResource SaltAccentSoftBackgroundBrush}"/>
-                            <Setter Target="ResultCard.BorderBrush" Value="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-                            <Setter Target="SelectionIndicator.Background" Value="{ThemeResource AccentFillColorTertiaryBrush}"/>
-                            <Setter Target="SelectionIndicator.BorderBrush" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
-                            <Setter Target="SelectionIndicator.Opacity" Value="0.8"/>
-                            <Setter Target="SelectionGlyph.Opacity" Value="1"/>
-                          </VisualState.Setters>
-                        </VisualState>
-                      </VisualStateGroup>
-                      <!-- WinUI updates enabled state independently. The storyboard overrides the selection setters while disabled. -->
-                      <VisualStateGroup x:Name="DisabledStates">
-                        <VisualState x:Name="Enabled"/>
-                        <VisualState x:Name="Disabled">
-                          <VisualState.Setters>
-                            <Setter Target="ResultCard.Opacity" Value="0.5"/>
-                          </VisualState.Setters>
-                          <Storyboard>
-                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ResultCard" Storyboard.TargetProperty="Background">
-                              <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource SaltCardBackgroundBrush}"/>
-                            </ObjectAnimationUsingKeyFrames>
-                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ResultCard" Storyboard.TargetProperty="BorderBrush">
-                              <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
-                            </ObjectAnimationUsingKeyFrames>
-                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelectionIndicator" Storyboard.TargetProperty="Background">
-                              <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource SubtleFillColorTransparentBrush}"/>
-                            </ObjectAnimationUsingKeyFrames>
-                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelectionIndicator" Storyboard.TargetProperty="BorderBrush">
-                              <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
-                            </ObjectAnimationUsingKeyFrames>
-                            <DoubleAnimation Storyboard.TargetName="SelectionGlyph" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
-                          </Storyboard>
-                        </VisualState>
-                      </VisualStateGroup>
-                    </VisualStateManager.VisualStateGroups>
-                    <Grid ColumnSpacing="12">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                      </Grid.ColumnDefinitions>
-                      <Border x:Name="SelectionIndicator" Width="20" Height="20" CornerRadius="6"
-                              Background="Transparent" BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
-                              BorderThickness="1" VerticalAlignment="Center" IsHitTestVisible="False"
-                              AutomationProperties.AccessibilityView="Raw">
-                        <FontIcon x:Name="SelectionGlyph" Glyph="&#xE73E;" FontSize="12" Opacity="0"
-                                  Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
-                      </Border>
-                      <ContentPresenter x:Name="ResultContentPresenter" Grid.Column="1"
-                                        Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
-                                        ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
-                                        ContentTransitions="{TemplateBinding ContentTransitions}" Foreground="{TemplateBinding Foreground}"
-                                        HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                        VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                <StackPanel x:Name="SearchModePanel" Visibility="Collapsed" Spacing="8">
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="NeteaseSearchInput" PlaceholderText="搜索歌名、歌手、专辑或歌单" CornerRadius="10"
+                             AutomationProperties.Name="网易云搜索关键词" AutomationProperties.AutomationId="NeteaseSearchInput"
+                             TextChanged="SearchInput_TextChanged" KeyDown="SearchInput_KeyDown" VerticalAlignment="Center"/>
+                    <Button x:Name="NeteaseSearchButton" Grid.Column="1" Content="搜索" Click="Search_Click"
+                            MinHeight="36" Padding="12,7" Style="{StaticResource SaltPillAccentButtonStyle}"/>
+                    <ProgressRing x:Name="SearchBusy" Grid.Column="2" Width="20" Height="20" IsActive="False"
+                                  Visibility="Collapsed" VerticalAlignment="Center"/>
+                  </Grid>
+                  <Border x:Name="SearchKindSegment" Style="{StaticResource SaltSubCardStyle}" Padding="4" CornerRadius="12"
+                          SizeChanged="HomeSegment_SizeChanged" AutomationProperties.Name="搜索类型">
+                    <Grid>
+                      <Border x:Name="SearchKindPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                              Background="{ThemeResource SaltCardBackgroundBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                              BorderThickness="1" CornerRadius="9" IsHitTestVisible="False"/>
+                      <Grid x:Name="SearchKinds" ColumnSpacing="2">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Content="单曲" Tag="Song" Padding="4,6" Style="{StaticResource SaltSegmentButtonStyle}" Click="SearchKind_Click"/>
+                        <Button Content="歌单" Tag="Playlist" Grid.Column="1" Padding="4,6" Style="{StaticResource SaltSegmentButtonStyle}" Click="SearchKind_Click"/>
+                        <Button Content="专辑" Tag="Album" Grid.Column="2" Padding="4,6" Style="{StaticResource SaltSegmentButtonStyle}" Click="SearchKind_Click"/>
+                        <Button Content="歌手" Tag="Artist" Grid.Column="3" Padding="4,6" Style="{StaticResource SaltSegmentButtonStyle}" Click="SearchKind_Click"/>
+                      </Grid>
                     </Grid>
                   </Border>
-                </ControlTemplate>
-              </Setter.Value>
-            </Setter>
-          </Style>
-        </ListView.ItemContainerStyle>
-        <ListView.ItemTemplate>
-          <DataTemplate>
-            <Grid ColumnSpacing="14">
-              <VisualStateManager.VisualStateGroups>
-                <VisualStateGroup>
-                  <VisualState x:Name="WideResultContent">
-                    <VisualState.StateTriggers>
-                      <AdaptiveTrigger MinWindowWidth="560"/>
-                    </VisualState.StateTriggers>
-                    <VisualState.Setters>
-                      <Setter Target="ResultThumbnail.Width" Value="116"/>
-                      <Setter Target="ResultThumbnail.Height" Value="72"/>
-                      <Setter Target="ResultThumbnail.Margin" Value="0"/>
-                      <Setter Target="ResultDetails.(Grid.Row)" Value="0"/>
-                      <Setter Target="ResultDetails.(Grid.Column)" Value="1"/>
-                      <Setter Target="ResultDetails.(Grid.ColumnSpan)" Value="1"/>
-                    </VisualState.Setters>
-                  </VisualState>
-                  <VisualState x:Name="NarrowResultContent">
-                    <VisualState.StateTriggers>
-                      <AdaptiveTrigger MinWindowWidth="0"/>
-                    </VisualState.StateTriggers>
-                  </VisualState>
-                </VisualStateGroup>
-              </VisualStateManager.VisualStateGroups>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="EmptyGuide" Style="{StaticResource SaltCardStyle}">
+            <Grid x:Name="GuideGrid" ColumnSpacing="14" RowSpacing="12">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="GuideCol0" Width="*"/>
+                <ColumnDefinition x:Name="GuideCol1" Width="*"/>
+                <ColumnDefinition x:Name="GuideCol2" Width="*"/>
               </Grid.ColumnDefinitions>
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
-
-              <Border x:Name="ResultThumbnail" Visibility="{Binding CoverVisibility}" Width="88" Height="56"
-                      Margin="0,0,0,8" CornerRadius="10"
-                      Background="{ThemeResource SaltSubCardBackgroundBrush}"
-                      BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                      HorizontalAlignment="Left" VerticalAlignment="Top">
-                <Grid>
-                  <FontIcon Glyph="&#xE714;" FontSize="20" Foreground="{ThemeResource RadixSecondaryTextBrush}"
-                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                  <Image Source="{Binding CoverImage}" Stretch="UniformToFill"/>
-                </Grid>
+              <Border x:Name="GuideStep0" Grid.Column="0" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
+                <StackPanel Spacing="6">
+                  <Border Style="{StaticResource SaltAccentPillBadgeStyle}" HorizontalAlignment="Left">
+                    <TextBlock Text="多平台解析" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                  </Border>
+                  <TextBlock Text="可解析视频、音乐、合集链接。小红书支持含视频的笔记。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
               </Border>
-
-              <StackPanel x:Name="ResultDetails" Grid.Row="1" Grid.ColumnSpan="2" Spacing="6" VerticalAlignment="Center">
-                <controls:SaltWrapPanel HorizontalSpacing="6" VerticalSpacing="4">
-                  <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5">
-                    <TextBlock Text="{Binding PlatformLabel}" FontSize="11" FontWeight="SemiBold"
-                               Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+              <Border x:Name="GuideStep1" Grid.Column="1" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
+                <StackPanel Spacing="6">
+                  <Border Style="{StaticResource SaltPillBadgeStyle}" HorizontalAlignment="Left">
+                    <TextBlock Text="音画与格式" FontSize="11" FontWeight="SemiBold"/>
                   </Border>
-                  <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5">
-                    <TextBlock Text="{Binding KindLabel}" FontSize="11"
-                               Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  <TextBlock Text="可选视频画质、原音/MP3 导出、动图 MP4/GIF 与单条改名" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Border>
+              <Border x:Name="GuideStep2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SaltSubCardStyle}">
+                <StackPanel Spacing="6">
+                  <Border Style="{StaticResource SaltPillBadgeStyle}" HorizontalAlignment="Left">
+                    <TextBlock Text="队列与分享" FontSize="11" FontWeight="SemiBold"/>
                   </Border>
-                  <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" Visibility="{Binding SizeVisibility}">
-                    <TextBlock Text="{Binding SizeText}" FontSize="11" FontWeight="Medium"/>
-                  </Border>
-                </controls:SaltWrapPanel>
-
-                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock Text="{Binding PartTitle}" Visibility="{Binding PartTitleVisibility}"
-                           Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-
-                <Border Visibility="{Binding PostTextVisibility}" Style="{StaticResource SaltSubCardStyle}" Padding="10,8">
-                  <TextBlock Text="{Binding PostText}" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontSize="13"/>
-                </Border>
-
-                <TextBlock Text="{Binding FileName}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
-
-                <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,2,0,0">
-                  <Button Content="{Binding GifLabel}" Visibility="{Binding GifVisibility}"
-                          Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding Id}" Click="GifFormat_Click"/>
-                  <Button Content="{Binding AudioChoice}" Visibility="{Binding AudioVisibility}"
-                          Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding Id}" Click="Track_Click"/>
-                  <Button Content="修改文件名" Style="{StaticResource SaltCompactButtonStyle}"
-                          AutomationProperties.AutomationId="{Binding Id}" Tag="{Binding Id}" Click="Rename_Click"/>
-                </controls:SaltWrapPanel>
-              </StackPanel>
+                  <TextBlock Text="后台并行下载与混流，完成后可一键复制文件、打开目录或播放" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Border>
             </Grid>
-          </DataTemplate>
-        </ListView.ItemTemplate>
-      </ListView>
+          </Border>
 
-      <Button x:Name="MoreButton" Visibility="Collapsed" Content="加载更多视频"
-              Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Click="More_Click"/>
-      <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
-              Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
-    </StackPanel>
-    </ScrollViewer>
+          <Button x:Name="SearchBackButton" Content="返回搜索结果" Visibility="Collapsed" Click="SearchBack_Click"
+                  Style="{StaticResource SaltCompactButtonStyle}"/>
+          <TextBlock x:Name="SearchStatus" Visibility="Collapsed" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite"/>
+
+          <Border x:Name="ResultActions" Visibility="Collapsed" Style="{StaticResource SaltCardStyle}" Padding="12">
+            <StackPanel Spacing="8">
+              <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ResultTitle" Visibility="Collapsed" Text="" Style="{StaticResource SaltCardTitleStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <controls:SaltWrapPanel Grid.Column="1" HorizontalSpacing="6" VerticalSpacing="6">
+                  <Button x:Name="RefreshParseButton" Content="刷新" Style="{StaticResource SaltCompactButtonStyle}" Click="RefreshParse_Click"/>
+                  <Button Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
+                  <Button x:Name="DismissResultsButton" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click">
+                    <TextBlock x:Name="DismissResultsLabel" Text="关闭"/>
+                  </Button>
+                </controls:SaltWrapPanel>
+              </Grid>
+
+              <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0"/>
+
+              <StackPanel Spacing="8">
+                <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                  <ComboBox x:Name="ModeBox" Header="下载内容" Width="130" SelectionChanged="Estimate_Changed">
+                    <ComboBoxItem Content="按链接类型"/>
+                    <ComboBoxItem Content="视频"/>
+                    <ComboBoxItem Content="音频"/>
+                  </ComboBox>
+                  <ComboBox x:Name="ExportBox" Header="音频格式" Width="130" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="Estimate_Changed">
+                    <ComboBoxItem Content="保留原音"/>
+                    <ComboBoxItem Content="MP3"/>
+                  </ComboBox>
+                  <ComboBox x:Name="RateBox" Header="MP3 码率" Width="130" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="Estimate_Changed">
+                    <ComboBoxItem Content="320 kb/s"/>
+                    <ComboBoxItem Content="192 kb/s"/>
+                    <ComboBoxItem Content="128 kb/s"/>
+                  </ComboBox>
+                  <ComboBox x:Name="QualityBox" Header="画质上限" Width="130"
+                            DisplayMemberPath="DisplayLabel" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
+                </controls:SaltWrapPanel>
+
+                <Grid ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="SizeSummary" Visibility="Collapsed" Text="" Style="{StaticResource SaltCaptionStyle}"
+                             VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <Button x:Name="DownloadButton" Grid.Column="1"
+                          AutomationProperties.Name="下载选中内容"
+                          Style="{StaticResource SaltPillAccentButtonStyle}" IsEnabled="False" Click="Download_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                      <FontIcon Glyph="&#xE896;" FontSize="14"/>
+                      <TextBlock x:Name="DownloadButtonLabel" Text="下载选中内容"/>
+                    </StackPanel>
+                  </Button>
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ListView.Header>
+      <ListView.Footer>
+        <StackPanel Padding="0,0,0,70">
+          <Button x:Name="MoreButton" Visibility="Collapsed" Content="加载更多视频"
+                  Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Click="More_Click"/>
+          <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
+                  Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
+        </StackPanel>
+      </ListView.Footer>
+    </ListView>
+
+    <Button x:Name="HomeScrollTopButton" Grid.Row="1" Style="{StaticResource HomeFabStyle}" Margin="0,0,14,69"
+            Visibility="Collapsed" AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
+      <FontIcon Glyph="&#xE70E;" FontSize="18"/>
+    </Button>
+    <Button x:Name="HomeQuickFab" Grid.Row="1" Style="{StaticResource HomeFabStyle}" Margin="0,0,14,14"
+            Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"
+            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"
+            AutomationProperties.Name="粘贴链接" Click="QuickFab_Click">
+      <FontIcon x:Name="HomeQuickFabIcon" Glyph="&#xE77F;" FontSize="18"/>
+    </Button>
   </Grid>
 </Page>

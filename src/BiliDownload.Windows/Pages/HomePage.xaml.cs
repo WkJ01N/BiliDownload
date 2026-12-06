@@ -28,6 +28,7 @@ public sealed partial class HomePage : Page
     private SessionState observedBiliState = SessionState.Guest;
     private SessionState observedNeteaseState = SessionState.Guest;
     private bool lastParseFailed;
+    private bool preparingDownloads;
 
     private sealed record ParsedCacheEntry(
         MediaItem[] Items,
@@ -291,7 +292,7 @@ public sealed partial class HomePage : Page
 
     private void RefreshNames()
     {
-        var previousRows = Results.Items.Cast<ResultRow>().ToArray();
+        var previousRows = Results.Items.OfType<ResultRow>().ToArray();
         var previousById = new Dictionary<string, ResultRow>(StringComparer.Ordinal);
         foreach (var row in previousRows) previousById.TryAdd(row.Id, row);
         var rows = resolvedItems.Select(item =>
@@ -301,7 +302,7 @@ public sealed partial class HomePage : Page
         }).ToArray();
         if (previousRows.SequenceEqual(rows)) return;
 
-        var ids = Results.SelectedItems.Cast<ResultRow>().Select(r => r.Id).ToHashSet();
+        var ids = Results.SelectedItems.OfType<ResultRow>().Select(r => r.Id).ToHashSet();
         Results.ItemsSource = rows;
         foreach (var row in rows.Where(r => ids.Contains(r.Id))) Results.SelectedItems.Add(row);
     }
@@ -330,6 +331,9 @@ public sealed partial class HomePage : Page
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         App.Services.NetworkSettingsChanged += () => DispatcherQueue.TryEnqueue(InvalidateParseCache);
+        ActualThemeChanged += (_, _) => RefreshTheme();
+        Loaded += (_, _) => RefreshTheme();
+        InitializeQuickActions();
         UpdateClearVisibility();
     }
 
@@ -351,6 +355,16 @@ public sealed partial class HomePage : Page
         estimating?.Cancel();
         paging?.Cancel();
         CancelSearchRequest();
+    }
+
+    private void ResetParseControls()
+    {
+        ParseButtonLabel.Text = "解析链接";
+        Busy.IsActive = false;
+        Busy.Visibility = Visibility.Collapsed;
+        ParseButton.IsEnabled = RetryButton.IsEnabled = RefreshParseButton.IsEnabled = MoreButton.IsEnabled = true;
+        UpdateImportedLinkControls();
+        RefreshQuickActions();
     }
 
     private void LinkInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateClearVisibility();
@@ -422,12 +436,14 @@ public sealed partial class HomePage : Page
             {
                 Show("没有可用的 1080p 及以下画质，请确认画质后手动下载。", InfoBarSeverity.Warning); return;
             }
-            await DownloadSelectedAsync(true);
+            await DownloadSelectedAsync(fromNotification: true);
         }
     }
 
     private async Task<IReadOnlyList<MediaCatalog>?> ParseAsync(bool fromClipboard, bool preserveSelection = true, bool forceRefresh = false)
     {
+        if (searchMode || preparingDownloads) return null;
+        CancelResultClose();
         SyncSessionRevision();
         var requestInput = forceRefresh && string.IsNullOrWhiteSpace(LinkInput.Text) ? (lastInput ?? "") : LinkInput.Text;
         var requestKey = CanonicalParseKey(requestInput);
@@ -463,20 +479,8 @@ public sealed partial class HomePage : Page
                 ModeBox.SelectedIndex = cached.Items.All(i => i.Music) ? 2 : cached.Items.All(i => !i.Music) ? 1 : 0;
                 ExportBox.SelectedIndex = RateBox.SelectedIndex = 0;
                 resolvedItems = cached.Items;
-                EmptyGuide.Visibility = Visibility.Collapsed;
-                var revealCached = ResultActions.Visibility != Visibility.Visible;
-                ResultTitle.Visibility = Visibility.Visible;
-                if (revealCached)
-                {
-                    UiMotion.AnimateReveal(ResultActions, fromOffsetY: -6, durationMs: 220);
-                    UiMotion.AnimateReveal(Results, fromOffsetY: 10, durationMs: 250);
-                }
-                else
-                {
-                    ResultActions.Visibility = Results.Visibility = Visibility.Visible;
-                }
                 Results.ItemsSource = resolvedItems.Select(i => new ResultRow(i, NameFor(i))).ToArray();
-                ResultTitle.Text = $"找到 {resolvedItems.Length} 个条目";
+                RevealResultActions($"找到 {resolvedItems.Length} 个条目");
                 lastInput = requestInput;
                 activeParsedKey = requestKey;
                 UpdateClearVisibility();
@@ -495,16 +499,19 @@ public sealed partial class HomePage : Page
         var previousQuality = sameInput ? (QualityBox.SelectedItem as MediaVariant)?.Quality : null;
         if (!sameInput) { estimates.Clear(); audioTracks.Clear(); qualityReference = null; pages.Clear(); MoreButton.Visibility = Visibility.Collapsed; }
         clipboardMode = fromClipboard;
-        Busy.IsActive = true; ParseButton.IsEnabled = Results.IsEnabled = DownloadButton.IsEnabled = false;
+        Busy.Visibility = Visibility.Visible;
+        Busy.IsActive = true; ParseButton.IsEnabled = DownloadButton.IsEnabled = false;
         UpdateImportedLinkControls();
+        RefreshQuickActions();
         if (RefreshParseButton != null) RefreshParseButton.IsEnabled = false;
         noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null;
         Notice.IsOpen = false; NoticeProgress.Visibility = Visibility.Collapsed; NoticeHost.Visibility = Visibility.Collapsed;
         LoginButton.Visibility = RetryButton.Visibility = ComponentButton.Visibility = Visibility.Collapsed; RetryButton.IsEnabled = false;
         if (!sameInput)
         {
-            ResultTitle.Visibility = ResultActions.Visibility = Results.Visibility = SizeSummary.Visibility = Visibility.Collapsed;
-            EmptyGuide.Visibility = Visibility.Visible;
+            UiMotion.AnimateHide(ResultActions, durationMs: 0);
+            ResultTitle.Visibility = SizeSummary.Visibility = Visibility.Collapsed;
+            UiMotion.SetVisibilityAnimated(EmptyGuide, true);
             estimates.Clear(); names.Clear(); resolvedItems = []; Results.ItemsSource = null; QualityBox.ItemsSource = null;
         }
         try
@@ -559,20 +566,10 @@ public sealed partial class HomePage : Page
             }
             items = items.OrderBy(i => i.Music).ToArray();
             resolvedItems = items;
-            EmptyGuide.Visibility = Visibility.Collapsed;
-            var revealResults = ResultActions.Visibility != Visibility.Visible;
-            ResultTitle.Visibility = Visibility.Visible;
-            if (revealResults)
-            {
-                UiMotion.AnimateReveal(ResultActions, fromOffsetY: -6, durationMs: 220);
-                UiMotion.AnimateReveal(Results, fromOffsetY: 10, durationMs: 250);
-            }
-            else
-            {
-                ResultActions.Visibility = Results.Visibility = Visibility.Visible;
-            }
             var rows = items.Select(i => new ResultRow(i, NameFor(i))).ToArray();
-            Results.ItemsSource = rows; ResultTitle.Text = $"找到 {items.Length} 个条目"; lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = failedLinks > 0;
+            Results.ItemsSource = rows;
+            RevealResultActions($"找到 {items.Length} 个条目");
+            lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = failedLinks > 0;
             if (!string.IsNullOrWhiteSpace(requestInput) && App.Services.Settings.LastParsedInput != requestInput)
             {
                 try { App.Services.SaveSettings(App.Services.Settings with { LastParsedInput = requestInput }); } catch { }
@@ -617,11 +614,7 @@ public sealed partial class HomePage : Page
             if (ReferenceEquals(parsing, current))
             {
                 parsing = null;
-                ParseButtonLabel.Text = "解析链接";
-                Busy.IsActive = false;
-                ParseButton.IsEnabled = Results.IsEnabled = RetryButton.IsEnabled = true;
-                if (RefreshParseButton != null) RefreshParseButton.IsEnabled = true;
-                UpdateImportedLinkControls();
+                ResetParseControls();
                 Estimate_Changed(this, null!);
             }
         }
@@ -679,8 +672,9 @@ public sealed partial class HomePage : Page
             SyncActiveCacheSnapshot();
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "无法加载播放列表，请重试。", InfoBarSeverity.Warning); Recovery(ex); }
-        finally { paging = null; MoreButton.IsEnabled = true; }
+        catch (Exception ex) when (!current.IsCancellationRequested) { Show(ex is BiliException ? ex.Message : "无法加载播放列表，请重试。", InfoBarSeverity.Warning); Recovery(ex); }
+        catch (Exception) when (current.IsCancellationRequested) { }
+        finally { if (ReferenceEquals(paging, current)) { paging = null; MoreButton.IsEnabled = true; } }
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)
@@ -712,11 +706,15 @@ public sealed partial class HomePage : Page
 
     private async void Download_Click(object sender, RoutedEventArgs e) => await DownloadSelectedAsync(false);
 
-    private async Task DownloadSelectedAsync(bool navigate)
+    private async Task DownloadSelectedAsync(bool fromNotification)
     {
-        var selected = Results.SelectedItems.Cast<ResultRow>().Select(r => r.Item).ToArray();
+        if (preparingDownloads || closingResults) return;
+        var selected = Results.SelectedItems.OfType<ResultRow>().Select(r => r.Item).ToArray();
         if (selected.Length == 0) return;
+        preparingDownloads = true;
+        LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = false;
         DownloadButton.IsEnabled = false;
+        UpdateImportedLinkControls();
         try
         {
             var pending = new List<(MediaItem Item, int Quality, string? Format, AudioOutput? Audio, int? NamingQuality)>();
@@ -725,7 +723,7 @@ public sealed partial class HomePage : Page
                 if (AudioMode(item))
                 {
                     var audio = await AudioForAsync(item, default);
-                    if (audio.Track.Mixed && navigate) { Show(audio.Summary + "，请确认后下载。", InfoBarSeverity.Warning); return; }
+                    if (audio.Track.Mixed && fromNotification) { Show(audio.Summary + "，请确认后下载。", InfoBarSeverity.Warning); return; }
                     if (item.Netease == null) await AudioExporter.CheckAsync(App.Services.ResolveFfmpeg(), audio, default);
                     int? quality = item.Netease != null ? NeteaseCode(item) : null;
                     pending.Add((item, quality ?? 0, audio.Track.Id, audio, quality));
@@ -749,6 +747,7 @@ public sealed partial class HomePage : Page
             }
             if (App.Main.IsExiting) return;
             var settings = App.Services.Settings;
+            var added = 0;
             foreach (var task in pending.OrderBy(t => t.Item.X?.Kind == "markdown"))
             {
                 var item = task.Item;
@@ -765,15 +764,25 @@ public sealed partial class HomePage : Page
                 var customName = names.GetValueOrDefault(item.Id);
                 var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
-                await App.Services.Queue.AddAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
+                added += await App.Services.Queue.EnqueueAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
                     task.Format, task.Audio, allowCompletedDuplicate: true,
                     fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null);
             }
-            Show("已加入下载队列", InfoBarSeverity.Success);
-            if (navigate) App.Main.OpenQueue();
+            if (added > 0)
+            {
+                Show("已加入下载队列", InfoBarSeverity.Success);
+                App.Main.OnDownloadsQueued(this);
+            }
+            else Show("所选任务已在下载队列中。", InfoBarSeverity.Informational);
         }
         catch (Exception ex) { Recovery(ex); Show(ex is BiliException ? ex.Message : "任务保存失败，请检查本地目录权限。", InfoBarSeverity.Error); }
-        finally { DownloadButton.IsEnabled = true; }
+        finally
+        {
+            preparingDownloads = false;
+            LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = true;
+            UpdateImportedLinkControls();
+            Estimate_Changed(this, null!);
+        }
     }
 
     private async void Component_Click(object sender, RoutedEventArgs e)
@@ -791,28 +800,35 @@ public sealed partial class HomePage : Page
 
     private void ResultContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (!args.InRecycleQueue && args.Item is ResultRow row) args.ItemContainer.IsEnabled = row.Item.X?.Available != false;
+        if (!args.InRecycleQueue) args.ItemContainer.IsEnabled = args.Item is not ResultRow row || row.Item.X?.Available != false;
     }
 
     private void SelectAll_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var row in Results.Items.Cast<ResultRow>().Where(row => row.Item.X?.Available != false && !Results.SelectedItems.Contains(row))) Results.SelectedItems.Add(row);
+        var selected = Results.SelectedItems.OfType<ResultRow>().ToHashSet();
+        updatingQuality = true;
+        try
+        {
+            foreach (var row in Results.Items.OfType<ResultRow>().Where(row => row.Item.X?.Available != false && !selected.Contains(row)))
+                Results.SelectedItems.Add(row);
+        }
+        finally { updatingQuality = false; }
+        Estimate_Changed(this, null!);
     }
-
-    private void SelectNone_Click(object sender, RoutedEventArgs e) => Results.SelectedItems.Clear();
 
     private async void Estimate_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingQuality || parsing != null || searchRequest != null || Results == null || SizeSummary == null) return;
+        if (!updatingQuality) UpdateDismissResultsAction();
+        if (updatingQuality || parsing != null || searchRequest != null || showingCollections || closingResults || preparingDownloads || Results == null || SizeSummary == null) return;
         estimating?.Cancel();
         using var request = new CancellationTokenSource(); estimating = request; var ct = request.Token;
-        var selected = Results.SelectedItems.Cast<ResultRow>().ToArray();
+        var selected = Results.SelectedItems.OfType<ResultRow>().ToArray();
         var anyAudio = resolvedItems.Any(AudioMode);
         UiMotion.SetVisibilityAnimated(ExportBox, anyAudio, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(RateBox, anyAudio && ExportBox.SelectedIndex == 1, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(QualityBox, selected.Any(r => VideoQuality(r.Item) || NeteaseQualityVisible(r.Item)), offsetY: -4, revealMs: 180, hideMs: 120);
-        foreach (var row in Results.Items.Cast<ResultRow>())
+        foreach (var row in Results.Items.OfType<ResultRow>())
         {
             if (row.Item.X?.Kind == "gif") row.GifLabel = gifExports.Contains(row.Id) ? "动图格式：GIF" : "动图格式：原始 MP4";
             row.AudioVisibility = AudioMode(row.Item) ? Visibility.Visible : Visibility.Collapsed;

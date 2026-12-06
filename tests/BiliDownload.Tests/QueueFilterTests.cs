@@ -101,6 +101,43 @@ public sealed class QueueFilterTests
     }
 
     [Fact]
+    public void ApplyCanSeparateYouTubeMusicWhileLegacyPlatformFiltersStillIncludeIt()
+    {
+        var source = MakeSong(1) with { Netease = null, YoutubeId = "video" };
+        var video = MakeTask(source, "", DownloadState.Completed);
+        var music = MakeTask(source with { YoutubeId = "music", Music = true }, "", DownloadState.Completed);
+        var tasks = new[] { video, music };
+        var youtube = new QueueFilterCriteria { Platforms = new HashSet<QueuePlatform> { QueuePlatform.YouTube } };
+
+        Assert.Equal(QueuePlatform.YouTube, QueueFilter.PlatformOf(music));
+        Assert.True(new QueueFilter(null, QueuePlatform.YouTube).Matches(music));
+        Assert.Equal(tasks, QueueFilter.Apply(tasks, youtube));
+        Assert.Equal(video, Assert.Single(QueueFilter.Apply(tasks, youtube with { SeparateYouTubeMusic = true })));
+        Assert.Equal(music, Assert.Single(QueueFilter.Apply(tasks, new() { Platforms = new HashSet<QueuePlatform> { QueuePlatform.YouTubeMusic } })));
+    }
+
+    [Fact]
+    public void ApplyUsesIndexedSearchTextOnlyForMatchingCandidates()
+    {
+        var song = MakeTask(MakeSong(1), "", DownloadState.Completed);
+        var unrelated = MakeTask(MakeSong(2) with { Netease = null }, "", DownloadState.Completed);
+        var tasks = new[] { song, unrelated };
+        var criteria = new QueueFilterCriteria { Platforms = new HashSet<QueuePlatform> { QueuePlatform.Netease } };
+        var lookups = new List<DownloadTaskData>();
+
+        string SearchIndex(DownloadTaskData task)
+        {
+            lookups.Add(task);
+            return QueueFilter.SearchText(task with { OutputFileName = "离线文件" });
+        }
+
+        Assert.Equal(song, Assert.Single(QueueFilter.Apply(tasks, criteria, null, SearchIndex)));
+        Assert.Empty(lookups);
+        Assert.Equal(song, Assert.Single(QueueFilter.Apply(tasks, criteria with { Query = "离线文件" }, null, SearchIndex)));
+        Assert.Equal(song, Assert.Single(lookups));
+    }
+
+    [Fact]
     public void ApplySupportsEachTaskStateAndIncludesMergingInActive()
     {
         var tasks = Enum.GetValues<DownloadState>().Select(state => MakeTask(MakeSong(1), "", state)).ToArray();

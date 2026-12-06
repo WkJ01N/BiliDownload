@@ -1,6 +1,7 @@
 using BiliDownload.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 
 namespace BiliDownload_Windows.Pages;
@@ -12,28 +13,39 @@ public sealed partial class HomePage
     private string? importedBatchInput;
     private bool readingLinkFile;
 
-    private async void ImportLinkFile_Click(object sender, RoutedEventArgs e)
+    private async Task ImportLinkFilesAsync(IReadOnlyList<StorageFile> files)
     {
-        if (readingLinkFile) return;
+        if (!CanImportLinkFiles())
+        {
+            Show("当前解析完成后可导入链接文件。", InfoBarSeverity.Warning);
+            return;
+        }
         readingLinkFile = true;
         UpdateImportedLinkControls();
         try
         {
-            var picker = new FileOpenPicker();
-            picker.FileTypeFilter.Add(".txt");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-            var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
-            IReadOnlyList<string> links;
-            await using (var input = await file.OpenStreamForReadAsync())
-                links = await PortableLinkImport.ReadAsync(input);
-            if (!IsLoaded || searchMode || App.Main.IsExiting) return;
+            if (files.Count == 0)
+            {
+                var picker = new FileOpenPicker();
+                picker.FileTypeFilter.Add(".txt");
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
+                var file = await picker.PickSingleFileAsync();
+                if (file is null) return;
+                files = [file];
+            }
+            var links = new List<string>();
+            foreach (var file in files)
+            {
+                await using var input = await file.OpenStreamForReadAsync();
+                links.AddRange(await PortableLinkImport.ReadAsync(input));
+                if (!IsLoaded || App.Main.IsExiting) return;
+            }
             if (links.Count == 0)
             {
                 Show("文件中没有可解析的链接。", InfoBarSeverity.Warning);
                 return;
             }
-            await ParseImportedLinksAsync(links);
+            await ParseImportedLinksAsync(links.Distinct(StringComparer.Ordinal).ToArray());
         }
         catch (Exception ex)
         {
@@ -59,7 +71,7 @@ public sealed partial class HomePage
 
     private async Task ParseNextImportedBatchAsync()
     {
-        if (remainingImportedLinks.Count == 0) return;
+        if (preparingDownloads || parsing != null || remainingImportedLinks.Count == 0) return;
         var batch = new string[Math.Min(remainingImportedLinks.Count, ImportedLinkBatchSize)];
         for (var i = 0; i < batch.Length; i++) batch[i] = remainingImportedLinks.Dequeue();
         var text = string.Join(Environment.NewLine, batch);
@@ -73,7 +85,9 @@ public sealed partial class HomePage
 
     private void UpdateImportedLinkControls()
     {
-        ImportLinkFileButton.IsEnabled = NextImportedLinksButton.IsEnabled = !readingLinkFile && parsing is null;
+        UpdateToolboxControls();
+        if (NextImportedLinksButton == null) return;
+        NextImportedLinksButton.IsEnabled = CanImportLinkFiles();
         NextImportedLinksButton.Visibility = remainingImportedLinks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         NextImportedLinksButton.Content = $"解析下一批（剩余 {remainingImportedLinks.Count} 条）";
     }

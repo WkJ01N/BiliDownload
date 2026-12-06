@@ -111,6 +111,57 @@ public sealed class NeteaseSearchTests
         Assert.All(catalog.Items, item => Assert.Equal(collection.Title, item.CollectionTitle));
     }
 
+    [Fact]
+    public async Task SearchArtistsPaginatesAndOpensTheArtistsSongs()
+    {
+        using var client = new NeteaseClient(new MockSearchHandler((request, form) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/cloudsearch/pc")
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal("100", form["type"]);
+                Assert.Equal("歌手", form["s"]);
+                Assert.Equal("2", form["limit"]);
+                return form["offset"] == "0"
+                    ? """
+                      {"code":200,"result":{"artistCount":3,"artists":[
+                        {"id":"16","name":"原唱","alias":["艺名"],"picUrl":"http://p1.music.126.net/artist.jpg","musicSize":7},
+                        {"id":0,"name":"无效"}]}}
+                      """
+                    : """
+                      {"code":200,"result":{"artistCount":3,"artists":[
+                        {"id":18,"name":"其他歌手","img1v1Url":"https://p1.music.126.net/fallback.jpg"}]}}
+                      """;
+            }
+
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("https://music.163.com/api/artist/top/song?id=16", request.RequestUri.AbsoluteUri);
+            return """
+                   {"code":200,"artist":{"name":"原唱"},"songs":[
+                     {"id":1,"name":"第一首","ar":[{"name":"原唱"}]},
+                     {"id":2,"name":"不可播放","privilege":{"st":-200}}]}
+                   """;
+        }));
+
+        var page = await client.SearchAsync("歌手", NeteaseSearchKind.Artist, limit: 2);
+        var artist = Assert.Single(page.Collections);
+        Assert.Empty(page.Songs);
+        Assert.Equal(new NeteaseSearchCollection("16", "原唱", "艺名", "https://p1.music.126.net/artist.jpg?param=500y500",
+            "https://music.163.com/artist?id=16", 7), artist);
+        Assert.Equal(2, page.NextOffset);
+
+        var next = await client.SearchAsync("歌手", NeteaseSearchKind.Artist, page.NextOffset!.Value, limit: 2);
+        Assert.Equal("https://p1.music.126.net/fallback.jpg?param=500y500", Assert.Single(next.Collections).Cover);
+        Assert.Null(next.NextOffset);
+
+        var catalog = Assert.Single(await client.ResolveAsync(artist.Url));
+        Assert.Equal(artist.Title, catalog.Title);
+        var track = Assert.Single(catalog.Items);
+        Assert.Equal("ne:1", track.Id);
+        Assert.Equal("ne:artist:16", track.PlaylistId);
+        Assert.Null(track.CollectionTitle);
+    }
+
     [Theory]
     [InlineData("""{"code":200,"result":{"songs":[],"hasMore":true}}""")]
     [InlineData("""{"code":200,"result":{}}""")]

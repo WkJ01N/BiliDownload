@@ -3,7 +3,7 @@ using System.Text;
 
 namespace BiliDownload.Core;
 
-public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douyin, Xiaohongshu }
+public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douyin, Xiaohongshu, YouTubeMusic }
 public enum QueueMediaType { All, Video, Audio, Image, Document }
 public enum QueueTaskStateFilter { All, Active, Paused, Failed, Canceled }
 public enum QueueFileStateFilter { All, Available, Missing }
@@ -12,6 +12,8 @@ public enum QueueSortOrder { Newest, Oldest, TitleAsc, ProgressDesc }
 public sealed record QueueFilterCriteria
 {
     public IReadOnlySet<QueuePlatform> Platforms { get; init; } = FrozenSet<QueuePlatform>.Empty;
+    /// <summary>Treats YouTube and YouTube Music as separate choices.</summary>
+    public bool SeparateYouTubeMusic { get; init; }
     public string? Query { get; init; }
     public QueueMediaType MediaType { get; init; } = QueueMediaType.All;
     public QueueTaskStateFilter TaskState { get; init; } = QueueTaskStateFilter.All;
@@ -37,7 +39,7 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
 
     public bool Matches(DownloadTaskData task)
     {
-        if (platform != QueuePlatform.All && platform != PlatformOf(task)) return false;
+        if (platform != QueuePlatform.All && platform != PlatformOf(task, platform == QueuePlatform.YouTubeMusic)) return false;
         return terms.Length == 0 || MatchesTerms(SearchText(task));
     }
 
@@ -56,15 +58,18 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
 
     /// <summary>Filters a queue snapshot. File-state filters consider completed tasks only.</summary>
     public static IReadOnlyList<DownloadTaskData> Apply(IEnumerable<DownloadTaskData> tasks, QueueFilterCriteria criteria,
-        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver = null)
+        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver = null) => Apply(tasks, criteria, fileStatusResolver, null);
+
+    public static IReadOnlyList<DownloadTaskData> Apply(IEnumerable<DownloadTaskData> tasks, QueueFilterCriteria criteria,
+        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver, Func<DownloadTaskData, string>? searchTextResolver)
     {
         var search = new QueueFilter(criteria.Query, QueuePlatform.All);
         var hasPlatformFilter = criteria.HasPlatformFilter;
         var matching = tasks.Where(task =>
-            (!hasPlatformFilter || criteria.Platforms.Contains(PlatformOf(task)))
+            (!hasPlatformFilter || MatchesPlatform(task, criteria))
             && (criteria.MediaType == QueueMediaType.All || criteria.MediaType == MediaTypeOf(task))
             && MatchesState(task.State, criteria.TaskState)
-            && search.Matches(task)
+            && (search.terms.Length == 0 || search.MatchesTerms(searchTextResolver?.Invoke(task) ?? SearchText(task)))
             && MatchesFileState(task, criteria.FileState, fileStatusResolver));
 
         var sorted = criteria.SortOrder switch
@@ -77,6 +82,13 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
             _ => matching.OrderByDescending(task => task.CreatedAt),
         };
         return sorted.ToArray();
+    }
+
+    private static bool MatchesPlatform(DownloadTaskData task, QueueFilterCriteria criteria)
+    {
+        var platform = PlatformOf(task, separateYouTubeMusic: true);
+        return criteria.Platforms.Contains(platform) || (platform == QueuePlatform.YouTubeMusic &&
+            !criteria.SeparateYouTubeMusic && criteria.Platforms.Contains(QueuePlatform.YouTube));
     }
 
     private static bool MatchesState(DownloadState state, QueueTaskStateFilter filter) => filter switch
@@ -118,13 +130,16 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
         };
     }
 
-    public static QueuePlatform PlatformOf(DownloadTaskData task) => task.Item switch
+    public static QueuePlatform PlatformOf(DownloadTaskData task) => PlatformOf(task, separateYouTubeMusic: false);
+
+    private static QueuePlatform PlatformOf(DownloadTaskData task, bool separateYouTubeMusic) => task.Item switch
     {
         { Netease: not null } => QueuePlatform.Netease,
         { X: not null } => QueuePlatform.X,
         { ExternalPlatform: BridgePlatform.SoundCloud } => QueuePlatform.SoundCloud,
         { ExternalPlatform: BridgePlatform.Douyin } => QueuePlatform.Douyin,
         { ExternalPlatform: BridgePlatform.Xiaohongshu } => QueuePlatform.Xiaohongshu,
+        { Music: true } when separateYouTubeMusic => QueuePlatform.YouTubeMusic,
         { YoutubeId: not null } or { Music: true } => QueuePlatform.YouTube,
         _ => QueuePlatform.Bilibili
     };

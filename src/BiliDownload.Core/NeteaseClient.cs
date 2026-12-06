@@ -41,7 +41,7 @@ public enum NeteaseQrState
 public sealed record NeteaseQrPoll(NeteaseQrState State, string Message = "",
     string? CookieHeader = null, string? Nickname = null, long UserId = 0);
 
-public enum NeteaseSearchKind { Song = 1, Album = 10, Playlist = 1000 }
+public enum NeteaseSearchKind { Song = 1, Album = 10, Artist = 100, Playlist = 1000 }
 
 public sealed record NeteaseSearchCollection(string Id, string Title, string Subtitle, string Cover, string Url, int TrackCount);
 
@@ -295,7 +295,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     {
         var links = await ExtractLinksAsync(input, ct);
         if (links.Count == 0)
-            throw new BiliException("无法识别网易云音乐链接，请粘贴歌曲、专辑或歌单链接。", BiliErrorKind.Unknown);
+            throw new BiliException("无法识别网易云音乐链接，请粘贴歌曲、专辑、歌单或歌手链接。", BiliErrorKind.Unknown);
         var catalogs = new List<MediaCatalog>();
         foreach (var link in links)
         {
@@ -358,6 +358,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         {
             NeteaseSearchKind.Song => ("songs", "songCount"),
             NeteaseSearchKind.Album => ("albums", "albumCount"),
+            NeteaseSearchKind.Artist => ("artists", "artistCount"),
             NeteaseSearchKind.Playlist => ("playlists", "playlistCount"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
@@ -428,6 +429,16 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         var title = row.Str("name").Trim();
         if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numericId) || numericId <= 0 ||
             title.Length == 0) return null;
+        if (kind == NeteaseSearchKind.Artist)
+        {
+            var alias = string.Join(" / ", row.StringArray("alias").Where(name => !string.IsNullOrWhiteSpace(name)));
+            var picture = row.Str("picUrl");
+            if (string.IsNullOrWhiteSpace(picture)) picture = row.Str("img1v1Url");
+            var songCount = row.Num("musicSize");
+            if (songCount <= 0) songCount = row.Num("trackCount");
+            return new(id, title, alias, NormalizeCover(picture), MusicUrl + "/artist?id=" + id,
+                (int)Math.Clamp(songCount, 0, int.MaxValue));
+        }
         var album = kind == NeteaseSearchKind.Album;
         var subtitle = "";
         if (row.TryGetProperty(album ? "artist" : "creator", out var owner))
