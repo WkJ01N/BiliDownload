@@ -10,7 +10,7 @@ val audioLibraries = rootProject.layout.projectDirectory.dir("audio/build/genera
 android {
     namespace = "io.github.bilidownload"
     compileSdk = 36
-    defaultConfig { applicationId = "io.github.bilidownload"; minSdk = 29; targetSdk = 36; versionCode = 17; versionName = "0.5.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "io.github.bilidownload"; minSdk = 29; targetSdk = 36; versionCode = 18; versionName = "0.5.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets["androidTest"].assets.directories.add("build/generated/audioFixtures")
     sourceSets["main"].assets.directories.add(mediaAssets.get().asFile.absolutePath)

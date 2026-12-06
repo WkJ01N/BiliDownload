@@ -24,7 +24,6 @@ internal fun MediaComponentSetting(state: ComponentState, open: () -> Unit) {
     SaltItemRow(
         iconRes = R.drawable.ic_download,
         title = "媒体解析组件",
-        subtitle = if (state.ready) "本地解析组件已启用" else null,
         trailing = {
             when {
                 state.ready -> SaltStatusBadge("已就绪", BadgeTone.Success)

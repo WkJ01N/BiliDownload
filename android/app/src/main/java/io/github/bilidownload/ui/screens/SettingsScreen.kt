@@ -72,6 +72,7 @@ internal fun SettingsScreen(
     theme: String,
     accent: String,
     listDensity: String,
+    showSettingsDescriptions: Boolean,
     pageAnimStyle: String,
     pageAnimDurationMs: Int,
     pageAnimDamping: Float,
@@ -117,6 +118,7 @@ internal fun SettingsScreen(
     onThemeChange: (String) -> Unit,
     onAccentChange: (String) -> Unit,
     onListDensityChange: (String) -> Unit,
+    onShowSettingsDescriptionsChange: (Boolean) -> Unit,
     onPageAnimStyleChange: (String) -> Unit,
     onPageAnimDurationChange: (Int) -> Unit,
     onPageAnimDampingChange: (Float) -> Unit,
@@ -604,6 +606,16 @@ internal fun SettingsScreen(
                                 onSelect = onListDensityChange,
                             )
                         }
+
+                        SaltInsetDivider()
+
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_info,
+                            title = "显示设置主页说明",
+                            subtitle = "关闭后设置主页切换为极简单行样式",
+                            checked = showSettingsDescriptions,
+                            onCheckedChange = onShowSettingsDescriptionsChange,
+                        )
                     }
                 }
 
@@ -750,6 +762,31 @@ internal fun SettingsScreen(
                         }
                     }
                 }
+
+                item(key = "appearance_fab", contentType = "card") {
+                    SaltSectionTitle("悬浮操作按钮")
+                    SaltCard {
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_paste,
+                            title = "解析页快捷悬浮按钮",
+                            subtitle = "一键依次执行粘贴剪贴板链接、解析与下载",
+                            checked = quickFabEnabled,
+                            onCheckedChange = onQuickFabEnabledChange,
+                        )
+                        SaltInsetDivider()
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("快捷操作与回到顶部按钮位置", style = MaterialTheme.typography.titleMedium)
+                            SaltSegmentedControl(
+                                options = listOf("Left" to "左下角", "Center" to "居中", "Right" to "右下角"),
+                                selectedValue = quickFabPosition,
+                                onSelect = onQuickFabPositionChange,
+                            )
+                        }
+                    }
+                }
             }
 
             "Network" -> LazyColumn(
@@ -813,7 +850,7 @@ internal fun SettingsScreen(
                 }
 
                 item(key = "download_navigation", contentType = "card") {
-                    SaltSectionTitle("页面跳转与快捷操作")
+                    SaltSectionTitle("页面自动跳转")
                     SaltCard {
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_download,
@@ -830,26 +867,6 @@ internal fun SettingsScreen(
                             checked = autoJumpCompletedOnFinish,
                             onCheckedChange = onAutoJumpCompletedOnFinishChange,
                         )
-                        SaltInsetDivider()
-                        SaltSwitchRow(
-                            iconRes = R.drawable.ic_paste,
-                            title = "解析页快捷悬浮按钮",
-                            subtitle = "一键依次执行粘贴剪贴板链接、解析与下载",
-                            checked = quickFabEnabled,
-                            onCheckedChange = onQuickFabEnabledChange,
-                        )
-                        SaltInsetDivider()
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("快捷操作与回到顶部按钮位置", style = MaterialTheme.typography.titleMedium)
-                            SaltSegmentedControl(
-                                options = listOf("Left" to "左下角", "Center" to "居中", "Right" to "右下角"),
-                                selectedValue = quickFabPosition,
-                                onSelect = onQuickFabPositionChange,
-                            )
-                        }
                     }
                 }
 
@@ -1169,7 +1186,7 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_account,
                             title = "账号与平台会话",
-                            subtitle = if (loggedPlatforms.isEmpty()) "管理 B 站、YouTube、X 与网易云音乐登录状态" else "已登录：${loggedPlatforms.joinToString(" · ")}",
+                            subtitle = if (showSettingsDescriptions) "B 站、YouTube、X 与网易云登录" else null,
                             badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/4",
                             badgeTone = BadgeTone.Success,
                             onClick = { onSubPageChange("Accounts") },
@@ -1177,20 +1194,10 @@ internal fun SettingsScreen(
 
                         SaltInsetDivider()
 
-                        val themeLabel = when (theme) {
-                            "Light" -> "浅色"
-                            "Dark" -> "深色"
-                            else -> "跟随系统"
-                        }
-                        val densityLabel = when (listDensity) {
-                            "Compact" -> "紧凑"
-                            "Comfortable" -> "宽松"
-                            else -> "标准"
-                        }
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_palette,
                             title = "外观与交互动效",
-                            subtitle = "$themeLabel · ${AccentPreset.fromKey(accent).label} · $densityLabel",
+                            subtitle = if (showSettingsDescriptions) "主题配色、密度、动效与悬浮按钮" else null,
                             onClick = { onSubPageChange("Appearance") },
                         )
 
@@ -1199,7 +1206,7 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_folder,
                             title = "下载与存储",
-                            subtitle = "${if (directory == null) "默认存储目录" else "自定义目录"} · 剪贴板${if (detectClipboard) "已开启" else "已关闭"}",
+                            subtitle = if (showSettingsDescriptions) "目录、并发限速、弹幕命名与自动跳转" else null,
                             onClick = { onSubPageChange("Download") },
                         )
 
@@ -1208,7 +1215,7 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_link,
                             title = "网络与代理",
-                            subtitle = networkSettings.mode.label(),
+                            subtitle = if (showSettingsDescriptions) "代理模式与网易云地区 IP" else null,
                             onClick = { onSubPageChange("Network") },
                         )
                     }
@@ -1223,7 +1230,7 @@ internal fun SettingsScreen(
                             SaltItemRow(
                                 iconRes = R.drawable.ic_delete,
                                 title = legacy.removalLabel,
-                                subtitle = "旧版独立扩展已不再需要，点击可卸载清理",
+                                subtitle = if (showSettingsDescriptions) "旧版独立扩展已不再需要，点击可卸载清理" else null,
                                 onClick = { onUninstallLegacy(legacy) },
                             )
                         }
@@ -1236,7 +1243,25 @@ internal fun SettingsScreen(
                         SaltItemRow(
                             iconRes = R.drawable.ic_info,
                             title = "BiliDownload",
-                            subtitle = "Android ${BuildConfig.VERSION_NAME} · 查看支持平台与版本信息",
+                            subtitle = if (showSettingsDescriptions) "支持的平台与开源仓库" else null,
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_chevron_right),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
                             onClick = { onSubPageChange("About") },
                         )
                     }
@@ -1475,7 +1500,7 @@ private fun SettingsSubHeader(title: String, onBack: () -> Unit) {
 private fun SettingsOverviewEntry(
     @DrawableRes iconRes: Int,
     title: String,
-    subtitle: String,
+    subtitle: String?,
     badgeText: String? = null,
     badgeTone: BadgeTone = BadgeTone.Accent,
     onClick: () -> Unit,

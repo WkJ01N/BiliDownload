@@ -234,6 +234,7 @@ class MainActivity : ComponentActivity() {
         var theme by rememberSaveable { mutableStateOf(prefs.getString("theme", "Default")!!) }
         var accent by rememberSaveable { mutableStateOf(prefs.getString("accent", "Pink") ?: "Pink") }
         var listDensity by rememberSaveable { mutableStateOf(prefs.getString("listDensity", "Standard") ?: "Standard") }
+        var showSettingsDescriptions by rememberSaveable { mutableStateOf(prefs.getBoolean("showSettingsDescriptions", false)) }
         var pageAnimStyle by rememberSaveable { mutableStateOf(prefs.getString("pageAnimStyle", "SharedAxis") ?: "SharedAxis") }
         var pageAnimDurationMs by rememberSaveable { mutableIntStateOf(prefs.getInt("pageAnimDurationMs", 340).coerceIn(200, 520)) }
         var pageAnimDamping by rememberSaveable { mutableFloatStateOf(prefs.getFloat("pageAnimDamping", 0.90f).coerceIn(0.72f, 1.0f)) }
@@ -2139,6 +2140,7 @@ class MainActivity : ComponentActivity() {
                                     theme = theme,
                                     accent = accent,
                                     listDensity = listDensity,
+                                    showSettingsDescriptions = showSettingsDescriptions,
                                     pageAnimStyle = pageAnimStyle,
                                     pageAnimDurationMs = pageAnimDurationMs,
                                     pageAnimDamping = pageAnimDamping,
@@ -2210,6 +2212,10 @@ class MainActivity : ComponentActivity() {
                                     onThemeChange = { value -> theme = value; prefs.edit { putString("theme", value) } },
                                     onAccentChange = { value -> accent = value; prefs.edit { putString("accent", value) } },
                                     onListDensityChange = { value -> listDensity = value; prefs.edit { putString("listDensity", value) } },
+                                    onShowSettingsDescriptionsChange = { checked ->
+                                        showSettingsDescriptions = checked
+                                        prefs.edit { putBoolean("showSettingsDescriptions", checked) }
+                                    },
                                     onPageAnimStyleChange = { value -> pageAnimStyle = value; prefs.edit { putString("pageAnimStyle", value) } },
                                     onPageAnimDurationChange = { value -> pageAnimDurationMs = value; prefs.edit { putInt("pageAnimDurationMs", value) } },
                                     onPageAnimDampingChange = { value -> pageAnimDamping = value; prefs.edit { putFloat("pageAnimDamping", value) } },
@@ -2444,8 +2450,13 @@ class MainActivity : ComponentActivity() {
                                     enter togetherWith ExitTransition.None
                                 }
                                 else -> {
-                                    val fadeOutMs = 80
-                                    fadeIn(tween(100, delayMillis = fadeOutMs)) togetherWith fadeOut(tween(fadeOutMs))
+                                    val exit = slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it * 2 / 3 } +
+                                        scaleOut(tween(170, easing = FastOutSlowInEasing), targetScale = 0.95f) +
+                                        fadeOut(tween(150, easing = FastOutSlowInEasing))
+                                    val enter = slideInVertically(tween(240, delayMillis = 70, easing = FastOutSlowInEasing)) { it * 2 / 3 } +
+                                        scaleIn(tween(240, delayMillis = 70, easing = FastOutSlowInEasing), initialScale = 0.95f) +
+                                        fadeIn(tween(200, delayMillis = 70, easing = FastOutSlowInEasing))
+                                    enter togetherWith exit
                                 }
                             }
                             motion.using(null)

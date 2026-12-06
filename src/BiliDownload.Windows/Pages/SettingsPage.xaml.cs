@@ -30,7 +30,7 @@ public sealed partial class SettingsPage : Page
     {
         InitializeComponent();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.1"}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.2"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
         {
             "name" => "默认名称",
