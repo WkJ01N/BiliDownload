@@ -139,11 +139,14 @@ public sealed partial class SettingsPage
             TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
             AutoJumpQueueSwitch.IsOn = settings.AutoJumpToQueueOnDownload;
             AutoJumpCompletedSwitch.IsOn = settings.AutoJumpToCompletedOnFinish;
+            SyncInteractionSettings(settings, animateDescriptions: initialized);
+            ShortcutSettings.RefreshSettings();
             NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
             NetworkProxyAddressBox.Text = settings.EffectiveNetwork.ProxyAddress;
             NetworkRealIpBox.Text = settings.EffectiveNetwork.NeteaseRealIp;
-            NetworkValidationText.Visibility = Visibility.Collapsed;
-            UpdateNetworkProxyAddressRow();
+            var animateNetwork = initialized && selectedTab == 0;
+            SetSettingRowVisibility(NetworkValidationText, false, animateNetwork);
+            UpdateNetworkProxyAddressRow(animate: animateNetwork);
             SyncAccentSwatches();
             UpdateCategoryTabs(animate: false);
             UpdateThemeSegment(animate: false);

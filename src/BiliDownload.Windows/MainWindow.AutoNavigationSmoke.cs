@@ -1,12 +1,40 @@
 using BiliDownload.Core;
 using BiliDownload_Windows.Pages;
 using BiliDownload_Windows.Services;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace BiliDownload_Windows;
 
 public sealed partial class MainWindow
 {
+    private async Task<string> VerifyCachedHomeSettingsSmokeAsync()
+    {
+        var original = App.Services.Settings;
+        try
+        {
+            OpenHome();
+            var home = (HomePage)ContentFrame.Content;
+            OpenSettings();
+            var settings = (SettingsPage)ContentFrame.Content;
+            var fabSwitch = (ToggleSwitch)settings.FindName("ShowHomeQuickFabSwitch");
+            fabSwitch.IsOn = false;
+            App.Services.SaveSettings(App.Services.Settings with { ShortcutParse = "Alt+Enter" });
+            OpenHome();
+            await Task.Delay(80);
+            if (!ReferenceEquals(home, ContentFrame.Content) ||
+                home.FindName("HomeQuickFab") is not Button { Visibility: Visibility.Collapsed } ||
+                ToolTipService.GetToolTip((Button)home.FindName("ParseButton")) is not string tip || !tip.Contains("Alt + Enter"))
+                throw new InvalidOperationException("The cached home page did not apply the changed FAB or shortcut setting.");
+        }
+        finally
+        {
+            App.Services.SaveSettings(original);
+            OpenSettings();
+        }
+        return "Cached home checks passed: FAB visibility and the shortcut tooltip update when returning to the page.";
+    }
+
     private async Task<string> VerifyAutomaticQueueNavigationSmokeAsync(SettingsPage settingsPage)
     {
         var original = App.Services.Settings;

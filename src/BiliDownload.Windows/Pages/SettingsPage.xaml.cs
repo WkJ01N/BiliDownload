@@ -16,6 +16,8 @@ public sealed partial class SettingsPage : Page
     private string selectedAccent = "Pink";
     private string selectedTheme = "Default";
     private string selectedDensity = "Standard";
+    private readonly FrameworkElement[] settingsPanels;
+    private readonly FrameworkElement[][] settingDescriptions;
     private int selectedTab;
     private bool initialized;
     private bool syncingControls;
@@ -29,6 +31,8 @@ public sealed partial class SettingsPage : Page
     public SettingsPage()
     {
         InitializeComponent();
+        settingsPanels = [PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents];
+        settingDescriptions = settingsPanels.Select(panel => FindSettingDescriptions(panel).ToArray()).ToArray();
         var settings = App.Services.Settings;
         VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.2"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
@@ -62,8 +66,6 @@ public sealed partial class SettingsPage : Page
         AutoStartSwitch.IsOn = effectiveAutoStart;
         StartMinimizedSwitch.IsOn = settings.StartMinimizedOnBoot;
         StartMinimizedRow.Visibility = effectiveAutoStart ? Visibility.Visible : Visibility.Collapsed;
-        UpdateAutoStartCaption(effectiveAutoStart);
-
         SyncPortableControls(settings);
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
 
@@ -79,6 +81,7 @@ public sealed partial class SettingsPage : Page
         ActualThemeChanged += (_, _) => RefreshTheme();
         Unloaded += (_, _) =>
         {
+            ShortcutSettings.CancelCapture();
             componentDownload?.Cancel();
             noticeCts?.Cancel();
             neteaseValidation?.Cancel();
@@ -87,46 +90,49 @@ public sealed partial class SettingsPage : Page
         Loaded += async (_, _) =>
         {
             RefreshTheme();
+            UpdateCategoryTabs(animate: false);
             if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
             await RefreshAccountAsync();
             await ValidateNeteaseAsync();
         };
     }
 
-    private void UpdateAutoStartCaption(bool enabled)
+    private void UpdateAutoStartCaption(bool enabled, bool animate = true)
     {
-        if (enabled && StartupManager.IsDisabledByTaskManager())
-        {
-            AutoStartCaption.Text = "已在 Windows 任务管理器中被禁用；重新开关此项可恢复自启。";
-        }
-        else
-        {
-            AutoStartCaption.Text = "登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）";
-        }
+        var disabledByTaskManager = enabled && StartupManager.IsDisabledByTaskManager();
+        AutoStartCaption.Text = disabledByTaskManager
+            ? "已在 Windows 任务管理器中被禁用；重新开关此项可恢复自启。"
+            : "登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）";
+        SetSettingRowVisibility(AutoStartCaption, disabledByTaskManager || ShowSettingDescriptionsSwitch.IsOn, animate);
     }
 
     private void SelectTab(int index, bool animate = true)
     {
-        if (selectedTab == index && animate) return;
-        selectedTab = Math.Clamp(index, 0, 4);
+        index = Math.Clamp(index, 0, settingsPanels.Length - 1);
+        if (selectedTab == index) return;
+        if (selectedTab == 1) ShortcutSettings.CancelCapture();
+        selectedTab = index;
         UpdateCategoryTabs(animate);
-        var panels = new UIElement[] { PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents };
-        for (var i = 0; i < panels.Length; i++)
+        SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: !animate || UiMotion.IsSmokeTest);
+        for (var i = 0; i < settingsPanels.Length; i++)
         {
             if (i == selectedTab)
             {
-                if (animate) UiMotion.AnimateReveal(panels[i], fromOffsetY: 6, durationMs: 180);
-                else panels[i].Visibility = Visibility.Visible;
+                UiMotion.AnimateReveal(settingsPanels[i], fromOffsetY: 6, durationMs: animate ? 180 : 0);
             }
             else
             {
-                panels[i].Visibility = Visibility.Collapsed;
+                UiMotion.AnimateHide(settingsPanels[i], durationMs: 0);
             }
         }
-        if (selectedTab == 1)
+        if (index == 1)
         {
-            UpdateThemeSegment(animate: false);
-            UpdateDensitySegment(animate: false);
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (selectedTab != index || !IsLoaded) return;
+                UpdateThemeSegment(animate: false);
+                UpdateDensitySegment(animate: false);
+            });
         }
         if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
         else danmakuCapabilityCheck?.Cancel();
@@ -140,10 +146,10 @@ public sealed partial class SettingsPage : Page
 
     private void CategorySegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCategoryTabs(animate: false);
 
-    private void UpdateCategoryTabs(bool animate)
+    private void UpdateCategoryTabs(bool animate, bool updatePill = true)
     {
         var buttons = new[] { TabBtnGeneral, TabBtnAppearance, TabBtnAccounts, TabBtnStorage, TabBtnComponents };
-        ApplySegmentVisuals(CategorySegment, CategoryPill, buttons, selectedTab, animate);
+        ApplySegmentVisuals(CategoryPill, buttons, selectedTab, animate, updatePill);
     }
 
     public void SelectXAccount()
@@ -205,6 +211,18 @@ public sealed partial class SettingsPage : Page
 
     private void InstantSetting_Changed(object sender, RoutedEventArgs e)
     {
+        if (!initialized || syncingControls) return;
+        if (ReferenceEquals(sender, ShowSettingDescriptionsSwitch) || ReferenceEquals(sender, ShowHomeQuickFabSwitch))
+        {
+            PersistInstant(s => ReferenceEquals(sender, ShowSettingDescriptionsSwitch)
+                ? s with { ShowSettingDescriptions = ShowSettingDescriptionsSwitch.IsOn }
+                : s with { ShowHomeQuickFab = ShowHomeQuickFabSwitch.IsOn });
+            syncingControls = true;
+            try { SyncInteractionSettings(App.Services.Settings, animateDescriptions: true); }
+            finally { syncingControls = false; }
+            return;
+        }
+
         PersistInstant(s => s with
         {
             DetectOnActivate = DetectSwitch.IsOn,
@@ -214,6 +232,38 @@ public sealed partial class SettingsPage : Page
             StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
         });
     }
+
+    private void SyncInteractionSettings(AppSettings settings, bool animateDescriptions = false)
+    {
+        ShowSettingDescriptionsSwitch.IsOn = settings.ShowSettingDescriptions;
+        ShowHomeQuickFabSwitch.IsOn = settings.ShowHomeQuickFab;
+        UpdateAutoStartCaption(AutoStartSwitch.IsOn, animateDescriptions && selectedTab == 0);
+        for (var i = 0; i < settingDescriptions.Length; i++)
+        {
+            foreach (var description in settingDescriptions[i])
+                SetSettingRowVisibility(description, settings.ShowSettingDescriptions, animateDescriptions && i == selectedTab);
+        }
+    }
+
+    private static IEnumerable<FrameworkElement> FindSettingDescriptions(FrameworkElement element)
+    {
+        if (element.Tag is "SettingsDescription") yield return element;
+        var children = element switch
+        {
+            Panel panel => panel.Children.OfType<FrameworkElement>(),
+            Border { Child: FrameworkElement child } => [child],
+            UserControl { Content: FrameworkElement child } => [child],
+            ContentControl { Content: FrameworkElement child } => [child],
+            _ => [],
+        };
+        foreach (var child in children)
+        {
+            foreach (var description in FindSettingDescriptions(child)) yield return description;
+        }
+    }
+
+    private static void SetSettingRowVisibility(UIElement element, bool visible, bool animate = true) =>
+        UiMotion.SetVisibilityAnimated(element, visible, revealMs: animate ? 180 : 0, hideMs: animate ? 140 : 0);
 
     private void AutoNavigation_Changed(object sender, RoutedEventArgs e)
     {
@@ -226,19 +276,19 @@ public sealed partial class SettingsPage : Page
     private ProxyMode SelectedProxyMode => NetworkProxyModeBox.SelectedValue is string value && Enum.TryParse<ProxyMode>(value, out var mode)
         ? mode : ProxyMode.System;
 
-    private void UpdateNetworkProxyAddressRow() => NetworkProxyAddressRow.Visibility = SelectedProxyMode == ProxyMode.Custom
-        ? Visibility.Visible : Visibility.Collapsed;
+    private void UpdateNetworkProxyAddressRow(bool animate = true) =>
+        SetSettingRowVisibility(NetworkProxyAddressRow, SelectedProxyMode == ProxyMode.Custom, animate);
 
     private void NetworkProxyMode_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!initialized) return;
+        if (!initialized || syncingControls) return;
         UpdateNetworkProxyAddressRow();
-        NetworkValidationText.Visibility = Visibility.Collapsed;
+        SetSettingRowVisibility(NetworkValidationText, false);
     }
 
     private void NetworkInput_Changed(object sender, TextChangedEventArgs e)
     {
-        if (initialized) NetworkValidationText.Visibility = Visibility.Collapsed;
+        if (initialized && !syncingControls) SetSettingRowVisibility(NetworkValidationText, false);
     }
 
     private void SaveNetworkSettings_Click(object sender, RoutedEventArgs e)
@@ -254,7 +304,7 @@ public sealed partial class SettingsPage : Page
         catch (BiliException ex)
         {
             NetworkValidationText.Text = ex.Message;
-            NetworkValidationText.Visibility = Visibility.Visible;
+            SetSettingRowVisibility(NetworkValidationText, true);
             return;
         }
 
@@ -263,13 +313,13 @@ public sealed partial class SettingsPage : Page
             App.Services.SaveSettings(settings with { Network = network });
             NetworkProxyAddressBox.Text = network.ProxyAddress;
             NetworkRealIpBox.Text = network.NeteaseRealIp;
-            NetworkValidationText.Visibility = Visibility.Collapsed;
+            SetSettingRowVisibility(NetworkValidationText, false);
             Show("网络设置已保存", InfoBarSeverity.Success);
         }
         catch (Exception)
         {
             NetworkValidationText.Text = "网络设置保存失败，请检查本地目录权限。";
-            NetworkValidationText.Visibility = Visibility.Visible;
+            SetSettingRowVisibility(NetworkValidationText, true);
         }
     }
 
@@ -309,7 +359,7 @@ public sealed partial class SettingsPage : Page
     private async Task RefreshBiliDanmakuHintAsync()
     {
         danmakuCapabilityCheck?.Cancel();
-        BiliDanmakuComponentButton.Visibility = Visibility.Collapsed;
+        SetSettingRowVisibility(BiliDanmakuComponentButton, false);
         var format = App.Services.Settings.BiliDanmaku;
         var hint = format switch
         {
@@ -317,8 +367,8 @@ public sealed partial class SettingsPage : Page
             BiliDanmakuFormat.BurnMp4 => "需要完整版 FFmpeg。烧录需重新编码，耗时较长。",
             _ => "",
         };
-        BiliDanmakuHint.Text = hint;
-        BiliDanmakuHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (hint.Length > 0) BiliDanmakuHint.Text = hint;
+        SetSettingRowVisibility(BiliDanmakuHint, hint.Length > 0);
         if (hint.Length == 0) return;
 
         using var check = new CancellationTokenSource();
@@ -336,7 +386,7 @@ public sealed partial class SettingsPage : Page
             if (ReferenceEquals(danmakuCapabilityCheck, check)) danmakuCapabilityCheck = null;
         }
         if (!check.IsCancellationRequested && !supported)
-            BiliDanmakuComponentButton.Visibility = Visibility.Visible;
+            SetSettingRowVisibility(BiliDanmakuComponentButton, true);
     }
 
     private void BiliDanmakuComponent_Click(object sender, RoutedEventArgs e) => SelectFullFfmpeg();
@@ -406,9 +456,10 @@ public sealed partial class SettingsPage : Page
     internal void RefreshTheme()
     {
         SyncAccentSwatches();
-        UpdateCategoryTabs(animate: false);
-        UpdateThemeSegment(animate: false);
-        UpdateDensitySegment(animate: false);
+        // Refresh colors without interrupting a pill that is already moving.
+        UpdateCategoryTabs(animate: false, updatePill: false);
+        UpdateThemeSegment(animate: false, updatePill: false);
+        UpdateDensitySegment(animate: false, updatePill: false);
     }
 
     private void AccentSwatch_Click(object sender, RoutedEventArgs e)
@@ -441,18 +492,18 @@ public sealed partial class SettingsPage : Page
         PersistInstant(s => s with { ListDensity = selectedDensity });
     }
 
-    private void UpdateThemeSegment(bool animate)
+    private void UpdateThemeSegment(bool animate, bool updatePill = true)
     {
         var buttons = new[] { ThemeBtnDefault, ThemeBtnLight, ThemeBtnDark };
         var idx = selectedTheme switch { "Light" => 1, "Dark" => 2, _ => 0 };
-        ApplySegmentVisuals(ThemeSegment, ThemePill, buttons, idx, animate);
+        ApplySegmentVisuals(ThemePill, buttons, idx, animate, updatePill);
     }
 
-    private void UpdateDensitySegment(bool animate)
+    private void UpdateDensitySegment(bool animate, bool updatePill = true)
     {
         var buttons = new[] { DensityBtnCompact, DensityBtnStandard, DensityBtnComfortable };
         var idx = selectedDensity switch { "Compact" => 0, "Comfortable" => 2, _ => 1 };
-        ApplySegmentVisuals(DensitySegment, DensityPill, buttons, idx, animate);
+        ApplySegmentVisuals(DensityPill, buttons, idx, animate, updatePill);
     }
 
     private static Brush ResolveThemeBrush(string key)
@@ -470,14 +521,13 @@ public sealed partial class SettingsPage : Page
         return new SolidColorBrush(Microsoft.UI.Colors.Gray);
     }
 
-    private static void ApplySegmentVisuals(Border container, Border pill, Button[] buttons, int selectedIdx, bool animate)
+    private static void ApplySegmentVisuals(Border pill, Button[] buttons, int selectedIdx, bool animate, bool updatePill)
     {
-        var innerWidth = container.ActualWidth - container.Padding.Left - container.Padding.Right;
-        if (innerWidth > 12)
+        if (updatePill && buttons[0].Parent is Grid layout)
         {
-            var gaps = (buttons.Length - 1) * 2.0;
-            var pillWidth = (innerWidth - gaps) / buttons.Length;
-            UiMotion.AnimateSlidePill(pill, selectedIdx * (pillWidth + 2.0), pillWidth, animate);
+            var gap = layout.ColumnSpacing;
+            var pillWidth = (layout.ActualWidth - (buttons.Length - 1) * gap) / buttons.Length;
+            UiMotion.AnimateSlidePill(pill, selectedIdx * (pillWidth + gap), pillWidth, animate);
         }
         var activeBrush = ResolveThemeBrush("SaltAccentSoftForegroundBrush");
         var inactiveBrush = ResolveThemeBrush("RadixSecondaryTextBrush");
@@ -797,8 +847,11 @@ public sealed partial class SettingsPage : Page
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(FfmpegBox.Text)) throw new BiliException("请填写 FFmpeg 程序路径。");
-            UseFfmpeg(FfmpegBox.Text.Trim());
+            var path = FfmpegBox.Text.Trim();
+            if (path.Length == 0) throw new BiliException("请填写 FFmpeg 程序路径。");
+            var changed = App.Services.Settings.FfmpegPath != path;
+            UseFfmpeg(path);
+            if (changed) _ = RefreshBiliDanmakuHintAsync();
             Show("FFmpeg 路径已保存", InfoBarSeverity.Success);
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "FFmpeg 路径保存失败。", InfoBarSeverity.Error); }
@@ -808,28 +861,26 @@ public sealed partial class SettingsPage : Page
     {
         try
         {
-            if (!Path.IsPathFullyQualified(DirectoryBox.Text) || string.IsNullOrWhiteSpace(FfmpegBox.Text)) throw new BiliException("请填写绝对保存路径及 FFmpeg 程序路径。");
-            FileNaming.Validate(NamingTemplate.Text);
-            Directory.CreateDirectory(DirectoryBox.Text);
-            App.Services.SaveSettings(App.Services.Settings with
+            var directory = DirectoryBox.Text.Trim();
+            var ffmpegPath = FfmpegBox.Text.Trim();
+            var template = NamingTemplate.Text;
+            if (!Path.IsPathFullyQualified(directory)) throw new BiliException("请填写绝对保存路径。");
+            if (ffmpegPath.Length == 0) throw new BiliException("请填写 FFmpeg 程序路径。");
+            FileNaming.Validate(template);
+            Directory.CreateDirectory(directory);
+
+            var settings = App.Services.Settings;
+            App.Services.SaveSettings(settings with
             {
-                DownloadDirectory = DirectoryBox.Text.Trim(),
-                FfmpegPath = FfmpegBox.Text.Trim(),
-                DetectOnActivate = DetectSwitch.IsOn,
-                MonitorClipboard = MonitorSwitch.IsOn,
-                Theme = selectedTheme,
-                AutoDownloadOnNotificationClick = AutoDownloadSwitch.IsOn,
-                ExpandRelatedItems = ExpandRelatedSwitch.IsOn,
-                AutoCollectionDirectory = AutoCollectionDirectorySwitch.IsOn,
-                FileNameTemplate = NamingTemplate.Text,
-                XSortByType = XLayout.SelectedIndex == 1,
-                CloseBehavior = CloseBehaviorBox.SelectedValue as string ?? "Ask",
-                AccentColor = selectedAccent,
-                ListDensity = AppSettings.NormalizeListDensity(selectedDensity),
-                AutoStartOnBoot = AutoStartSwitch.IsOn,
-                StartMinimizedOnBoot = StartMinimizedSwitch.IsOn,
+                DownloadDirectory = directory,
+                FfmpegPath = ffmpegPath,
+                FileNameTemplate = template,
             });
-            RefreshComponents(); Show("目录与命名设置已保存", InfoBarSeverity.Success);
+            DirectoryBox.Text = directory;
+            FfmpegBox.Text = ffmpegPath;
+            RefreshComponents();
+            if (settings.FfmpegPath != ffmpegPath) _ = RefreshBiliDanmakuHintAsync();
+            Show("路径与命名设置已保存", InfoBarSeverity.Success);
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "设置保存失败，请检查目录是否可写。", InfoBarSeverity.Error); }
     }

@@ -632,6 +632,9 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.Content is SettingsPage settings)
         {
             details.Add(await VerifyShellSmokeAsync());
+            details.Add(await settings.VerifySettingsSmokeAsync());
+            details.Add(await VerifyCachedHomeSettingsSmokeAsync());
+            settings = (SettingsPage)ContentFrame.Content;
             details.Add(await VerifyAutomaticQueueNavigationSmokeAsync(settings));
         }
         return string.Join("\n", details);
@@ -658,7 +661,7 @@ public sealed partial class MainWindow : Window
         var callback = Root.RegisterPropertyChangedCallback(FrameworkElement.RequestedThemeProperty, (_, _) => themeChanges++);
         try
         {
-            foreach (var palette in ThemeAccentHelper.Presets.Skip(1))
+            foreach (var palette in ThemeAccentHelper.Presets)
             {
                 PreviewAccent(palette.Key);
                 if (!ReferenceEquals(checkedBrush, resources[brushKey]) || checkedBrush.Color != (light ? palette.Light : palette.Dark).Step9)

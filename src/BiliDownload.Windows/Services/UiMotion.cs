@@ -20,9 +20,11 @@ public static class UiMotion
     }
 
     private readonly record struct MotionFrame(double Opacity, double OffsetY, double ScaleX, double ScaleY);
+    private sealed record PillSlide(Storyboard Storyboard, double TargetX, Func<double> Sample);
 
     private static readonly ConditionalWeakTable<UIElement, TokenBox> Tokens = new();
     private static readonly ConditionalWeakTable<Grid, TokenBox> NoticeTokens = new();
+    private static readonly ConditionalWeakTable<Border, PillSlide> PillSlides = new();
 
     public static bool IsSmokeTest { get; set; }
 
@@ -216,28 +218,53 @@ public static class UiMotion
     public static void AnimateSlidePill(Border pill, double targetX, double targetWidth, bool animate, int durationMs = 230)
     {
         if (targetWidth <= 0) return;
-        pill.Width = targetWidth;
-        var transform = pill.RenderTransform as TranslateTransform ?? new TranslateTransform();
-        pill.RenderTransform = transform;
-
-        if (!animate || IsSmokeTest || durationMs <= 0)
-        {
-            transform.X = targetX;
+        if (PillSlides.TryGetValue(pill, out var previous) && previous.TargetX == targetX && pill.Width == targetWidth)
             return;
+        pill.Width = targetWidth;
+        if (pill.RenderTransform is not TranslateTransform transform)
+        {
+            transform = new TranslateTransform();
+            pill.RenderTransform = transform;
         }
 
+        var from = previous?.Sample() ?? transform.X;
+        if (previous != null)
+        {
+            PillSlides.Remove(pill);
+            previous.Storyboard.Stop();
+        }
+        transform.X = targetX;
+        if (!animate || IsSmokeTest || durationMs <= 0 || from == targetX) return;
+
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var sb = new Storyboard();
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
         var slide = new DoubleAnimation
         {
+            From = from,
             To = targetX,
             Duration = TimeSpan.FromMilliseconds(durationMs),
             EasingFunction = ease,
         };
         Storyboard.SetTarget(slide, transform);
-        Storyboard.SetTargetProperty(slide, "X");
-        sb.Children.Add(slide);
-        sb.Begin();
+        Storyboard.SetTargetProperty(slide, nameof(TranslateTransform.X));
+        storyboard.Children.Add(slide);
+        var motion = new PillSlide(storyboard, targetX, () =>
+        {
+            var elapsed = (TimeSpan?)storyboard.GetCurrentTime() ?? TimeSpan.Zero;
+            return Lerp(from, targetX, ease.Ease(Math.Clamp(elapsed.TotalMilliseconds / durationMs, 0, 1)));
+        });
+        PillSlides.Add(pill, motion);
+        storyboard.Completed += (_, _) =>
+        {
+            if (PillSlides.TryGetValue(pill, out var current) && ReferenceEquals(current, motion))
+                PillSlides.Remove(pill);
+        };
+        try { storyboard.Begin(); }
+        catch (Exception ex)
+        {
+            PillSlides.Remove(pill);
+            Debug.WriteLine($"Segment animation failed: {ex.GetType().Name}");
+        }
     }
 
     public static void AnimateScalePulse(UIElement element)

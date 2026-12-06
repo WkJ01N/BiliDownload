@@ -346,6 +346,7 @@ public sealed partial class HomePage : Page
         }
         if (resolvedItems.Length > 0) RefreshNames();
         UpdateClearVisibility();
+        RefreshQuickActions();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e) => CancelPending();

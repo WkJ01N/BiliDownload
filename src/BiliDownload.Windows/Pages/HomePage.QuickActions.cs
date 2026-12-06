@@ -1,14 +1,11 @@
 using BiliDownload.Core;
 using BiliDownload_Windows.Services;
-using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.System;
-using Windows.UI.Core;
 
 namespace BiliDownload_Windows.Pages;
 
@@ -33,13 +30,13 @@ public sealed partial class HomePage
         Loaded += (_, _) =>
         {
             homeShortcutRoot = App.Main?.Content as UIElement;
-            homeShortcutRoot?.AddHandler(UIElement.KeyDownEvent, homeShortcutHandler, handledEventsToo: true);
+            homeShortcutRoot?.AddHandler(UIElement.PreviewKeyDownEvent, homeShortcutHandler, handledEventsToo: true);
             AttachHomeScrollViewer();
             RefreshQuickActions();
         };
         Unloaded += (_, _) =>
         {
-            homeShortcutRoot?.RemoveHandler(UIElement.KeyDownEvent, homeShortcutHandler);
+            homeShortcutRoot?.RemoveHandler(UIElement.PreviewKeyDownEvent, homeShortcutHandler);
             homeShortcutRoot = null;
             if (homeScrollViewer != null) homeScrollViewer.ViewChanged -= HomeScroll_ViewChanged;
             homeScrollViewer = null;
@@ -219,16 +216,10 @@ public sealed partial class HomePage
 
     private async void HomeShortcut_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (!CanUseHomeCommands()) return;
-
-        var control = IsKeyDown(VirtualKey.Control);
-        var alt = IsKeyDown(VirtualKey.Menu);
-        if ((!control && !alt) || IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows) || KeyName(e.Key) is not { } key) return;
-        var shift = IsKeyDown(VirtualKey.Shift);
+        if (!CanUseHomeCommands() || !DesktopShortcutInput.TryRead(e.Key, out var shortcut)) return;
         var settings = App.Services.Settings;
 
-        bool Matches(string? value) => DesktopShortcut.TryParse(value, out var binding) &&
-            binding.Ctrl == control && binding.Alt == alt && binding.Shift == shift && binding.Key == key;
+        bool Matches(string? value) => DesktopShortcut.TryParse(value, out var binding) && binding == shortcut;
         var paste = Matches(settings.ShortcutPasteAndParse);
         var parse = Matches(settings.ShortcutParse);
         var download = Matches(settings.ShortcutDownload);
@@ -239,32 +230,5 @@ public sealed partial class HomePage
             await RunQuickActionAsync(paste ? QuickAction.Paste : parse ? QuickAction.Parse : QuickAction.Download, parseAfterPaste: paste);
     }
 
-    private static bool HasShortcutModifiers() => IsKeyDown(VirtualKey.Control) || IsKeyDown(VirtualKey.Menu) ||
-        IsKeyDown(VirtualKey.Shift) || IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows);
-
-    private static bool IsKeyDown(VirtualKey key) =>
-        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
-
-    private static string? KeyName(VirtualKey key) => key switch
-    {
-        >= VirtualKey.A and <= VirtualKey.Z or >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((char)key).ToString(),
-        >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9 => ((char)('0' + (int)key - (int)VirtualKey.NumberPad0)).ToString(),
-        >= VirtualKey.F1 and <= VirtualKey.F24 => $"F{(int)key - (int)VirtualKey.F1 + 1}",
-        VirtualKey.Enter => "Enter",
-        VirtualKey.Space => "Space",
-        VirtualKey.Escape => "Escape",
-        VirtualKey.Tab => "Tab",
-        VirtualKey.Back => "Backspace",
-        VirtualKey.Delete => "Delete",
-        VirtualKey.Insert => "Insert",
-        VirtualKey.Home => "Home",
-        VirtualKey.End => "End",
-        VirtualKey.PageUp => "PageUp",
-        VirtualKey.PageDown => "PageDown",
-        VirtualKey.Up => "Up",
-        VirtualKey.Down => "Down",
-        VirtualKey.Left => "Left",
-        VirtualKey.Right => "Right",
-        _ => null
-    };
+    private static bool HasShortcutModifiers() => DesktopShortcutInput.HasModifiers;
 }

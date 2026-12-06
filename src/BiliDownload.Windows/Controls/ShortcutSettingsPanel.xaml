@@ -1,0 +1,52 @@
+<UserControl
+    x:Class="BiliDownload_Windows.Controls.ShortcutSettingsPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    PreviewKeyDown="Recording_PreviewKeyDown">
+  <StackPanel>
+    <TextBlock Text="桌面快捷键自定义" Style="{StaticResource SaltSectionTitleStyle}"/>
+    <Border Style="{StaticResource SaltGroupCardStyle}">
+      <StackPanel>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14" Padding="18,13">
+          <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+            <FontIcon Glyph="&#xE77F;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+          </Border>
+          <TextBlock Grid.Column="1" Text="一键粘贴并解析" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          <Button x:Name="PasteAndParseShortcut" Grid.Column="2" MinWidth="120" VerticalAlignment="Center"
+                  Style="{StaticResource SaltTonalButtonStyle}" Click="Shortcut_Click" LostFocus="Shortcut_LostFocus"
+                  AutomationProperties.AutomationId="ShortcutPasteAndParse"/>
+        </Grid>
+        <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14" Padding="18,13">
+          <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+            <FontIcon Glyph="&#xE721;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+          </Border>
+          <TextBlock Grid.Column="1" Text="解析当前链接" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          <Button x:Name="ParseShortcut" Grid.Column="2" MinWidth="120" VerticalAlignment="Center"
+                  Style="{StaticResource SaltTonalButtonStyle}" Click="Shortcut_Click" LostFocus="Shortcut_LostFocus"
+                  AutomationProperties.AutomationId="ShortcutParse"/>
+        </Grid>
+        <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14" Padding="18,13">
+          <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+            <FontIcon Glyph="&#xE896;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+          </Border>
+          <TextBlock Grid.Column="1" Text="下载当前选中项" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          <Button x:Name="DownloadShortcut" Grid.Column="2" MinWidth="120" VerticalAlignment="Center"
+                  Style="{StaticResource SaltTonalButtonStyle}" Click="Shortcut_Click" LostFocus="Shortcut_LostFocus"
+                  AutomationProperties.AutomationId="ShortcutDownload"/>
+        </Grid>
+        <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+        <StackPanel Padding="18,13" Spacing="8">
+          <TextBlock x:Name="RecordingPrompt" Text="请按下新的组合键…（Esc 取消）" Style="{StaticResource SaltCaptionStyle}"
+                     TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+          <TextBlock x:Name="ShortcutError" Style="{StaticResource SaltCaptionStyle}"
+                     Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+          <Button Content="恢复默认快捷键" HorizontalAlignment="Right" Style="{StaticResource SaltTonalButtonStyle}"
+                  Click="ResetShortcuts_Click" AutomationProperties.AutomationId="ResetDesktopShortcuts"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </StackPanel>
+</UserControl>
