@@ -76,6 +76,7 @@ public sealed partial class SettingsPage : Page
         RefreshNeteaseAccount();
 
         initialized = true;
+        ActualThemeChanged += (_, _) => RefreshTheme();
         Unloaded += (_, _) =>
         {
             componentDownload?.Cancel();
@@ -85,6 +86,7 @@ public sealed partial class SettingsPage : Page
         };
         Loaded += async (_, _) =>
         {
+            RefreshTheme();
             if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
             await RefreshAccountAsync();
             await ValidateNeteaseAsync();
@@ -393,16 +395,20 @@ public sealed partial class SettingsPage : Page
         AccentLabel.Text = ThemeAccentHelper.Resolve(selectedAccent).Label;
     }
 
+    internal void RefreshTheme()
+    {
+        SyncAccentSwatches();
+        UpdateCategoryTabs(animate: false);
+        UpdateThemeSegment(animate: false);
+        UpdateDensitySegment(animate: false);
+    }
+
     private void AccentSwatch_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.Tag is not string key) return;
         selectedAccent = ThemeAccentHelper.Resolve(key).Key;
-        SyncAccentSwatches();
         UiMotion.AnimateScalePulse(btn);
         App.Main.PreviewAccent(selectedAccent);
-        UpdateCategoryTabs(animate: false);
-        UpdateThemeSegment(animate: false);
-        UpdateDensitySegment(animate: false);
         PersistInstant(s => s with { AccentColor = selectedAccent });
     }
 
@@ -416,10 +422,6 @@ public sealed partial class SettingsPage : Page
         UpdateThemeSegment(animate: true);
         if (!initialized) return;
         App.Main.PreviewTheme(themeKey);
-        SyncAccentSwatches();
-        UpdateCategoryTabs(animate: false);
-        UpdateThemeSegment(animate: false);
-        UpdateDensitySegment(animate: false);
         PersistInstant(s => s with { Theme = selectedTheme });
     }
 

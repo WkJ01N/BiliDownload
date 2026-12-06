@@ -6,6 +6,8 @@ namespace BiliDownload.Core;
 
 public sealed partial class BiliClient : IMediaService, IDisposable
 {
+    internal sealed class RequestTimeoutException() : BiliException("连接超时，请重试。");
+
     public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
     public CookieContainer Cookies { get; } = new();
     public SessionState SessionState { get; private set; } = SessionState.Guest;
@@ -33,7 +35,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     private async Task<JsonElement> ApiAsync(string url, Uri? referer, CancellationToken ct) {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct); budget.CancelAfter(TimeSpan.FromSeconds(12));
         try { return await ApiRequestAsync(url, referer, budget.Token); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new BiliException("连接超时，请重试。"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new RequestTimeoutException(); }
     }
     private async Task<JsonElement> ApiRequestAsync(string url, Uri? referer, CancellationToken ct) {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);

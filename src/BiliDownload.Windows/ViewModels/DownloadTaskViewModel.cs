@@ -10,6 +10,8 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 {
     private bool isSelected;
     private bool selectionMode;
+    private string? coverUrl;
+    private BitmapImage? coverImage;
 
     public DownloadTaskData Data { get; private set; } = data;
     public MediaItem Item => Data.Item;
@@ -170,9 +172,13 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     {
         get
         {
-            if (string.IsNullOrWhiteSpace(Item.Cover)) return null;
-            var normalized = Item.Cover.StartsWith("//", StringComparison.Ordinal) ? "https:" + Item.Cover : Item.Cover;
-            return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
+            var url = Item.Cover;
+            if (string.Equals(url, coverUrl, StringComparison.Ordinal)) return coverImage;
+
+            coverUrl = url;
+            if (string.IsNullOrWhiteSpace(url)) return coverImage = null;
+            var normalized = url.StartsWith("//", StringComparison.Ordinal) ? "https:" + url : url;
+            return coverImage = Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
         }
     }
 
@@ -261,7 +267,12 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         PropertyChanged?.Invoke(this, new(nameof(MissingFileVisibility)));
     }
 
-    public void RefreshTheme() => PropertyChanged?.Invoke(this, new(null));
+    public void RefreshTheme()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(StateBadgeBackground)));
+        PropertyChanged?.Invoke(this, new(nameof(StateBadgeForeground)));
+        PropertyChanged?.Invoke(this, new(nameof(MessageForeground)));
+    }
     public void RefreshDensity() => PropertyChanged?.Invoke(this, new(null));
 
     private static Brush ResolveBrush(string key)

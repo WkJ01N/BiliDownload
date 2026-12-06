@@ -6,7 +6,8 @@ namespace BiliDownload.Core;
 
 public sealed class PortableBackup
 {
-    private const int SchemaVersion = 1;
+    private const int SharedSchemaVersion = 1;
+    private const int UiPreferencesSchemaVersion = 2;
     private const int MaxJsonBytes = 5 * 1024 * 1024;
     private const int MaxLinksPerGroup = 1000;
     private const int MaxTemplateLength = 256;
@@ -39,7 +40,13 @@ public sealed class PortableBackup
         CompletedLinks = Array.AsReadOnly(document.Links.Completed);
     }
 
-    public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks)
+    public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks) =>
+        Create(settings, tasks, includeUiPreferences: false);
+
+    /// <summary>
+    /// Includes the UI preferences in a version 2 backup when requested. Older clients read the shared version 1 format.
+    /// </summary>
+    public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks, bool includeUiPreferences)
     {
         var network = settings.EffectiveNetwork.RecoverStoredSettings();
         if (network.ProxyAddress.Length > MaxProxyLength)
@@ -54,7 +61,9 @@ public sealed class PortableBackup
                 settings.SaveNeteaseLyrics, settings.EmbedNeteaseLyrics, settings.DownloadVideoSubtitles,
                 Enum.IsDefined(settings.BiliDanmaku) ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled),
                 AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
-                AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)));
+                AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)),
+            includeUiPreferences ? new(settings.AutoJumpToQueueOnDownload, settings.AutoJumpToCompletedOnFinish,
+                settings.ShowSettingDescriptions, settings.ShowHomeQuickFab) : null);
 
         var pending = new List<string>();
         var completed = new List<string>();
@@ -70,7 +79,8 @@ public sealed class PortableBackup
             }
             else if (pending.Count < MaxLinksPerGroup && pendingSeen.Add(source)) pending.Add(source);
         }
-        return new(new(SchemaVersion, preferences, new(pending.ToArray(), completed.ToArray())), network);
+        var version = includeUiPreferences ? UiPreferencesSchemaVersion : SharedSchemaVersion;
+        return new(new(version, preferences, new(pending.ToArray(), completed.ToArray())), network);
     }
 
     public Task WriteAsync(Stream output, CancellationToken ct = default) =>
@@ -88,10 +98,14 @@ public sealed class PortableBackup
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var version) ||
                 version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number))
                 throw new InvalidDataException(InvalidFormat);
-            if (number != SchemaVersion) throw new InvalidDataException("此配置与清单文件的版本不受支持。");
+            if (number is not (SharedSchemaVersion or UiPreferencesSchemaVersion))
+                throw new InvalidDataException("此配置与清单文件的版本不受支持。");
 
             var document = root.Deserialize<BackupDocument>(JsonOptions) ?? throw new InvalidDataException(InvalidFormat);
             var settings = document.Settings;
+            var hasUi = root.GetProperty("settings").TryGetProperty("ui", out _);
+            if (number == UiPreferencesSchemaVersion ? settings.Ui is null : hasUi)
+                throw new InvalidDataException(InvalidFormat);
             if (settings.Theme is not ("Default" or "Light" or "Dark") || !AccentColors.Contains(settings.AccentColor) ||
                 settings.ListDensity != AppSettings.NormalizeListDensity(settings.ListDensity) ||
                 !IsTemplateValid(settings.FileNameTemplate) ||
@@ -131,7 +145,11 @@ public sealed class PortableBackup
             DownloadVideoSubtitles = downloads.DownloadVideoSubtitles,
             BiliDanmaku = Enum.Parse<BiliDanmakuFormat>(downloads.BiliDanmaku),
             ConcurrentDownloads = downloads.ConcurrentDownloads,
-            TaskSpeedLimitKbPerSecond = downloads.TaskSpeedLimitKbPerSecond
+            TaskSpeedLimitKbPerSecond = downloads.TaskSpeedLimitKbPerSecond,
+            AutoJumpToQueueOnDownload = settings.Ui?.AutoJumpToQueueOnDownload ?? current.AutoJumpToQueueOnDownload,
+            AutoJumpToCompletedOnFinish = settings.Ui?.AutoJumpToCompletedOnFinish ?? current.AutoJumpToCompletedOnFinish,
+            ShowSettingDescriptions = settings.Ui?.ShowSettingDescriptions ?? current.ShowSettingDescriptions,
+            ShowHomeQuickFab = settings.Ui?.ShowHomeQuickFab ?? current.ShowHomeQuickFab
         };
     }
 
@@ -169,10 +187,13 @@ public sealed class PortableBackup
     // This wire model is the complete export allowlist. Do not serialize AppSettings or download task records.
     private sealed record BackupDocument(int SchemaVersion, Preferences Settings, LinkGroups Links);
     private sealed record Preferences(string Theme, string AccentColor, string ListDensity, string FileNameTemplate,
-        NetworkPreferences Network, DownloadPreferences Downloads);
+        NetworkPreferences Network, DownloadPreferences Downloads,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] UiPreferences? Ui = null);
     private sealed record NetworkPreferences(string Mode, string ProxyAddress, string NeteaseRealIp);
     private sealed record DownloadPreferences(bool ExpandRelatedItems, bool AutoCollectionDirectory, bool XSortByType,
         bool SaveNeteaseLyrics, bool EmbedNeteaseLyrics, bool DownloadVideoSubtitles, string BiliDanmaku,
         int ConcurrentDownloads, int TaskSpeedLimitKbPerSecond);
+    private sealed record UiPreferences(bool AutoJumpToQueueOnDownload, bool AutoJumpToCompletedOnFinish,
+        bool ShowSettingDescriptions, bool ShowHomeQuickFab);
     private sealed record LinkGroups(string[] Pending, string[] Completed);
 }

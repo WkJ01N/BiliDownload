@@ -49,7 +49,11 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     bool AutoDownloadOnNotificationClick = true, bool ExpandRelatedItems = false, int ClipboardBehaviorVersion = 0, string FileNameTemplate = "{name}", string CloseBehavior = "Ask", bool XSortByType = false, string AccentColor = "Pink", string ListDensity = "Standard", string LastParsedInput = "", bool AutoStartOnBoot = false, bool StartMinimizedOnBoot = true,
     bool SaveNeteaseLyrics = false, bool EmbedNeteaseLyrics = false, bool DownloadVideoSubtitles = false,
     int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0, bool AutoCollectionDirectory = false,
-    NetworkSettings? Network = null, BiliDanmakuFormat BiliDanmaku = BiliDanmakuFormat.Disabled)
+    NetworkSettings? Network = null, BiliDanmakuFormat BiliDanmaku = BiliDanmakuFormat.Disabled,
+    bool AutoJumpToQueueOnDownload = false, bool AutoJumpToCompletedOnFinish = false,
+    bool ShowSettingDescriptions = true, bool ShowHomeQuickFab = true,
+    string ShortcutPasteAndParse = DesktopShortcut.DefaultPasteAndParse, string ShortcutParse = DesktopShortcut.DefaultParse,
+    string ShortcutDownload = DesktopShortcut.DefaultDownload)
 {
     [JsonIgnore]
     public NetworkSettings EffectiveNetwork => Network ?? NetworkSettings.Default;

@@ -205,8 +205,18 @@ public sealed partial class HomePage : Page
     public sealed class ResultRow(MediaItem item, string fileName) : System.ComponentModel.INotifyPropertyChanged
     {
         public MediaItem Item { get; } = item;
+        private Lazy<BitmapImage?> coverImage = new(() => CreateCoverImage(item.Cover));
         private string name = fileName;
-        public string FileName { get => name; set { name = value; PropertyChanged?.Invoke(this, new(nameof(FileName))); } }
+        public string FileName
+        {
+            get => name;
+            set
+            {
+                if (name == value) return;
+                name = value;
+                PropertyChanged?.Invoke(this, new(nameof(FileName)));
+            }
+        }
         private Visibility audioVisibility = Visibility.Collapsed;
         public Visibility GifVisibility => Item.X?.Kind == "gif" ? Visibility.Visible : Visibility.Collapsed;
         private string gifLabel = "动图格式：原始 MP4";
@@ -256,22 +266,44 @@ public sealed partial class HomePage : Page
                 _ => "投稿"
             }
         };
-        public BitmapImage? CoverImage
+        public BitmapImage? CoverImage => coverImage.Value;
+
+        private static BitmapImage? CreateCoverImage(string? url)
         {
-            get
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            var normalized = url.StartsWith("//", StringComparison.Ordinal) ? "https:" + url : url;
+            return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
+        }
+
+        internal ResultRow WithUpdatedItem(MediaItem value, string updatedName)
+        {
+            if (Item == value)
             {
-                if (string.IsNullOrWhiteSpace(Item.Cover)) return null;
-                var normalized = Item.Cover.StartsWith("//", StringComparison.Ordinal) ? "https:" + Item.Cover : Item.Cover;
-                return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
+                FileName = updatedName;
+                return this;
             }
+
+            var replacement = new ResultRow(value, updatedName);
+            if (string.Equals(Item.Cover, value.Cover, StringComparison.Ordinal)) replacement.coverImage = coverImage;
+            return replacement;
         }
     }
 
     private void RefreshNames()
     {
+        var previousRows = Results.Items.Cast<ResultRow>().ToArray();
+        var previousById = new Dictionary<string, ResultRow>(StringComparer.Ordinal);
+        foreach (var row in previousRows) previousById.TryAdd(row.Id, row);
+        var rows = resolvedItems.Select(item =>
+        {
+            var name = NameFor(item);
+            return previousById.Remove(item.Id, out var row) ? row.WithUpdatedItem(item, name) : new ResultRow(item, name);
+        }).ToArray();
+        if (previousRows.SequenceEqual(rows)) return;
+
         var ids = Results.SelectedItems.Cast<ResultRow>().Select(r => r.Id).ToHashSet();
-        Results.ItemsSource = resolvedItems.Select(i => new ResultRow(i, NameFor(i))).ToArray();
-        foreach (var row in Results.Items.Cast<ResultRow>().Where(r => ids.Contains(r.Id))) Results.SelectedItems.Add(row);
+        Results.ItemsSource = rows;
+        foreach (var row in rows.Where(r => ids.Contains(r.Id))) Results.SelectedItems.Add(row);
     }
 
     private async void Rename_Click(object sender, RoutedEventArgs e)

@@ -88,7 +88,12 @@ public sealed partial class QueuePage : Page
             fileCheckLifetime?.Dispose();
             fileCheckLifetime = null;
         };
-        ActualThemeChanged += (_, _) => { foreach (var row in rows) row.RefreshTheme(); };
+        ActualThemeChanged += (_, _) => RefreshTheme();
+    }
+
+    internal void RefreshTheme()
+    {
+        foreach (var row in rows) row.RefreshTheme();
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)

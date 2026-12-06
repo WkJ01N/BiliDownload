@@ -12,7 +12,7 @@
       <Setter Property="FontSize" Value="12"/>
     </Style>
   </Page.Resources>
-  <Grid Padding="24,14,24,20" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
+  <Grid Padding="24,14,24,0" RowSpacing="12" MaxWidth="980" HorizontalAlignment="Stretch">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -21,7 +21,7 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <Grid ColumnSpacing="12" Margin="0,0,0,4">
+    <Grid MinHeight="40" ColumnSpacing="12">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
@@ -102,7 +102,7 @@
       </StackPanel>
     </Border>
 
-    <ListView x:Name="Tasks" Grid.Row="4" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick"
+    <ListView x:Name="Tasks" Grid.Row="4" Padding="0,0,0,18" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick"
               ContainerContentChanging="TaskContainer_Changing" HorizontalContentAlignment="Stretch">
       <ListView.ItemContainerTransitions>
         <TransitionCollection>

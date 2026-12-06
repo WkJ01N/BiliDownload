@@ -1,5 +1,8 @@
-using System.Threading.Channels;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading.Channels;
 
 namespace BiliDownload.Core;
 
@@ -29,6 +32,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     private int activeWorkers;
     private readonly Task[] workers;
     public event Action? Changed;
+    /// <summary>Raised on a queue worker after a completed download has been published and saved.</summary>
+    public event Action<DownloadTaskData>? TaskCompleted;
 
     public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null,
         Func<AppSettings>? settings = null)
@@ -282,17 +287,28 @@ public sealed class DownloadQueue : IAsyncDisposable
     private async Task UpdateAsync(Guid id, int revision, Func<DownloadTaskData, DownloadTaskData> update, bool persist = true)
     {
         DownloadTaskData data;
+        bool completed;
         lock (sync)
         {
-            if (revisions[id] != revision || !tasks.ContainsKey(id)) return;
-            data = update(tasks[id]);
+            if (revisions[id] != revision || !tasks.TryGetValue(id, out var previous)) return;
+            data = update(previous);
             if (data.State != DownloadState.Downloading && data.Transfer != null) data = data with { Transfer = null };
             tasks[id] = data;
             // Serialize persistent state transitions before a newer pause/resume can be persisted.
             if (persist) store.SaveAsync(data).GetAwaiter().GetResult();
+            completed = persist && previous.State != DownloadState.Completed && data.State == DownloadState.Completed;
             if (data.State is DownloadState.Completed or DownloadState.Failed) WakeDocuments(id);
         }
-        Changed?.Invoke(); await Task.CompletedTask;
+        Changed?.Invoke();
+        if (completed && TaskCompleted is { } handlers)
+        {
+            foreach (Action<DownloadTaskData> handler in handlers.GetInvocationList())
+            {
+                try { handler(data); }
+                catch (Exception ex) { Trace.TraceError("Download completion listener failed ({0}).", ex.GetType().Name); }
+            }
+        }
+        await Task.CompletedTask;
     }
 
     private void UpdateTransfer(Guid id, int revision, DownloadTelemetry transfer)
@@ -417,9 +433,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         {
                             try
                             {
-                                var plan = item.AudioOutput is { } audio
-                                    ? await (media as IAudioPlanSource ?? throw new BiliException("当前来源未提供音轨。")).AudioPlanAsync(item.Item, audio, ct)
-                                    : await media.GetPlanAsync(item.Item, item.Quality, ct);
+                                var plan = await GetBiliPlanAsync(item, ct);
                                 actualQuality = plan.Variant.Quality;
                                 var parts = plan.Video.Concat(plan.Audio is { } a ? [a] : []).ToArray();
                                 var files = new List<string>(); videoFiles = files; audioFile = null;
@@ -441,7 +455,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                                 }
                                 break;
                             }
-                            catch (Exception ex) when (attempt < 2 && (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested))
+                            catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested && IsNetworkFailure(ex))
                             {
                                 await UpdateAsync(id, revision, t => t with { Message = "连接中断，重新获取地址后重试" });
                                 await Task.Delay(TimeSpan.FromSeconds(2 << attempt), ct);
@@ -521,12 +535,15 @@ public sealed class DownloadQueue : IAsyncDisposable
                         // Only this task's generated cache is removed; user output is never deleted.
                         try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                     }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                    catch (Exception ex) when (token.IsCancellationRequested && IsNetworkFailure(ex)) { }
                     catch (Exception ex)
                     {
-                        var message = ex is BiliException ? ex.Message : ex is IOException ? "文件写入失败，请检查空间和目录权限。" :
-                            ex is HttpRequestException ? "网络请求失败，可稍后重试。" : "下载失败，请重试或检查源视频是否仍可播放。";
-                        await UpdateAsync(id, revision, t => t with { State = DownloadState.Failed, Message = message, FailureKind = (ex as BiliException)?.Kind });
+                        await UpdateAsync(id, revision, t => t with
+                        {
+                            State = DownloadState.Failed,
+                            Message = FailureMessage(ex),
+                            FailureKind = (ex as BiliException)?.Kind,
+                        });
                     }
                     finally
                     {
@@ -551,6 +568,41 @@ public sealed class DownloadQueue : IAsyncDisposable
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
     }
+
+    private async Task<DownloadPlan> GetBiliPlanAsync(DownloadTaskData task, CancellationToken ct)
+    {
+        try
+        {
+            return task.AudioOutput is { } audio
+                ? await (media as IAudioPlanSource ?? throw new BiliException("当前来源未提供音轨。")).AudioPlanAsync(task.Item, audio, ct)
+                : await media.GetPlanAsync(task.Item, task.Quality, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new BiliException("B 站暂时限制了当前请求，请稍后重试。", BiliErrorKind.RequestRestricted, httpStatus: 412);
+        }
+        catch (IOException ex) when (ex is not MediaTransferException)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new MediaTransferException("获取媒体地址时网络连接中断，请重试。", ex);
+        }
+    }
+
+    private static bool IsNetworkFailure(Exception ex) => ex is HttpRequestException or MediaTransferException or HttpIOException
+        or SocketException or OperationCanceledException or BiliClient.RequestTimeoutException
+        or IOException { InnerException: SocketException or HttpRequestException or HttpIOException };
+
+    private static string FailureMessage(Exception ex) => ex switch
+    {
+        BiliException or MediaTransferException => ex.Message,
+        OperationCanceledException => "网络请求超时，请重试。",
+        HttpRequestException { StatusCode: { } status } => $"网络请求失败（HTTP {(int)status}），请重试。",
+        HttpRequestException => "网络请求失败，可稍后重试。",
+        _ when IsNetworkFailure(ex) => "下载连接中断，请重试。",
+        IOException or UnauthorizedAccessException => "文件写入失败，请检查空间和目录权限。",
+        _ => "下载失败，请重试或检查源视频是否仍可播放。",
+    };
 
     private sealed record DownloadSidecar(string Extension, byte[] Content);
 

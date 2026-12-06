@@ -166,7 +166,9 @@ public sealed class CoreTests
                 var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new StringContent("X") };
                 response.Content.Headers.ContentRange = new ContentRangeHeaderValue(4, 4, 5); return response;
             }));
-            await Assert.ThrowsAsync<BiliException>(() => downloader.DownloadPartAsync(new("v", "https://cdn.example/video", []), Path.Combine(dir, "v"), _ => { }, default));
+            var error = await Assert.ThrowsAsync<MediaTransferException>(() => downloader.DownloadPartAsync(
+                new("v", "https://cdn.example/video", []), Path.Combine(dir, "v"), _ => { }, default));
+            Assert.Contains("断点范围", error.Message);
         }
         finally { Directory.Delete(dir, true); }
     }

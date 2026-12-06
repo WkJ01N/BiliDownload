@@ -61,73 +61,107 @@ public static class ThemeAccentHelper
 
     private static void UpdateDictionary(ResourceDictionary dict, AccentSteps s, bool isLight)
     {
-        SetBrush(dict, "AccentFillColorDefaultBrush", s.Step9);
-        SetBrush(dict, "AccentFillColorSecondaryBrush", s.Step10);
-        SetBrush(dict, "AccentFillColorTertiaryBrush", s.Step10);
-        SetBrush(dict, "AccentTextFillColorPrimaryBrush", s.Step11);
-        SetBrush(dict, "AccentTextFillColorSecondaryBrush", s.Step11);
-        SetBrush(dict, "AccentTextFillColorTertiaryBrush", s.Step11);
-        SetBrush(dict, "ControlStrokeColorOnAccentDefaultBrush", s.Step9);
-        SetBrush(dict, "ControlStrokeColorOnAccentSecondaryBrush", s.Step10);
-        SetBrush(dict, "TextOnAccentFillColorPrimaryBrush", s.OnAccent);
-        SetBrush(dict, "TextOnAccentFillColorSecondaryBrush", s.OnAccent);
+        // WinUI templates may already hold these brushes, so their identities must survive a palette change.
+        SetBrushes(dict, s.Step9,
+            "AccentFillColorDefaultBrush", "ControlStrokeColorOnAccentDefaultBrush", "AccentButtonBackground",
+            "ToggleButtonBackgroundChecked", "ToggleSwitchFillOn", "ToggleSwitchStrokeOn",
+            "CheckBoxCheckBackgroundFillChecked", "CheckBoxCheckBackgroundStrokeChecked",
+            "CheckBoxCheckBackgroundFillIndeterminate", "CheckBoxCheckBackgroundStrokeIndeterminate",
+            "SliderThumbBackground", "SliderTrackValueFill",
+            "RadioButtonOuterEllipseCheckedFill", "RadioButtonOuterEllipseCheckedStroke",
+            "NavigationViewSelectionIndicatorForeground", "PivotHeaderItemSelectedPipeFill",
+            "ListViewItemSelectionIndicatorBrush", "ListViewItemSelectionIndicatorPointerOverBrush",
+            "ListViewItemSelectionIndicatorPressedBrush", "ListViewItemCheckBoxSelectedBrush",
+            "ListViewItemMultiArrangeOverlayTextBackground", "GridViewItemSelectedBorderBrush",
+            "GridViewItemCheckBoxSelectedBrush", "TreeViewItemSelectionIndicatorForeground",
+            "TreeViewItemSelectionIndicatorForegroundPointerOver", "TreeViewItemSelectionIndicatorForegroundPressed",
+            "ItemContainerSelectionVisualBackground", "ItemContainerSelectionVisualPointerOverBackground",
+            "ItemContainerSelectionVisualPressedBackground", "ComboBoxItemPillFillBrush", "SelectorBarItemPillFill",
+            "PagerControlSelectionIndicatorForeground", "RatingControlSelectedForeground",
+            "RatingControlPointerOverSelectedForeground", "ProgressBarForeground", "ProgressRingForegroundThemeBrush",
+            "InfoBadgeBackground", "PersonPictureEllipseBadgeFillThemeBrush",
+            "AppBarToggleButtonBackgroundChecked", "CommandBarFlyoutAppBarButtonBackgroundChecked",
+            "SplitButtonBackgroundChecked", "SwipeItemPostThresholdExecuteBackground",
+            "CalendarViewSelectedBorderBrush", "CalendarViewTodayBackground", "VerticalThumbBrush");
 
-        SetBrush(dict, "AccentButtonBackground", s.Step9);
-        SetBrush(dict, "AccentButtonBackgroundPointerOver", s.Step10);
-        SetBrush(dict, "AccentButtonBackgroundPressed", s.Step10);
-        SetBrush(dict, "AccentButtonForeground", s.OnAccent);
-        SetBrush(dict, "AccentButtonForegroundPointerOver", s.OnAccent);
-        SetBrush(dict, "AccentButtonForegroundPressed", s.OnAccent);
+        SetBrushes(dict, s.Step10,
+            "AccentFillColorSecondaryBrush", "AccentFillColorTertiaryBrush", "ControlStrokeColorOnAccentSecondaryBrush",
+            "AccentButtonBackgroundPointerOver", "AccentButtonBackgroundPressed",
+            "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed",
+            "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
+            "ToggleSwitchStrokeOnPointerOver", "ToggleSwitchStrokeOnPressed",
+            "CheckBoxCheckBackgroundFillCheckedPointerOver", "CheckBoxCheckBackgroundFillCheckedPressed",
+            "CheckBoxCheckBackgroundStrokeCheckedPointerOver", "CheckBoxCheckBackgroundStrokeCheckedPressed",
+            "CheckBoxCheckBackgroundFillIndeterminatePointerOver", "CheckBoxCheckBackgroundFillIndeterminatePressed",
+            "CheckBoxCheckBackgroundStrokeIndeterminatePointerOver", "CheckBoxCheckBackgroundStrokeIndeterminatePressed",
+            "SliderThumbBackgroundPointerOver", "SliderThumbBackgroundPressed",
+            "SliderTrackValueFillPointerOver", "SliderTrackValueFillPressed",
+            "RadioButtonOuterEllipseCheckedFillPointerOver", "RadioButtonOuterEllipseCheckedFillPressed",
+            "RadioButtonOuterEllipseCheckedStrokePointerOver", "RadioButtonOuterEllipseCheckedStrokePressed",
+            "ListViewItemCheckBoxSelectedPointerOverBrush", "ListViewItemCheckBoxSelectedPressedBrush",
+            "GridViewItemSelectedPointerOverBorderBrush", "GridViewItemSelectedPressedBorderBrush",
+            "GridViewItemCheckBoxSelectedPointerOverBrush", "GridViewItemCheckBoxSelectedPressedBrush",
+            "AppBarToggleButtonBackgroundCheckedPointerOver", "AppBarToggleButtonBackgroundCheckedPressed",
+            "CommandBarFlyoutAppBarButtonBackgroundCheckedPointerOver", "CommandBarFlyoutAppBarButtonBackgroundCheckedPressed",
+            "SplitButtonBackgroundCheckedPointerOver", "SplitButtonBackgroundCheckedPressed",
+            "CalendarViewSelectedHoverBorderBrush", "CalendarViewTodayBlackoutBackground",
+            "CalendarViewTodayHoverBackground", "CalendarViewTodayPressedBackground");
 
-        SetBrush(dict, "NavigationViewItemBackgroundSelected", isLight ? s.Step4 : s.Step3);
-        SetBrush(dict, "NavigationViewItemBackgroundSelectedPointerOver", isLight ? s.Step5 : s.Step4);
-        SetBrush(dict, "NavigationViewItemForegroundSelected", s.Step11);
-        SetBrush(dict, "NavigationViewSelectionIndicatorForeground", s.Step9);
+        SetBrushes(dict, s.Step11,
+            "AccentTextFillColorPrimaryBrush", "AccentTextFillColorSecondaryBrush", "AccentTextFillColorTertiaryBrush",
+            "NavigationViewItemForegroundSelected", "SaltAccentSoftForegroundBrush",
+            "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed",
+            "HyperlinkForeground", "HyperlinkForegroundPointerOver", "HyperlinkForegroundPressed", "InfoBarHyperlinkButtonForeground",
+            "CalendarViewSelectedForeground", "CalendarViewSelectedHoverForeground", "CalendarViewSelectedPressedForeground");
 
-        SetBrush(dict, "HyperlinkButtonForeground", s.Step11);
-        SetBrush(dict, "HyperlinkButtonForegroundPointerOver", s.Step11);
-        SetBrush(dict, "HyperlinkButtonForegroundPressed", s.Step11);
-        SetBrush(dict, "HyperlinkForeground", s.Step11);
+        SetBrushes(dict, s.OnAccent,
+            "TextOnAccentFillColorPrimaryBrush", "TextOnAccentFillColorSecondaryBrush",
+            "AccentButtonForeground", "AccentButtonForegroundPointerOver", "AccentButtonForegroundPressed",
+            "ToggleButtonForegroundChecked", "ToggleButtonForegroundCheckedPointerOver", "ToggleButtonForegroundCheckedPressed",
+            "ToggleSwitchKnobFillOn", "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed",
+            "CheckBoxCheckGlyphForegroundChecked", "CheckBoxCheckGlyphForegroundCheckedPointerOver",
+            "CheckBoxCheckGlyphForegroundCheckedPressed", "CheckBoxCheckGlyphForegroundIndeterminate",
+            "CheckBoxCheckGlyphForegroundIndeterminatePointerOver", "CheckBoxCheckGlyphForegroundIndeterminatePressed",
+            "RadioButtonCheckGlyphFill", "RadioButtonCheckGlyphFillPointerOver", "RadioButtonCheckGlyphFillPressed",
+            "AppBarToggleButtonForegroundChecked", "AppBarToggleButtonForegroundCheckedPointerOver", "AppBarToggleButtonForegroundCheckedPressed",
+            "AppBarToggleButtonCheckGlyphForegroundChecked", "AppBarToggleButtonCheckGlyphForegroundCheckedPointerOver",
+            "AppBarToggleButtonCheckGlyphForegroundCheckedPressed", "CommandBarFlyoutAppBarButtonForegroundChecked",
+            "CommandBarFlyoutAppBarButtonForegroundCheckedPointerOver", "CommandBarFlyoutAppBarButtonForegroundCheckedPressed",
+            "SplitButtonForegroundChecked", "SplitButtonForegroundCheckedPointerOver", "SplitButtonForegroundCheckedPressed",
+            "ListViewItemCheckBrush", "ListViewItemCheckPressedBrush", "ListViewItemMultiArrangeOverlayTextBorder",
+            "GridViewItemCheckBrush", "GridViewItemCheckPressedBrush", "InfoBadgeForeground",
+            "PersonPictureEllipseBadgeForegroundThemeBrush", "SwipeItemPostThresholdExecuteForeground",
+            "CalendarViewTodayForeground", "CalendarViewTodayBlackoutForeground", "CalendarViewTodaySelectedInnerBorderBrush");
 
-        SetBrush(dict, "ToggleSwitchFillOn", s.Step9);
-        SetBrush(dict, "ToggleSwitchFillOnPointerOver", s.Step10);
-        SetBrush(dict, "ToggleSwitchFillOnPressed", s.Step10);
-        SetBrush(dict, "ToggleSwitchStrokeOn", s.Step9);
-        SetBrush(dict, "ToggleSwitchStrokeOnPointerOver", s.Step10);
-        SetBrush(dict, "ToggleSwitchStrokeOnPressed", s.Step10);
-        SetBrush(dict, "ToggleSwitchKnobFillOn", s.OnAccent);
-
-        SetBrush(dict, "CheckBoxCheckBackgroundFillChecked", s.Step9);
-        SetBrush(dict, "CheckBoxCheckBackgroundFillCheckedPointerOver", s.Step10);
-        SetBrush(dict, "CheckBoxCheckBackgroundFillCheckedPressed", s.Step10);
-        SetBrush(dict, "CheckBoxCheckBackgroundStrokeChecked", s.Step9);
-        SetBrush(dict, "CheckBoxCheckBackgroundStrokeCheckedPointerOver", s.Step10);
-        SetBrush(dict, "CheckBoxCheckBackgroundStrokeCheckedPressed", s.Step10);
-        SetBrush(dict, "CheckBoxCheckGlyphForegroundChecked", s.OnAccent);
-
-        SetBrush(dict, "AccentFillColorSelectedTextBackgroundBrush", s.Step5);
-        SetBrush(dict, "FocusStrokeColorInnerBrush", s.Step8);
-        SetBrush(dict, "ProgressBarForeground", s.Step9);
-        SetBrush(dict, "SaltAccentSoftBackgroundBrush", s.Step3);
-        SetBrush(dict, "SaltAccentSoftForegroundBrush", s.Step11);
+        SetBrushes(dict, s.Step3, "SaltAccentSoftBackgroundBrush");
+        SetBrushes(dict, s.Step5, "AccentFillColorSelectedTextBackgroundBrush", "TextControlSelectionHighlightColor");
+        SetBrushes(dict, s.Step8, "FocusStrokeColorInnerBrush", "SystemControlFocusVisualSecondaryBrush",
+            "ListViewItemFocusVisualSecondaryBrush", "GridViewItemFocusVisualSecondaryBrush", "CalendarViewFocusVisualSecondaryBrush");
+        SetBrushes(dict, isLight ? s.Step4 : s.Step3, "NavigationViewItemBackgroundSelected");
+        SetBrushes(dict, isLight ? s.Step5 : s.Step4, "NavigationViewItemBackgroundSelectedPointerOver");
 
         foreach (var key in new[]
         {
             "SystemAccentColor", "SystemAccentColorLight1", "SystemAccentColorLight2",
             "SystemAccentColorLight3", "SystemAccentColorDark1", "SystemAccentColorDark2", "SystemAccentColorDark3"
         })
+            SetColor(dict, key, s.Step9);
+    }
+
+    private static void SetBrushes(ResourceDictionary dict, Color color, params ReadOnlySpan<string> keys)
+    {
+        foreach (var key in keys)
         {
-            if (dict.ContainsKey(key)) dict[key] = s.Step9;
+            if (dict.TryGetValue(key, out var existing) && existing is SolidColorBrush brush && brush.Color != color)
+                brush.Color = color;
+            if (key.EndsWith("Brush", StringComparison.Ordinal))
+                SetColor(dict, key[..^5], color);
         }
     }
 
-    private static void SetBrush(ResourceDictionary dict, string key, Color color)
+    private static void SetColor(ResourceDictionary dict, string key, Color color)
     {
-        if (dict.TryGetValue(key, out var existing) && existing is SolidColorBrush brush)
-        {
-            if (brush.Color != color) brush.Color = color;
-        }
-        var colorKey = key.EndsWith("Brush", StringComparison.Ordinal) ? key[..^5] : null;
-        if (colorKey != null && dict.ContainsKey(colorKey)) dict[colorKey] = color;
+        if (dict.TryGetValue(key, out var existing) && existing is Color previous && previous != color)
+            dict[key] = color;
     }
 }

@@ -1,8 +1,35 @@
+using System.Collections.Frozen;
 using System.Text;
 
 namespace BiliDownload.Core;
 
 public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douyin, Xiaohongshu }
+public enum QueueMediaType { All, Video, Audio, Image, Document }
+public enum QueueTaskStateFilter { All, Active, Paused, Failed, Canceled }
+public enum QueueFileStateFilter { All, Available, Missing }
+public enum QueueSortOrder { Newest, Oldest, TitleAsc, ProgressDesc }
+
+public sealed record QueueFilterCriteria
+{
+    public IReadOnlySet<QueuePlatform> Platforms { get; init; } = FrozenSet<QueuePlatform>.Empty;
+    public string? Query { get; init; }
+    public QueueMediaType MediaType { get; init; } = QueueMediaType.All;
+    public QueueTaskStateFilter TaskState { get; init; } = QueueTaskStateFilter.All;
+    public QueueFileStateFilter FileState { get; init; } = QueueFileStateFilter.All;
+    public QueueSortOrder SortOrder { get; init; } = QueueSortOrder.Newest;
+
+    internal bool HasPlatformFilter => Platforms.Count != 0 && !Platforms.Contains(QueuePlatform.All);
+
+    public int ActiveFilterCount => (HasPlatformFilter ? 1 : 0)
+        + (!string.IsNullOrWhiteSpace(Query) ? 1 : 0)
+        + (MediaType != QueueMediaType.All ? 1 : 0)
+        + (TaskState != QueueTaskStateFilter.All ? 1 : 0)
+        + (FileState != QueueFileStateFilter.All ? 1 : 0)
+        + (SortOrder != QueueSortOrder.Newest ? 1 : 0);
+
+    public bool HasActiveFilters => ActiveFilterCount > 0;
+    public bool IsEmpty => !HasActiveFilters;
+}
 
 public sealed class QueueFilter(string? query, QueuePlatform platform)
 {
@@ -10,17 +37,85 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
 
     public bool Matches(DownloadTaskData task)
     {
-        var taskPlatform = PlatformOf(task);
-        if (platform != QueuePlatform.All && platform != taskPlatform) return false;
-        return terms.Length == 0 || Matches(taskPlatform, SearchText(task));
+        if (platform != QueuePlatform.All && platform != PlatformOf(task)) return false;
+        return terms.Length == 0 || MatchesTerms(SearchText(task));
     }
 
     public bool Matches(QueuePlatform taskPlatform, string searchText)
     {
         if (platform != QueuePlatform.All && platform != taskPlatform) return false;
+        return MatchesTerms(searchText);
+    }
+
+    private bool MatchesTerms(string searchText)
+    {
         foreach (var term in terms)
             if (!searchText.Contains(term, StringComparison.OrdinalIgnoreCase)) return false;
         return true;
+    }
+
+    /// <summary>Filters a queue snapshot. File-state filters consider completed tasks only.</summary>
+    public static IReadOnlyList<DownloadTaskData> Apply(IEnumerable<DownloadTaskData> tasks, QueueFilterCriteria criteria,
+        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver = null)
+    {
+        var search = new QueueFilter(criteria.Query, QueuePlatform.All);
+        var hasPlatformFilter = criteria.HasPlatformFilter;
+        var matching = tasks.Where(task =>
+            (!hasPlatformFilter || criteria.Platforms.Contains(PlatformOf(task)))
+            && (criteria.MediaType == QueueMediaType.All || criteria.MediaType == MediaTypeOf(task))
+            && MatchesState(task.State, criteria.TaskState)
+            && search.Matches(task)
+            && MatchesFileState(task, criteria.FileState, fileStatusResolver));
+
+        var sorted = criteria.SortOrder switch
+        {
+            QueueSortOrder.Oldest => matching.OrderBy(task => task.CreatedAt),
+            QueueSortOrder.TitleAsc => matching.OrderBy(task => Normalize(task.Item.Title).Trim(), StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(task => task.CreatedAt),
+            QueueSortOrder.ProgressDesc => matching.OrderByDescending(task => task.Progress)
+                .ThenByDescending(task => task.CreatedAt),
+            _ => matching.OrderByDescending(task => task.CreatedAt),
+        };
+        return sorted.ToArray();
+    }
+
+    private static bool MatchesState(DownloadState state, QueueTaskStateFilter filter) => filter switch
+    {
+        QueueTaskStateFilter.All => true,
+        QueueTaskStateFilter.Active => state is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging,
+        QueueTaskStateFilter.Paused => state == DownloadState.Paused,
+        QueueTaskStateFilter.Failed => state == DownloadState.Failed,
+        QueueTaskStateFilter.Canceled => state == DownloadState.Canceled,
+        _ => false,
+    };
+
+    private static bool MatchesFileState(DownloadTaskData task, QueueFileStateFilter filter,
+        Func<DownloadTaskData, CompletedFileStatus>? resolver)
+    {
+        if (filter == QueueFileStateFilter.All) return true;
+        if (task.State != DownloadState.Completed) return false;
+        var status = resolver?.Invoke(task) ?? CompletedFile.Check(task.FilePath);
+        return (filter, status) is (QueueFileStateFilter.Available, CompletedFileStatus.Available)
+            or (QueueFileStateFilter.Missing, CompletedFileStatus.Missing);
+    }
+
+    private static QueueMediaType MediaTypeOf(DownloadTaskData task)
+    {
+        if (task.Item.X is { Kind: "markdown" } or { Markdown: not null }) return QueueMediaType.Document;
+        if (task.Item.X is { Kind: "image" }) return QueueMediaType.Image;
+        if (task.AudioOutput != null || task.Item.Netease != null || task.Item.Music
+            || task.Item.ExternalPlatform == BridgePlatform.SoundCloud) return QueueMediaType.Audio;
+        if (task.Item.X?.ExportGif == true) return QueueMediaType.Image;
+
+        var file = !string.IsNullOrWhiteSpace(task.FinalFileName) ? task.FinalFileName
+            : !string.IsNullOrWhiteSpace(task.FilePath) ? FileName(task.FilePath) : task.OutputFileName;
+        return Path.GetExtension(file)?.ToLowerInvariant() switch
+        {
+            ".mp3" or ".m4a" or ".flac" or ".opus" or ".ogg" or ".oga" or ".wav" or ".aac" or ".aif" or ".aiff" or ".ape" or ".mka" or ".wma" => QueueMediaType.Audio,
+            ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" or ".avif" or ".heic" or ".svg" or ".tif" or ".tiff" => QueueMediaType.Image,
+            ".md" or ".markdown" or ".txt" or ".pdf" or ".html" or ".srt" or ".ass" or ".lrc" or ".vtt" => QueueMediaType.Document,
+            _ => QueueMediaType.Video,
+        };
     }
 
     public static QueuePlatform PlatformOf(DownloadTaskData task) => task.Item switch
@@ -38,12 +133,13 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
     {
         var tags = task.AudioOutput?.Track.Tags;
         // Only index the basename, including when a record came from another operating system.
-        var path = task.FilePath;
-        var file = path == null ? null : path[(Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\')) + 1)..];
         return Normalize(string.Join('\n', task.Item.Title, task.Item.PartTitle, task.Item.Netease?.Artist,
             tags?.Title, tags?.Artist, task.Item.SourceTags?.Title, task.Item.SourceTags?.Artist,
-            task.OutputFileName, task.FinalFileName, file));
+            task.OutputFileName, task.FinalFileName, FileName(task.FilePath)));
     }
+
+    private static string? FileName(string? path) =>
+        path == null ? null : path[(Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\')) + 1)..];
 
     private static string Normalize(string text)
     {

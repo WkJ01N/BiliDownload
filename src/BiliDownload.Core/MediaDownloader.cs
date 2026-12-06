@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 
 namespace BiliDownload.Core;
@@ -8,13 +9,30 @@ namespace BiliDownload.Core;
 public sealed class MediaDownloader : IDisposable
 {
     private const string MissingFfmpeg = "找不到 FFmpeg，请到“设置 → 组件管理”下载安装，或配置已有 ffmpeg.exe 的路径。";
+    private const int MaxResumeRetries = 3;
     private readonly HttpClient http;
-    private record Checkpoint(string Key, string? ETag, DateTimeOffset? Modified, long? Total);
-    public MediaDownloader(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
+    private readonly TimeSpan headerTimeout;
+    private readonly TimeSpan readTimeout;
+
+    private sealed record Checkpoint(string Key, string? ETag, DateTimeOffset? Modified, long? Total)
     {
-        http = new(handler ?? NetworkSettings.CreateHandler(network)) { Timeout = Timeout.InfiniteTimeSpan };
+        public EntityTagHeaderValue? StrongTag() => EntityTagHeaderValue.TryParse(ETag, out var tag) &&
+            !tag.IsWeak && tag.Tag != "*" ? tag : null;
+    }
+
+    public MediaDownloader(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
+        : this(handler, network, TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(25)) { }
+
+    internal MediaDownloader(HttpMessageHandler? handler, Func<NetworkSettings>? network,
+        TimeSpan headerTimeout, TimeSpan readTimeout)
+    {
+        this.headerTimeout = headerTimeout;
+        this.readTimeout = readTimeout;
+        http = new(handler ?? NetworkSettings.CreateMediaHandler(network)) { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(BiliClient.UserAgent);
         http.DefaultRequestHeaders.Referrer = new Uri("https://www.bilibili.com/");
+        http.DefaultRequestHeaders.Add("Origin", "https://www.bilibili.com");
+        http.DefaultRequestHeaders.AcceptEncoding.ParseAdd("identity");
     }
     public static async Task CheckFfmpegAsync(string executable, CancellationToken ct)
     {
@@ -25,65 +43,123 @@ public sealed class MediaDownloader : IDisposable
     public async Task DownloadPartAsync(StreamPart part, string file, Action<double> progress, CancellationToken ct,
         DownloadTransfer? transfer = null, long? estimatedBytes = null, bool moreParts = false)
     {
-        Exception? last = null;
-        foreach (var url in new[] { part.Url }.Concat(part.Backups))
+        ct.ThrowIfCancellationRequested();
+        MediaTransferException? last = null;
+        foreach (var url in BiliMediaCdn.Prioritize(part.Url, part.Backups))
         {
-            try { await TransferAsync(part.Key, url, file, progress, ct, transfer, estimatedBytes, moreParts); return; }
-            catch (HttpRequestException ex) { last = ex; }
+            for (var retry = 0; ; retry++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var wroteBytes = false;
+                try
+                {
+                    await TransferAsync(part.Key, url, file, progress, ct, transfer, estimatedBytes, moreParts,
+                        () => wroteBytes = true);
+                    return;
+                }
+                catch (MediaTransferException ex)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    last = ex;
+                    if (!wroteBytes || retry >= MaxResumeRetries) break;
+                    await Task.Delay(TimeSpan.FromMilliseconds(250 << retry), ct);
+                }
+            }
         }
-        if (last is HttpRequestException { StatusCode: HttpStatusCode.PreconditionFailed })
-            throw new BiliException("视频源请求受限，请稍后重试。未登录时可尝试登录后重试，登录不保证解除限制。", BiliErrorKind.RequestRestricted, httpStatus: 412);
-        throw last ?? new BiliException("没有可用的视频下载地址。");
+        ct.ThrowIfCancellationRequested();
+        throw last ?? new MediaTransferException("没有可用的安全视频下载地址。");
     }
 
-    private async Task TransferAsync(string key, string url, string file, Action<double> progress, CancellationToken ct,
-        DownloadTransfer? transfer, long? estimatedBytes, bool moreParts)
+    private async Task TransferAsync(string key, Uri uri, string file, Action<double> progress, CancellationToken ct,
+        DownloadTransfer? transfer, long? estimatedBytes, bool moreParts, Action markWrite)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
-            throw new BiliException("视频源地址无效。");
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        Checkpoint? checkpoint = null;
-        if (File.Exists(file + ".json"))
-        {
-            try { checkpoint = JsonSerializer.Deserialize<Checkpoint>(await File.ReadAllTextAsync(file + ".json", ct)); }
-            catch (JsonException) { /* Interrupted checkpoint write: restart this part. */ }
-        }
-        var offset = File.Exists(file) ? new FileInfo(file).Length : 0;
-        if (checkpoint?.Key != key || (checkpoint.ETag == null && checkpoint.Modified == null)) offset = 0;
-        if (offset > 0 && offset == checkpoint?.Total) { progress(1); return; }
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        if (offset > 0)
-        {
-            request.Headers.Range = new RangeHeaderValue(offset, null);
-            request.Headers.IfRange = checkpoint!.ETag is { } etag ? new RangeConditionHeaderValue(new EntityTagHeaderValue(etag)) :
-                new RangeConditionHeaderValue(checkpoint.Modified!.Value);
-        }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
+        var metadata = file + ".json";
+        var checkpoint = await LoadCheckpointAsync(metadata, key, ct);
+        var cachedBytes = File.Exists(file) ? new FileInfo(file).Length : 0;
+        if (cachedBytes > 0 && cachedBytes == checkpoint?.Total) { progress(1); return; }
+
+        var resume = cachedBytes > 0 && (checkpoint?.Total is null || cachedBytes < checkpoint.Total) ? checkpoint : null;
+        var validator = resume?.StrongTag() is { } tag ? new RangeConditionHeaderValue(tag) :
+            resume?.Modified is { } modified ? new RangeConditionHeaderValue(modified) : null;
+        var requestedOffset = validator is null ? 0 : cachedBytes;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(60));
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        using var initialResponse = await RequestMediaAsync(uri, requestedOffset, validator, deadline, ct);
+        HttpResponseMessage? restart = null;
+        if (requestedOffset > 0 && resume?.Total is null && initialResponse.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable &&
+            initialResponse.Content.Headers.ContentRange is { From: null, To: null, Length: { } actualLength } rangeRejected &&
+            rangeRejected.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) && actualLength <= requestedOffset)
         {
-            File.Delete(file + ".json"); File.Delete(file);
-            throw new HttpRequestException("远程视频发生变化，需要重新下载。", null, response.StatusCode);
+            // A CDN can reject a stale open-ended checkpoint. Probe from zero before replacing it.
+            initialResponse.Dispose();
+            requestedOffset = 0;
+            restart = await RequestMediaAsync(uri, 0, null, deadline, ct);
         }
-        response.EnsureSuccessStatusCode();
-        if (offset > 0 && response.StatusCode != HttpStatusCode.PartialContent) offset = 0;
-        if (response.StatusCode == HttpStatusCode.PartialContent && response.Content.Headers.ContentRange?.From != offset)
-            throw new BiliException("服务器返回的断点位置不匹配，请重试。");
-        var total = response.Content.Headers.ContentRange?.Length ?? (response.Content.Headers.ContentLength is { } length ? offset + length : (long?)null);
-        var tag = response.Headers.ETag is { IsWeak: false } strong ? strong.Tag : null;
-        var meta = new Checkpoint(key, tag, response.Content.Headers.LastModified, total);
-        await using var output = new FileStream(file, offset == 0 ? FileMode.Create : FileMode.Append, FileAccess.Write, FileShare.Read, 65536, true);
-        await File.WriteAllTextAsync(file + ".json", JsonSerializer.Serialize(meta), ct);
-        await using var source = await response.Content.ReadAsStreamAsync(deadline.Token);
-        var buffer = new byte[65536]; long received = offset;
-        while (true)
+        using var restartResponse = restart;
+        var response = restartResponse ?? initialResponse;
+
+        if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
+            throw HttpError(response.StatusCode);
+        if (response.Content.Headers.ContentEncoding.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+            throw new MediaTransferException("视频源返回了不受支持的压缩编码。");
+
+        var offset = 0L;
+        var responseLength = response.Content.Headers.ContentLength;
+        var total = responseLength;
+        var etag = response.Headers.ETag is { IsWeak: false } strong && strong.Tag != "*" ? strong.Tag : null;
+        var lastModified = response.Content.Headers.LastModified;
+        if (response.StatusCode == HttpStatusCode.PartialContent)
         {
-            deadline.CancelAfter(TimeSpan.FromSeconds(60));
-            var count = await source.ReadAsync(buffer.AsMemory(0, ReadSize(buffer.Length, transfer)), deadline.Token);
-            // The idle network timeout covers only the read, so a configured limit cannot trigger it.
-            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-            if (count == 0) break;
+            var range = response.Content.Headers.ContentRange;
+            if (range is null || !range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) ||
+                range.From != requestedOffset || range.To is not { } lastByte || lastByte == long.MaxValue ||
+                range.Length is { } fullLength && lastByte >= fullLength ||
+                responseLength is { } bytes && bytes != lastByte - requestedOffset + 1)
+                throw new MediaTransferException("服务器返回的断点范围不匹配，请重试。");
+            offset = requestedOffset;
+            responseLength = lastByte - offset + 1;
+            total = range.Length;
+            if (offset > 0 && resume is not null)
+            {
+                var previousTag = resume.StrongTag()?.Tag;
+                if (resume.Total is { } previousTotal && (lastByte >= previousTotal || total is not null && total != previousTotal) ||
+                    previousTag is not null && etag is not null && previousTag != etag ||
+                    (previousTag is null || etag is null) && resume.Modified is not null &&
+                    lastModified is not null && resume.Modified != lastModified)
+                    throw new MediaTransferException("视频源内容已改变，无法从当前断点续传。");
+                total ??= resume.Total;
+                etag ??= previousTag;
+                lastModified ??= resume.Modified;
+            }
+        }
+
+        var next = new Checkpoint(key, etag, lastModified, total);
+        var buffer = new byte[65536];
+        var readSize = ReadSize(buffer.Length, transfer);
+        const string stalled = "视频源传输超时，连接中断。";
+        await using var source = await ReceiveAsync(token => new ValueTask<Stream>(response.Content.ReadAsStreamAsync(token)),
+            deadline, readTimeout, stalled, ct);
+        ValueTask<int> ReadNextAsync() => ReceiveAsync(token => source.ReadAsync(buffer.AsMemory(0, readSize), token),
+            deadline, readTimeout, stalled, ct);
+        var count = await ReadNextAsync();
+        if (count == 0) throw new MediaTransferException("视频源没有返回媒体数据，连接中断。");
+        if (responseLength is { } expected && count > expected)
+            throw new MediaTransferException("视频源返回的数据超出声明的长度。");
+        ct.ThrowIfCancellationRequested();
+
+        // Preserve the prior checkpoint until the replacement response delivers a valid first block.
+        if (offset == 0) File.Delete(metadata);
+        await using var output = new FileStream(file, offset == 0 ? FileMode.Create : FileMode.Append,
+            FileAccess.Write, FileShare.Read, bufferSize: 1, useAsync: true);
+        var received = offset;
+        var save = offset == 0 || next != checkpoint;
+        do
+        {
+            if (responseLength is { } length && count > length - (received - offset))
+            {
+                File.Delete(metadata);
+                throw new MediaTransferException("视频源返回的数据超出声明的长度。");
+            }
             received += count;
             if (transfer != null)
             {
@@ -91,11 +167,101 @@ public sealed class MediaDownloader : IDisposable
                 await transfer.ReadAsync(count, remaining, ct);
             }
             await output.WriteAsync(buffer.AsMemory(0, count), ct);
+            if (etag is not null || lastModified is not null) markWrite();
+            if (save)
+            {
+                await SaveCheckpointAsync(metadata, next, ct);
+                save = false;
+            }
             progress(total is > 0 ? (double)received / total.Value : 0);
-        }
-        if (total.HasValue && received != total.Value) throw new HttpRequestException("下载中断，收到的文件长度与服务器不符。");
-        if (received == 0) throw new BiliException("服务器返回了空视频文件。");
+            count = await ReadNextAsync();
+        } while (count > 0);
+        if (responseLength.HasValue && received - offset != responseLength.Value || total.HasValue && received != total.Value)
+            throw new MediaTransferException("视频源传输中断，已收到的数据不完整。");
+        ct.ThrowIfCancellationRequested();
         progress(1);
+    }
+
+    private async Task<HttpResponseMessage> RequestMediaAsync(Uri uri, long offset, RangeConditionHeaderValue? validator,
+        CancellationTokenSource deadline, CancellationToken ct)
+    {
+        for (var redirects = 0; ; redirects++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (validator != null)
+            {
+                request.Headers.Range = new RangeHeaderValue(offset, null);
+                request.Headers.IfRange = validator;
+            }
+            var response = await ReceiveAsync(token => new ValueTask<HttpResponseMessage>(
+                http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)), deadline, headerTimeout,
+                "连接视频源或等待响应超时。", ct);
+            if (ct.IsCancellationRequested)
+            {
+                response.Dispose();
+                ct.ThrowIfCancellationRequested();
+            }
+            if (!BiliMediaCdn.IsRedirect(response.StatusCode)) return response;
+
+            using (response)
+            {
+                if (redirects >= BiliMediaCdn.MaxRedirects)
+                    throw new MediaTransferException("视频源重定向次数过多。");
+                uri = BiliMediaCdn.ResolveRedirect(uri, response.Headers.Location) ??
+                    throw new MediaTransferException("视频源没有提供安全的 HTTPS 重定向地址。");
+            }
+        }
+    }
+
+    private static async ValueTask<T> ReceiveAsync<T>(Func<CancellationToken, ValueTask<T>> receive,
+        CancellationTokenSource deadline, TimeSpan timeout, string timeoutMessage, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        deadline.CancelAfter(timeout);
+        try { return await receive(deadline.Token); }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new MediaTransferException(timeoutMessage, ex);
+        }
+        catch (HttpRequestException ex)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (ex.StatusCode is { } status) throw HttpError(status);
+            throw new MediaTransferException("视频源连接中断，请检查网络后重试。", ex);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new MediaTransferException("视频源连接中断，请检查网络后重试。", ex);
+        }
+        finally { deadline.CancelAfter(Timeout.InfiniteTimeSpan); }
+    }
+
+    private static Exception HttpError(HttpStatusCode status) => status == HttpStatusCode.PreconditionFailed
+        ? new BiliException("视频源请求受限，请稍后重试。未登录时可尝试登录后重试，登录不保证解除限制。",
+            BiliErrorKind.RequestRestricted, httpStatus: 412)
+        : new MediaTransferException($"视频源返回 HTTP {(int)status}。");
+
+    private static async Task<Checkpoint?> LoadCheckpointAsync(string metadata, string key, CancellationToken ct)
+    {
+        if (!File.Exists(metadata)) return null;
+        try
+        {
+            var checkpoint = JsonSerializer.Deserialize<Checkpoint>(await File.ReadAllTextAsync(metadata, ct));
+            return checkpoint?.Key == key ? checkpoint : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static async Task SaveCheckpointAsync(string metadata, Checkpoint checkpoint, CancellationToken ct)
+    {
+        var draft = metadata + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(draft, JsonSerializer.Serialize(checkpoint), ct);
+            File.Move(draft, metadata, overwrite: true);
+        }
+        finally { File.Delete(draft); }
     }
 
     internal static int ReadSize(int capacity, DownloadTransfer? transfer) =>

@@ -24,12 +24,12 @@ public sealed partial class HomePage
             await LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory, unlock);
     });
 
-    internal async Task UnlockLocalAudioAsync(IReadOnlyList<string> paths)
+    internal async Task ProcessDroppedAudioAsync(IReadOnlyList<string> paths, bool unlock)
     {
         if (activeLocalAudioTool is { } running) await running;
         await RunLocalAudioToolAsync(root =>
             LocalAudioUnlockDialog.ShowAsync(root, paths, App.Services.Settings.DownloadDirectory,
-                unlock: true, startImmediately: true));
+                unlock, startImmediately: unlock));
     }
 
     private async void EditAudioTags_Click(object sender, RoutedEventArgs e) => await RunLocalAudioToolAsync(async root =>

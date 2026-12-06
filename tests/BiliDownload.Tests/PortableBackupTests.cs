@@ -68,7 +68,9 @@ public sealed class PortableBackupTests
     {
         var imported = await ReadBackupAsync(Fixture);
         var original = new AppSettings(@"C:\LocalMusic", FfmpegPath: @"C:\LocalTools\ffmpeg.exe",
-            MonitorClipboard: false, LastParsedInput: "private clipboard", AutoStartOnBoot: true);
+            MonitorClipboard: false, LastParsedInput: "private clipboard", AutoStartOnBoot: true,
+            AutoJumpToQueueOnDownload: true, AutoJumpToCompletedOnFinish: true, ShowSettingDescriptions: false,
+            ShowHomeQuickFab: false, ShortcutParse: "Alt+F9");
         var settings = imported.ApplyTo(original);
         Assert.Equal(original with
         {
@@ -88,6 +90,39 @@ public sealed class PortableBackupTests
         Assert.Equal(settings, roundTrip.ApplyTo(original));
         Assert.Equal(imported.PendingLinks.ToArray(), roundTrip.PendingLinks);
         Assert.Equal(imported.CompletedLinks.ToArray(), roundTrip.CompletedLinks);
+    }
+
+    [Fact]
+    public async Task OptionalUiBackupTransfersBooleansWithoutExportingDesktopShortcuts()
+    {
+        var source = new AppSettings("source", AutoJumpToQueueOnDownload: true, AutoJumpToCompletedOnFinish: true,
+            ShowSettingDescriptions: false, ShowHomeQuickFab: false, ShortcutPasteAndParse: "Alt+F8",
+            ShortcutParse: "Alt+F9", ShortcutDownload: "Alt+F10");
+        var target = new AppSettings("target", ShortcutPasteAndParse: "Ctrl+F8", ShortcutParse: "Ctrl+F9", ShortcutDownload: "Ctrl+F10");
+
+        using var stream = new MemoryStream();
+        await PortableBackup.Create(source, [], includeUiPreferences: true).WriteAsync(stream);
+        var json = Encoding.UTF8.GetString(stream.ToArray());
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(2, document.RootElement.GetProperty("schemaVersion").GetInt32());
+        var ui = document.RootElement.GetProperty("settings").GetProperty("ui");
+        Assert.True(ui.GetProperty("autoJumpToQueueOnDownload").GetBoolean());
+        Assert.True(ui.GetProperty("autoJumpToCompletedOnFinish").GetBoolean());
+        Assert.False(ui.GetProperty("showSettingDescriptions").GetBoolean());
+        Assert.False(ui.GetProperty("showHomeQuickFab").GetBoolean());
+        Assert.DoesNotContain("shortcut", json, StringComparison.OrdinalIgnoreCase);
+
+        var restored = (await ReadBackupAsync(json)).ApplyTo(target);
+        Assert.True(restored.AutoJumpToQueueOnDownload);
+        Assert.True(restored.AutoJumpToCompletedOnFinish);
+        Assert.False(restored.ShowSettingDescriptions);
+        Assert.False(restored.ShowHomeQuickFab);
+        Assert.Equal(target.ShortcutPasteAndParse, restored.ShortcutPasteAndParse);
+        Assert.Equal(target.ShortcutParse, restored.ShortcutParse);
+        Assert.Equal(target.ShortcutDownload, restored.ShortcutDownload);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadBackupAsync(json.Replace("\"schemaVersion\": 2", "\"schemaVersion\": 1")));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadBackupAsync(json.Replace("\"showHomeQuickFab\": false", "\"showHomeQuickFab\": 1")));
     }
 
     [Fact]

@@ -12,12 +12,19 @@
       <Setter Property="FontSize" Value="13"/>
     </Style>
   </Page.Resources>
-  <ScrollViewer>
-    <StackPanel Padding="24,14,24,28" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
-      <!-- Page Header -->
-      <TextBlock x:Name="HomeTitle" Text="链接解析" AutomationProperties.AutomationId="HomePageTitle"
-                 Style="{StaticResource SaltPageTitleStyle}" Margin="0,0,0,2"/>
+  <Grid Padding="24,14,24,0" MaxWidth="980" HorizontalAlignment="Stretch">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
 
+    <Grid MinHeight="40" Margin="0,0,0,12">
+      <TextBlock x:Name="HomeTitle" Text="链接解析" AutomationProperties.AutomationId="HomePageTitle"
+                 Style="{StaticResource SaltPageTitleStyle}" VerticalAlignment="Center"/>
+    </Grid>
+
+    <ScrollViewer x:Name="HomeContentScroll" Grid.Row="1">
+    <StackPanel Padding="0,0,0,28" Spacing="16">
       <!-- Top Notice Banner (Always Above Content) -->
       <Grid x:Name="NoticeHost" Visibility="Collapsed" CornerRadius="12">
         <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" CornerRadius="12">
@@ -492,5 +499,6 @@
       <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
               Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
     </StackPanel>
-  </ScrollViewer>
+    </ScrollViewer>
+  </Grid>
 </Page>

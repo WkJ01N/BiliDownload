@@ -56,9 +56,18 @@ public sealed partial class HomePage
         if (Results.SelectedItems.Count != 0) throw new InvalidOperationException("Clear selection did not clear all results.");
         CheckCard(0, enabled: true, selected: false, "修改文件名", "动图格式：原始 MP4");
         Results.SelectedItems.Add(Results.Items[0]);
-        if (Content is ScrollViewer scroll) scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+        var selectedResult = (ResultRow)Results.Items[0];
+        var cover = selectedResult.CoverImage;
+        RefreshNames();
+        if (cover is null || !ReferenceEquals(cover, ((ResultRow)Results.Items[0]).CoverImage))
+            throw new InvalidOperationException("Refreshing result filenames replaced an unchanged cover image.");
+
+        var titleTop = HomeTitle.TransformToVisual(this).TransformPoint(new Point()).Y;
+        HomeContentScroll.ChangeView(null, HomeContentScroll.ScrollableHeight, null, disableAnimation: true);
         await Task.Yield();
-        return "Result cards passed selected, unselected, disabled, select all, clear selection, command layout and labels, and selectable post text checks.";
+        if (Math.Abs(titleTop - HomeTitle.TransformToVisual(this).TransformPoint(new Point()).Y) > 0.5)
+            throw new InvalidOperationException("The home title moved with the scrollable content.");
+        return "Result cards passed selection, command layout and labels, selectable post text, cover reuse, and pinned title checks.";
 
         Border CheckCard(int index, bool enabled, bool selected, params string[] labels)
         {

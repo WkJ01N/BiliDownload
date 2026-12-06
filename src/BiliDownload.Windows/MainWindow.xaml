@@ -2,38 +2,34 @@
   <Grid x:Name="Root" AllowDrop="True" Background="{ThemeResource SaltCanvasBackgroundBrush}">
     <Grid.RowDefinitions>
       <RowDefinition Height="44"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <Grid x:Name="TitleRegion" Padding="16,0,150,0">
-      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-        <Image Source="ms-appx:///Assets/AppIcon.png" Width="20" Height="20" Stretch="UniformToFill"/>
-        <TextBlock Text="BiliDownload" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
-          <TextBlock x:Name="VersionBadgeText" Text="0.5.2" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-        </Border>
-      </StackPanel>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Button x:Name="TitlePaneButton" Visibility="Collapsed" Width="40" Height="36" Margin="8,0,0,0"
+              VerticalAlignment="Center" Style="{StaticResource SaltCompactButtonStyle}"
+              AutomationProperties.Name="导航菜单" ToolTipService.ToolTip="导航菜单" Click="TitlePaneButton_Click">
+        <FontIcon Glyph="&#xE700;" FontSize="16"/>
+      </Button>
+      <Grid x:Name="TitleRegion" Grid.Column="1" Padding="16,0,150,0">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Image Source="ms-appx:///Assets/AppIcon.png" Width="20" Height="20" Stretch="UniformToFill"/>
+          <TextBlock Text="BiliDownload" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
+            <TextBlock x:Name="VersionBadgeText" Text="0.5.2" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+          </Border>
+        </StackPanel>
+      </Grid>
     </Grid>
 
-    <InfoBar x:Name="ClipboardNotice" Grid.Row="1" IsOpen="False" Severity="Informational"
-             Title="发现可下载链接" Message="" Margin="16,2,16,6" CornerRadius="12">
-      <InfoBar.ActionButton>
-        <Button x:Name="ViewClipboardButton" Content="查看链接" Style="{StaticResource SaltCompactButtonStyle}" Click="ViewClipboard_Click"/>
-      </InfoBar.ActionButton>
-    </InfoBar>
-
-    <InfoBar x:Name="BehaviorNotice" Grid.Row="2" IsOpen="False" Severity="Informational"
-             Title="后台链接提示已启用" Message="可在设置中关闭。" Margin="16,0,16,6" CornerRadius="12">
-      <InfoBar.ActionButton>
-        <Button Content="关闭监听" Style="{StaticResource SaltCompactButtonStyle}" Click="DisableClipboard_Click"/>
-      </InfoBar.ActionButton>
-    </InfoBar>
-
-    <NavigationView x:Name="Navigation" Grid.Row="3" SelectionChanged="Navigation_SelectionChanged"
+    <NavigationView x:Name="Navigation" Grid.Row="1" SelectionChanged="Navigation_SelectionChanged"
                     IsBackButtonVisible="Collapsed" OpenPaneLength="216" CompactPaneLength="56"
                     CompactModeThresholdWidth="680" ExpandedModeThresholdWidth="980"
+                    IsTitleBarAutoPaddingEnabled="False"
                     PaneDisplayMode="Auto" IsSettingsVisible="True" Background="Transparent">
       <NavigationView.Resources>
         <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
@@ -66,5 +62,36 @@
       </NavigationView.MenuItems>
       <Frame x:Name="ContentFrame"/>
     </NavigationView>
+
+    <StackPanel Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Top"
+                MaxWidth="460" Margin="16,12,16,0" Spacing="8">
+      <Grid x:Name="ClipboardNoticeHost" Visibility="Collapsed">
+        <InfoBar x:Name="ClipboardNotice" IsOpen="False" Severity="Informational" CornerRadius="12"
+                 Closing="GlobalNotice_Closing">
+          <InfoBar.ActionButton>
+            <Button x:Name="ViewClipboardButton" Content="查看链接" Visibility="Collapsed"
+                    Style="{StaticResource SaltCompactButtonStyle}" Click="ViewClipboard_Click"/>
+          </InfoBar.ActionButton>
+        </InfoBar>
+      </Grid>
+      <Grid x:Name="BehaviorNoticeHost" Visibility="Collapsed">
+        <InfoBar x:Name="BehaviorNotice" IsOpen="False" Severity="Informational" CornerRadius="12"
+                 Title="后台链接提示已启用" Message="可在设置中关闭。" Closing="GlobalNotice_Closing">
+          <InfoBar.ActionButton>
+            <Button Content="关闭监听" Style="{StaticResource SaltCompactButtonStyle}" Click="DisableClipboard_Click"/>
+          </InfoBar.ActionButton>
+        </InfoBar>
+      </Grid>
+    </StackPanel>
+
+    <Grid x:Name="DropOverlay" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False">
+      <Border Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Opacity="0.72"/>
+      <Border Margin="12" CornerRadius="12" BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"/>
+      <Border Margin="28" Padding="20,14" CornerRadius="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{ThemeResource SaltCardBackgroundBrush}" BorderThickness="1" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}">
+        <TextBlock Text="松开以导入链接或处理音频" FontSize="16" FontWeight="SemiBold"
+                   Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
+      </Border>
+    </Grid>
   </Grid>
 </Window>

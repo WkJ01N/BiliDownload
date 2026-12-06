@@ -3,11 +3,14 @@ using BiliDownload_Windows.Pages;
 using BiliDownload_Windows.Services;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 
 namespace BiliDownload_Windows;
 
@@ -21,6 +24,8 @@ public sealed partial class MainWindow : Window
     private string? lastClipboard;
     private int clipboardRevision;
     private int dropRevision;
+    private readonly DispatcherQueueTimer dragLeaveTimer;
+    private Task<DropContent>? dragPreview;
     private SystemLifetime? lifetime;
     private readonly Queue<ActivationRequest> activations = new();
     private bool processingActivation;
@@ -35,13 +40,8 @@ public sealed partial class MainWindow : Window
 
     private NavigationTransitionInfo SlideTransitionTo(int targetIndex)
     {
-        if (smokeMode || targetIndex == currentPageIndex)
-        {
-            currentPageIndex = targetIndex;
-            return new SuppressNavigationTransitionInfo();
-        }
-        var effect = targetIndex > currentPageIndex ? SlideNavigationTransitionEffect.FromRight : SlideNavigationTransitionEffect.FromLeft;
-        currentPageIndex = targetIndex;
+        if (smokeMode) return new SuppressNavigationTransitionInfo();
+        var effect = targetIndex >= currentPageIndex ? SlideNavigationTransitionEffect.FromRight : SlideNavigationTransitionEffect.FromLeft;
         return new SlideNavigationTransitionInfo { Effect = effect };
     }
 
@@ -57,14 +57,19 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        dragLeaveTimer = DispatcherQueue.CreateTimer();
+        dragLeaveTimer.Interval = TimeSpan.FromMilliseconds(75);
+        dragLeaveTimer.IsRepeating = false;
+        dragLeaveTimer.Tick += (_, _) => ClearDropPreview();
         // Editable controls can handle drag events before they reach the window's root.
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Root_DragOver), true);
+        Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Root_DragLeave), true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Root_Drop), true);
         VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.2";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 820));
+        ResizeInitialWindow();
 
         var isSmoke = Environment.GetCommandLineArgs().Any(a => a == "--smoke-test");
         smokeMode = isSmoke;
@@ -77,10 +82,10 @@ public sealed partial class MainWindow : Window
         }
 
         ApplyTheme();
-        Root.ActualThemeChanged += (_, _) => ApplyTitleBarColors();
+        Root.ActualThemeChanged += (_, _) => RefreshWindowTheme();
         Navigation.DisplayModeChanged += (_, _) => AdjustNavigationLayout();
         Root.Loaded += (_, _) => AdjustNavigationLayout();
-        if (ContentFrame.Content == null) ContentFrame.Navigate(typeof(HomePage), null, new SuppressNavigationTransitionInfo());
+        if (ContentFrame.Content == null) NavigateToPage("home");
 
         App.Services.Queue.Changed += UpdateBadges;
         UpdateBadges();
@@ -125,8 +130,16 @@ public sealed partial class MainWindow : Window
         };
         try { watcher = new(WinRT.Interop.WindowNative.GetWindowHandle(this), () => { if (App.Services.Settings.MonitorClipboard) DispatcherQueue.TryEnqueue(async () => await CheckClipboardAsync()); }); }
         catch (InvalidOperationException) { ShowMessage("系统暂时无法监听剪贴板，仍可手动粘贴链接。"); }
-        Closed += (_, _) => { App.Services.Queue.Changed -= UpdateBadges; watcher?.Dispose(); tray?.Dispose(); lifetime?.Dispose(); };
-        BehaviorNotice.IsOpen = App.Services.ClipboardMigrationNotice;
+        Closed += (_, _) =>
+        {
+            dragLeaveTimer.Stop();
+            dragPreview = null;
+            App.Services.Queue.Changed -= UpdateBadges;
+            watcher?.Dispose();
+            tray?.Dispose();
+            lifetime?.Dispose();
+        };
+        if (App.Services.ClipboardMigrationNotice) ShowGlobalNotice(BehaviorNotice, BehaviorNoticeHost);
     }
 
     private void UpdateBadges()
@@ -145,37 +158,59 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void AdjustNavigationLayout() => ContentFrame.Margin = new Thickness(0, Navigation.DisplayMode == NavigationViewDisplayMode.Minimal ? 32 : 0, 0, 0);
-
-    private void ForceThemeRefresh(ElementTheme target)
+    private double WindowScale()
     {
-        if (Root.RequestedTheme == target)
-        {
-            Root.RequestedTheme = Root.ActualTheme == ElementTheme.Light ? ElementTheme.Dark : ElementTheme.Light;
-        }
-        Root.RequestedTheme = target;
+        if (Root.XamlRoot?.RasterizationScale is > 0 and var scale) return scale;
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        return dpi > 0 ? dpi / 96.0 : 1;
     }
+
+    private void ResizeInitialWindow()
+    {
+        const double width = 1180;
+        const double height = 820;
+        var scale = WindowScale();
+        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest) is { WorkArea: { Width: > 0, Height: > 0 } work })
+            scale = Math.Min(scale, Math.Min(work.Width * 0.9 / width, work.Height * 0.9 / height));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(height * scale)));
+    }
+
+    private void AdjustNavigationLayout()
+    {
+        var isMinimal = Navigation.DisplayMode == NavigationViewDisplayMode.Minimal;
+        TitlePaneButton.Visibility = isMinimal ? Visibility.Visible : Visibility.Collapsed;
+        Navigation.IsPaneToggleButtonVisible = !isMinimal;
+    }
+
+    private void TitlePaneButton_Click(object sender, RoutedEventArgs e) => Navigation.IsPaneOpen = !Navigation.IsPaneOpen;
 
     public void ApplyTheme()
     {
         ThemeAccentHelper.ApplyAccent(App.Services.Settings.AccentColor);
-        var target = App.Services.Settings.Theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
-        ForceThemeRefresh(target);
-        ApplyTitleBarColors();
+        PreviewTheme(App.Services.Settings.Theme);
     }
 
     public void PreviewAccent(string accentKey)
     {
         ThemeAccentHelper.ApplyAccent(accentKey);
-        ForceThemeRefresh(Root.RequestedTheme);
-        ApplyTitleBarColors();
+        RefreshWindowTheme();
     }
 
     public void PreviewTheme(string themeKey)
     {
         var target = themeKey switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
-        Root.RequestedTheme = target;
+        if (Root.RequestedTheme != target) Root.RequestedTheme = target;
+        RefreshWindowTheme();
+    }
+
+    private void RefreshWindowTheme()
+    {
         ApplyTitleBarColors();
+        switch (ContentFrame.Content)
+        {
+            case QueuePage queuePage: queuePage.RefreshTheme(); break;
+            case SettingsPage settingsPage: settingsPage.RefreshTheme(); break;
+        }
     }
 
     private void ApplyTitleBarColors()
@@ -212,8 +247,7 @@ public sealed partial class MainWindow : Window
     public void OpenHome()
     {
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
-        if (currentPageIndex != 0 || ContentFrame.Content is not HomePage)
-            ContentFrame.Navigate(typeof(HomePage), "home", SlideTransitionTo(0));
+        NavigateToPage("home");
     }
 
     private static DataPackageOperation SupportedDropOperation(DragEventArgs args)
@@ -235,21 +269,88 @@ public sealed partial class MainWindow : Window
         return !data.Contains(StandardDataFormats.StorageItems) && !data.Contains(StandardDataFormats.WebLink);
     }
 
-    private void Root_DragOver(object sender, DragEventArgs args)
+    private sealed record DropContent(string? Text, IReadOnlyList<IStorageItem> Items)
     {
-        if (exiting || IsTextOnlyDragHandledByControl(args)) return;
+        public bool IsSupported => Text != null || Items.Count != 0;
+    }
+
+    private static bool IsEncryptedAudio(string path) =>
+        EncryptedAudio.SelectableExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) || QmcDecoder.IsQmcName(path);
+
+    private static bool IsLinkFile(string path) => Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAudioFile(string path) => LocalAudioToolbox.AudioExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private static async Task<DropContent> ReadDropAsync(DataPackageView data)
+    {
+        // Browser link drags can also advertise a shortcut file.
+        if (data.Contains(StandardDataFormats.WebLink) &&
+            await data.GetWebLinkAsync() is { Scheme: "http" or "https" } link && ClipboardPolicy.Links(link.AbsoluteUri).Length > 0)
+            return new(link.AbsoluteUri, []);
+        if (data.Contains(StandardDataFormats.StorageItems))
+        {
+            var items = (await data.GetStorageItemsAsync()).Where(item => !string.IsNullOrWhiteSpace(item.Path) &&
+                (item is StorageFolder || IsLinkFile(item.Path) || IsEncryptedAudio(item.Path) || IsAudioFile(item.Path))).ToArray();
+            if (items.Length > 0) return new(null, items);
+        }
+        if (data.Contains(StandardDataFormats.Text))
+        {
+            var text = await data.GetTextAsync();
+            if (ClipboardPolicy.Links(text).Length > 0) return new(text, []);
+        }
+        return new(null, []);
+    }
+
+    private void ClearDropPreview()
+    {
+        dragLeaveTimer.Stop();
+        dragPreview = null;
+        UiMotion.SetVisibilityAnimated(DropOverlay, false, offsetY: 0);
+    }
+
+    private void Root_DragLeave(object sender, DragEventArgs args)
+    {
+        // DragLeave also bubbles when crossing a child; the next DragOver keeps the overlay in place.
+        if (dragPreview != null) dragLeaveTimer.Start();
+    }
+
+    private async void Root_DragOver(object sender, DragEventArgs args)
+    {
+        dragLeaveTimer.Stop();
         var operation = SupportedDropOperation(args);
-        if (operation == DataPackageOperation.None) return;
+        if (exiting || IsTextOnlyDragHandledByControl(args) || operation == DataPackageOperation.None)
+        {
+            ClearDropPreview();
+            return;
+        }
         args.AcceptedOperation = operation;
-        var data = args.DataView;
-        args.DragUIOverride.Caption = data.Contains(StandardDataFormats.StorageItems) && !data.Contains(StandardDataFormats.WebLink)
-            ? "解锁本地音频" : "解析链接";
-        args.DragUIOverride.IsCaptionVisible = true;
         args.Handled = true;
+        if (dragPreview is { } current)
+        {
+            if (current.IsFaulted || current.IsCanceled || (current.IsCompletedSuccessfully && !current.Result.IsSupported))
+                args.AcceptedOperation = DataPackageOperation.None;
+            return;
+        }
+
+        var deferral = args.GetDeferral();
+        var preview = dragPreview = ReadDropAsync(args.DataView);
+        try
+        {
+            var content = await preview;
+            if (dragPreview != preview || exiting) return;
+            if (!content.IsSupported) args.AcceptedOperation = DataPackageOperation.None;
+            UiMotion.SetVisibilityAnimated(DropOverlay, content.IsSupported, offsetY: 0);
+        }
+        catch (Exception)
+        {
+            if (dragPreview == preview) args.AcceptedOperation = DataPackageOperation.None;
+        }
+        finally { deferral.Complete(); }
     }
 
     private async void Root_Drop(object sender, DragEventArgs args)
     {
+        ClearDropPreview();
         if (exiting || IsTextOnlyDragHandledByControl(args)) return;
         var operation = SupportedDropOperation(args);
         if (operation == DataPackageOperation.None) return;
@@ -259,27 +360,15 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            string? text = null;
-            string[] paths = [];
+            DropContent content;
             var deferral = args.GetDeferral();
-            try
-            {
-                var data = args.DataView;
-                // Browser link drags can also advertise a shortcut file.
-                if (data.Contains(StandardDataFormats.WebLink) &&
-                    await data.GetWebLinkAsync() is { Scheme: "http" or "https" } link)
-                    text = link.AbsoluteUri;
-                if (text == null && data.Contains(StandardDataFormats.StorageItems))
-                    paths = (await data.GetStorageItemsAsync()).Select(item => item.Path).Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
-                if (text == null && paths.Length == 0 && data.Contains(StandardDataFormats.Text))
-                    text = await data.GetTextAsync();
-            }
+            try { content = await ReadDropAsync(args.DataView); }
             finally { deferral.Complete(); }
 
             if (revision != dropRevision || exiting) return;
-            if (paths.Length == 0 && string.IsNullOrWhiteSpace(text))
+            if (!content.IsSupported)
             {
-                ShowMessage("无法读取拖入的文本、链接或本地文件。");
+                ShowMessage("请拖入可解析的链接、.txt 链接文件或音频文件。");
                 return;
             }
 
@@ -287,14 +376,38 @@ public sealed partial class MainWindow : Window
             if (revision != dropRevision || exiting) return;
             OpenHome();
             if (ContentFrame.Content is not HomePage home) return;
-            if (paths.Length != 0) await home.UnlockLocalAudioAsync(paths);
-            else await home.ParseDroppedTextAsync(text!);
+            if (content.Text is { } text) await home.ParseDroppedTextAsync(text);
+            else await ProcessDroppedFilesAsync(home, content.Items, revision);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             if (revision == dropRevision && !exiting)
-                ShowMessage("无法处理拖入的内容，请重新拖放或从链接解析页打开文件。");
+                ShowMessage(ex is InvalidDataException ? ex.Message : "无法处理拖入的内容，请重新拖放或从链接解析页打开文件。");
         }
+    }
+
+    private async Task ProcessDroppedFilesAsync(HomePage home, IReadOnlyList<IStorageItem> items, int revision)
+    {
+        var linkFiles = items.OfType<StorageFile>().Where(file => IsLinkFile(file.Path)).ToArray();
+        if (linkFiles.Length > 0)
+        {
+            var links = new List<string>();
+            foreach (var file in linkFiles)
+            {
+                await using var input = await file.OpenStreamForReadAsync();
+                links.AddRange(await PortableLinkImport.ReadAsync(input));
+                if (revision != dropRevision || exiting) return;
+            }
+            if (links.Count > 0) await home.ParseImportedLinksAsync(links.Distinct(StringComparer.Ordinal).ToArray());
+            else ShowMessage("文件中没有可解析的链接。");
+        }
+
+        var encrypted = items.Where(item => item is StorageFolder || IsEncryptedAudio(item.Path)).Select(item => item.Path).ToArray();
+        if (!exiting && revision == dropRevision && encrypted.Length > 0)
+            await home.ProcessDroppedAudioAsync(encrypted, unlock: true);
+        var audio = items.OfType<StorageFile>().Where(file => IsAudioFile(file.Path)).Select(file => file.Path).ToArray();
+        if (!exiting && revision == dropRevision && audio.Length > 0)
+            await home.ProcessDroppedAudioAsync(audio, unlock: false);
     }
 
     public void OpenXSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectXAccount(); }
@@ -303,14 +416,12 @@ public sealed partial class MainWindow : Window
     public void OpenSettings()
     {
         Navigation.SelectedItem = Navigation.SettingsItem;
-        if (currentPageIndex != 3 || ContentFrame.Content is not SettingsPage)
-            ContentFrame.Navigate(typeof(SettingsPage), null, SlideTransitionTo(3));
+        NavigateToPage("settings");
     }
     public void OpenAudioSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectFullFfmpeg(); }
     public async Task ReparseAsync(string url, bool audio, bool forceRefresh = false)
     {
-        Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
-        if (ContentFrame.Content is not HomePage) ContentFrame.Navigate(typeof(HomePage), null, SlideTransitionTo(0));
+        OpenHome();
         await ((HomePage)ContentFrame.Content).ReparseAsync(url, audio, forceRefresh);
     }
 
@@ -323,8 +434,7 @@ public sealed partial class MainWindow : Window
     public void OpenQueue()
     {
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "queue");
-        if (currentPageIndex != 1 || ContentFrame.Content is not QueuePage)
-            ContentFrame.Navigate(typeof(QueuePage), "queue", SlideTransitionTo(1));
+        NavigateToPage("queue");
     }
 
     public void EnqueueActivation(ActivationRequest request)
@@ -347,9 +457,13 @@ public sealed partial class MainWindow : Window
                 try {
                     var request = activation.Id is { } id ? App.Services.ClipboardRequests.Consume(id) : null;
                     if (request == null) { ShowMessage("此链接提示已处理或已超过 24 小时，请重新复制链接。"); continue; }
-                    ClipboardNotice.IsOpen = false; pendingClipboard = null;
-                    Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
-                    if (ContentFrame.Content is not HomePage) ContentFrame.Navigate(typeof(HomePage), null, new EntranceNavigationTransitionInfo());
+                    if (pendingClipboard == request.Id)
+                    {
+                        pendingClipboard = null;
+                        if (ViewClipboardButton.Visibility == Visibility.Visible)
+                            HideGlobalNotice(ClipboardNotice, ClipboardNoticeHost);
+                    }
+                    OpenHome();
                     await ((HomePage)ContentFrame.Content).OpenClipboardAsync(request, activation.Action == "notification");
                 } catch (Exception) { ShowMessage("无法处理此通知，请重新复制链接，或手动粘贴后解析。"); }
             }
@@ -358,13 +472,32 @@ public sealed partial class MainWindow : Window
 
     public void ShowMessage(string message)
     {
-        ClipboardNotice.Title = "提示"; ClipboardNotice.Message = message; ClipboardNotice.IsOpen = true;
-        ViewClipboardButton.IsEnabled = pendingClipboard.HasValue;
+        ViewClipboardButton.Visibility = Visibility.Collapsed;
+        ClipboardNotice.Title = "提示";
+        ClipboardNotice.Message = message;
+        ShowGlobalNotice(ClipboardNotice, ClipboardNoticeHost);
+    }
+
+    private static void ShowGlobalNotice(InfoBar notice, Grid host)
+    {
+        notice.IsOpen = true;
+        UiMotion.SetVisibilityAnimated(host, true);
+    }
+
+    private static void HideGlobalNotice(InfoBar notice, Grid host) =>
+        UiMotion.AnimateHide(host, onHidden: () => notice.IsOpen = false);
+
+    private void GlobalNotice_Closing(InfoBar sender, InfoBarClosingEventArgs args)
+    {
+        if (args.Reason != InfoBarCloseReason.CloseButton) return;
+        args.Cancel = true;
+        HideGlobalNotice(sender, sender == ClipboardNotice ? ClipboardNoticeHost : BehaviorNoticeHost);
     }
 
     private void DisableClipboard_Click(object sender, RoutedEventArgs e)
     {
-        App.Services.SaveSettings(App.Services.Settings with { MonitorClipboard = false }); BehaviorNotice.IsOpen = false;
+        App.Services.SaveSettings(App.Services.Settings with { MonitorClipboard = false });
+        HideGlobalNotice(BehaviorNotice, BehaviorNoticeHost);
     }
 
     public void ConfigureSmoke(int width, string page, string state, string theme = "Default")
@@ -373,7 +506,7 @@ public sealed partial class MainWindow : Window
         expectResultSelection = page == "results";
         Root.RequestedTheme = theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         ApplyTitleBarColors();
-        var scale = Root.XamlRoot?.RasterizationScale ?? 1.5;
+        var scale = WindowScale();
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(850 * scale)));
         if (page is "queue" or "completed")
         {
@@ -387,18 +520,16 @@ public sealed partial class MainWindow : Window
             };
             expectedLabels = expectedLabels.Concat(["其他格式", "移除记录"]).ToArray();
             Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == page);
-            ContentFrame.Navigate(typeof(QueuePage), page, new SuppressNavigationTransitionInfo());
+            NavigateToPage(page);
             ((QueuePage)ContentFrame.Content).ShowSmokeState(Enum.Parse<BiliDownload.Core.DownloadState>(state));
         }
         else if (page == "settings")
         {
-            Navigation.SelectedItem = Navigation.SettingsItem;
-            ContentFrame.Navigate(typeof(SettingsPage), null, new SuppressNavigationTransitionInfo());
+            OpenSettings();
         }
         else if (page is "home" or "results")
         {
-            Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => i.Tag as string == "home");
-            ContentFrame.Navigate(typeof(HomePage), null, new SuppressNavigationTransitionInfo());
+            OpenHome();
             if (expectResultSelection) ((HomePage)ContentFrame.Content).ShowResultSmokeState();
         }
     }
@@ -445,7 +576,64 @@ public sealed partial class MainWindow : Window
             }
         }
         if (expectResultSelection) details.Add(await ((HomePage)ContentFrame.Content).VerifyResultSelectionSmokeAsync());
+        if (ContentFrame.Content is SettingsPage) details.Add(await VerifyShellSmokeAsync());
         return string.Join("\n", details);
+    }
+
+    private async Task<string> VerifyShellSmokeAsync()
+    {
+        var origin = Navigation.TransformToVisual(Root).TransformPoint(default);
+        ViewClipboardButton.Visibility = Visibility.Visible;
+        ShowMessage("通知布局检查");
+        Root.UpdateLayout();
+        if (ViewClipboardButton.Visibility != Visibility.Collapsed ||
+            ClipboardNoticeHost.Visibility != Visibility.Visible ||
+            Navigation.TransformToVisual(Root).TransformPoint(default) != origin)
+            throw new InvalidOperationException("A generic notice changed the navigation layout or retained the clipboard action.");
+        HideGlobalNotice(ClipboardNotice, ClipboardNoticeHost);
+
+        var dictionary = Application.Current.Resources.MergedDictionaries.First(d => d.Source?.OriginalString.EndsWith("RadixTheme.xaml") == true);
+        var light = Root.ActualTheme == ElementTheme.Light;
+        var resources = (ResourceDictionary)dictionary.ThemeDictionaries[light ? "Light" : "Default"];
+        const string brushKey = "ToggleButtonBackgroundChecked";
+        var checkedBrush = (SolidColorBrush)resources[brushKey];
+        var themeChanges = 0;
+        var callback = Root.RegisterPropertyChangedCallback(FrameworkElement.RequestedThemeProperty, (_, _) => themeChanges++);
+        try
+        {
+            foreach (var palette in ThemeAccentHelper.Presets.Skip(1))
+            {
+                PreviewAccent(palette.Key);
+                if (!ReferenceEquals(checkedBrush, resources[brushKey]) || checkedBrush.Color != (light ? palette.Light : palette.Dark).Step9)
+                    throw new InvalidOperationException("An accent preview did not update a shared brush in place.");
+            }
+            if (themeChanges != 0) throw new InvalidOperationException("Accent preview changed the requested theme.");
+        }
+        finally
+        {
+            Root.UnregisterPropertyChangedCallback(FrameworkElement.RequestedThemeProperty, callback);
+            PreviewAccent(App.Services.Settings.AccentColor);
+        }
+
+        var smoke = UiMotion.IsSmokeTest;
+        try
+        {
+            UiMotion.IsSmokeTest = false;
+            UiMotion.SetVisibilityAnimated(DropOverlay, true, offsetY: 0);
+            await Task.Delay(30);
+            UiMotion.AnimateHide(DropOverlay, toOffsetY: 0);
+            await Task.Delay(30);
+            UiMotion.SetVisibilityAnimated(DropOverlay, true, offsetY: 0);
+            await Task.Delay(240);
+            if (DropOverlay.Visibility != Visibility.Visible || DropOverlay.Opacity < 0.99)
+                throw new InvalidOperationException("A stale hide animation interrupted the latest reveal.");
+        }
+        finally
+        {
+            UiMotion.IsSmokeTest = smoke;
+            UiMotion.AnimateHide(DropOverlay, durationMs: 0);
+        }
+        return "Shell checks passed: notice overlay, in-place accent preview, and interrupted visibility animation.";
     }
 
     public async Task CaptureAsync(string path)
@@ -466,12 +654,16 @@ public sealed partial class MainWindow : Window
     private void Navigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (ContentFrame == null) return;
-        if (args.IsSettingsSelected) ContentFrame.Navigate(typeof(SettingsPage), null, SlideTransitionTo(3));
-        else if (args.SelectedItem is NavigationViewItem item)
-        {
-            var tag = item.Tag as string;
-            ContentFrame.Navigate(tag == "home" ? typeof(HomePage) : typeof(QueuePage), tag, SlideTransitionTo(PageIndexForTag(tag)));
-        }
+        if (args.IsSettingsSelected) NavigateToPage("settings");
+        else if (args.SelectedItem is NavigationViewItem { Tag: string tag }) NavigateToPage(tag);
+    }
+
+    private void NavigateToPage(string tag)
+    {
+        var targetIndex = PageIndexForTag(tag);
+        var targetType = tag switch { "home" => typeof(HomePage), "settings" => typeof(SettingsPage), _ => typeof(QueuePage) };
+        if (currentPageIndex == targetIndex && ContentFrame.Content?.GetType() == targetType) return;
+        if (ContentFrame.Navigate(targetType, tag, SlideTransitionTo(targetIndex))) currentPageIndex = targetIndex;
     }
 
     public async Task CheckClipboardAsync()
@@ -489,14 +681,17 @@ public sealed partial class MainWindow : Window
             if (signature == lastClipboard) return;
             lastClipboard = signature; if (links.Length == 0) return;
             var request = App.Services.ClipboardRequests.Create(links); pendingClipboard = request.Id;
-            ClipboardNotice.Title = "发现可下载链接"; ClipboardNotice.Message = "";
-            ViewClipboardButton.IsEnabled = true; ClipboardNotice.IsOpen = true;
+            ClipboardNotice.Title = "发现可下载链接";
+            ClipboardNotice.Message = "";
+            ViewClipboardButton.Visibility = Visibility.Visible;
+            ShowGlobalNotice(ClipboardNotice, ClipboardNoticeHost);
             if (!foreground && App.Services.Settings.MonitorClipboard) App.Services.Notifications.Show(request);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or IOException or UnauthorizedAccessException) { }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     private void ViewClipboard_Click(object sender, RoutedEventArgs e)
     {
         if (pendingClipboard is { } id) EnqueueActivation(new("preview", id));

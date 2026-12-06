@@ -45,6 +45,174 @@ public sealed class QueueFilterTests
     }
 
     [Fact]
+    public void ApplyCombinesMultiPlatformSearchMediaTypeAndTaskState()
+    {
+        var item = MakeSong(1) with { Title = "演出现场", Netease = null };
+        var bili = MakeTask(item, "", DownloadState.Downloading) with
+        {
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            OutputFileName = "live-Mix.M4A",
+        };
+        var song = MakeSong(2) with { Title = "另一场现场" };
+        var netease = MakeTask(song, "", DownloadState.Queued) with
+        {
+            CreatedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            OutputFileName = "Mix.flac",
+        };
+        var youtube = bili with { Item = item with { YoutubeId = "video", Music = true } };
+        var wrongSearch = bili with { OutputFileName = "drums.flac" };
+        var wrongType = bili with { OutputFileName = "Mix.mp4" };
+        var wrongState = bili with { State = DownloadState.Paused };
+        var criteria = new QueueFilterCriteria
+        {
+            Platforms = new HashSet<QueuePlatform> { QueuePlatform.Bilibili, QueuePlatform.Netease },
+            Query = " ｍｉｘ　现场 ",
+            MediaType = QueueMediaType.Audio,
+            TaskState = QueueTaskStateFilter.Active,
+        };
+
+        Assert.Equal(new[] { netease, bili }, QueueFilter.Apply([bili, youtube, wrongSearch, wrongType, wrongState, netease], criteria));
+        Assert.Equal(4, criteria.ActiveFilterCount);
+    }
+
+    [Fact]
+    public void ApplyDistinguishesMediaFromSourceAndLegacyFileNames()
+    {
+        var item = MakeSong(1) with { Netease = null };
+        var video = MakeTask(item, "", DownloadState.Completed) with { OutputFileName = "recording.mp4" };
+        var extractedAudio = video with
+        {
+            AudioOutput = new(new AudioTrack("audio", "AAC", 128, "", 2, 0, false, null, null)),
+        };
+        var legacyAudio = video with { FilePath = @"C:\Audio\recording.AAC" };
+        var youtubeMusic = video with { Item = item with { YoutubeId = "abc", Music = true } };
+        var soundCloud = video with { Item = item with { ExternalPlatform = BridgePlatform.SoundCloud } };
+        var xImage = video with { Item = item with { X = new("100", "name", "photo", "image", ".jpg") } };
+        var xGif = video with { Item = item with { X = new("100", "name", "gif", "gif", ".mp4", ExportGif: true) } };
+        var legacyImage = video with { FinalFileName = "cover.PnG" };
+        var xMarkdown = video with { Item = item with { X = new("100", "name", "text", "markdown", ".md") } };
+        var legacyDocument = video with { FilePath = "/documents/archive.MD" };
+        var tasks = new[] { video, extractedAudio, legacyAudio, youtubeMusic, soundCloud, xImage, xGif, legacyImage, xMarkdown, legacyDocument };
+
+        Assert.Equal(video, Assert.Single(QueueFilter.Apply(tasks, new() { MediaType = QueueMediaType.Video })));
+        Assert.Equal(new[] { extractedAudio, legacyAudio, youtubeMusic, soundCloud }, QueueFilter.Apply(tasks, new() { MediaType = QueueMediaType.Audio }));
+        Assert.Equal(new[] { xImage, xGif, legacyImage }, QueueFilter.Apply(tasks, new() { MediaType = QueueMediaType.Image }));
+        Assert.Equal(new[] { xMarkdown, legacyDocument }, QueueFilter.Apply(tasks, new() { MediaType = QueueMediaType.Document }));
+    }
+
+    [Fact]
+    public void ApplySupportsEachTaskStateAndIncludesMergingInActive()
+    {
+        var tasks = Enum.GetValues<DownloadState>().Select(state => MakeTask(MakeSong(1), "", state)).ToArray();
+
+        Assert.Equal(tasks, QueueFilter.Apply(tasks, new()));
+        Assert.Equal(new[] { DownloadState.Queued, DownloadState.Downloading, DownloadState.Merging },
+            QueueFilter.Apply(tasks, new() { TaskState = QueueTaskStateFilter.Active }).Select(task => task.State));
+        Assert.Equal(DownloadState.Paused, Assert.Single(QueueFilter.Apply(tasks, new() { TaskState = QueueTaskStateFilter.Paused })).State);
+        Assert.Equal(DownloadState.Failed, Assert.Single(QueueFilter.Apply(tasks, new() { TaskState = QueueTaskStateFilter.Failed })).State);
+        Assert.Equal(DownloadState.Canceled, Assert.Single(QueueFilter.Apply(tasks, new() { TaskState = QueueTaskStateFilter.Canceled })).State);
+    }
+
+    [Fact]
+    public void ApplyProbesFileStatusOnlyForMatchingCompletedTasks()
+    {
+        var available = MakeTask(MakeSong(1), "", DownloadState.Completed);
+        var missing = MakeTask(MakeSong(2), "", DownloadState.Completed);
+        var unknown = MakeTask(MakeSong(3), "", DownloadState.Completed);
+        var unrelated = MakeTask(MakeSong(4) with { Netease = null }, "", DownloadState.Completed);
+        var active = available with { State = DownloadState.Downloading };
+        var tasks = new[] { active, available, missing, unknown, unrelated };
+        var criteria = new QueueFilterCriteria { Platforms = new HashSet<QueuePlatform> { QueuePlatform.Netease } };
+
+        var probed = new List<DownloadTaskData>();
+        CompletedFileStatus Resolve(DownloadTaskData task)
+        {
+            probed.Add(task);
+            return task == available ? CompletedFileStatus.Available
+                : task == missing ? CompletedFileStatus.Missing : CompletedFileStatus.Unknown;
+        }
+
+        Assert.Equal(new[] { active, available, missing, unknown }, QueueFilter.Apply(tasks, criteria, Resolve));
+        Assert.Empty(probed);
+        Assert.Equal(available, Assert.Single(QueueFilter.Apply(tasks, criteria with { FileState = QueueFileStateFilter.Available }, Resolve)));
+        Assert.Equal(new[] { available, missing, unknown }, probed);
+        probed.Clear();
+        Assert.Equal(missing, Assert.Single(QueueFilter.Apply(tasks, criteria with { FileState = QueueFileStateFilter.Missing }, Resolve)));
+        Assert.Equal(new[] { available, missing, unknown }, probed);
+    }
+
+    [Fact]
+    public void ApplyChecksLocalFilesWhenNoResolverIsProvided()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var available = MakeTask(MakeSong(1), "", DownloadState.Completed) with { FilePath = path };
+            var missing = MakeTask(MakeSong(2), "", DownloadState.Completed) with { FilePath = path + ".missing" };
+            var noPath = MakeTask(MakeSong(3), "", DownloadState.Completed);
+            var tasks = new[] { available, missing, noPath };
+
+            Assert.Equal(available, Assert.Single(QueueFilter.Apply(tasks, new() { FileState = QueueFileStateFilter.Available })));
+            Assert.Equal(new[] { missing, noPath }, QueueFilter.Apply(tasks, new() { FileState = QueueFileStateFilter.Missing }));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ApplySortsByTimestampNormalizedTitleOrProgress()
+    {
+        var oldest = MakeTask(MakeSong(1) with { Title = "Ｂｅｔａ" }, "", DownloadState.Downloading) with
+        {
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            Progress = 60,
+        };
+        var middle = MakeTask(MakeSong(2) with { Title = "  alpha  " }, "", DownloadState.Downloading) with
+        {
+            CreatedAt = oldest.CreatedAt.AddSeconds(1),
+            Progress = 90,
+        };
+        var newest = MakeTask(MakeSong(3) with { Title = "Alpha" }, "", DownloadState.Downloading) with
+        {
+            CreatedAt = oldest.CreatedAt.AddSeconds(2),
+            Progress = 60,
+        };
+        var tasks = new[] { oldest, newest, middle };
+
+        Assert.Equal(new[] { newest, middle, oldest }, QueueFilter.Apply(tasks, new()));
+        Assert.Equal(new[] { oldest, middle, newest }, QueueFilter.Apply(tasks, new() { SortOrder = QueueSortOrder.Oldest }));
+        Assert.Equal(new[] { newest, middle, oldest }, QueueFilter.Apply(tasks, new() { SortOrder = QueueSortOrder.TitleAsc }));
+        Assert.Equal(new[] { middle, newest, oldest }, QueueFilter.Apply(tasks, new() { SortOrder = QueueSortOrder.ProgressDesc }));
+    }
+
+    [Fact]
+    public void CriteriaCountEachActiveDimensionOnceAndTreatAllAsUnrestricted()
+    {
+        var criteria = new QueueFilterCriteria
+        {
+            Platforms = new HashSet<QueuePlatform> { QueuePlatform.All, QueuePlatform.Netease },
+            Query = " \t　",
+        };
+        var bili = MakeTask(MakeSong(1) with { Netease = null }, "", DownloadState.Completed);
+        Assert.True(criteria.IsEmpty);
+        Assert.False(criteria.HasActiveFilters);
+        Assert.Equal(0, criteria.ActiveFilterCount);
+        Assert.Equal(bili, Assert.Single(QueueFilter.Apply([bili], criteria)));
+
+        criteria = criteria with
+        {
+            Platforms = new HashSet<QueuePlatform> { QueuePlatform.Bilibili, QueuePlatform.Netease },
+            Query = "词",
+            MediaType = QueueMediaType.Audio,
+            TaskState = QueueTaskStateFilter.Active,
+            FileState = QueueFileStateFilter.Available,
+            SortOrder = QueueSortOrder.Oldest,
+        };
+        Assert.False(criteria.IsEmpty);
+        Assert.True(criteria.HasActiveFilters);
+        Assert.Equal(6, criteria.ActiveFilterCount);
+    }
+
+    [Fact]
     public async Task BatchPauseResumeAndRetryAffectOnlyTheirTargetStates()
     {
         var root = Directory.CreateTempSubdirectory("bili-batch-");

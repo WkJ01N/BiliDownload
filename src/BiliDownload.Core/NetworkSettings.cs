@@ -135,10 +135,25 @@ public sealed record NetworkSettings(ProxyMode Mode = ProxyMode.System, string P
             if (cookies != null) handler.CookieContainer = cookies;
             return handler;
         }
-        var system = CreateNativeHandler();
+        return RouteHandler(current, CreateNativeHandler);
+    }
+
+    internal static HttpMessageHandler CreateMediaHandler(Func<NetworkSettings>? current) =>
+        RouteHandler(current, proxy => new SocketsHttpHandler
+        {
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.None,
+            ConnectTimeout = TimeSpan.FromSeconds(12),
+            Proxy = proxy
+        });
+
+    private static HttpMessageHandler RouteHandler(Func<NetworkSettings>? current, Func<IWebProxy?, HttpMessageHandler> create)
+    {
+        var system = create(null);
         if (current == null) return system;
         var proxy = new RequestProxy();
-        return new RoutedHandler(system, CreateNativeHandler(proxy), proxy, current);
+        return new RoutedHandler(system, create(proxy), proxy, current);
     }
 
     private sealed class RequestProxy : IWebProxy
