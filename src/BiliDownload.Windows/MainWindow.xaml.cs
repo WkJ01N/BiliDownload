@@ -60,7 +60,7 @@ public sealed partial class MainWindow : Window
         // Editable controls can handle drag events before they reach the window's root.
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Root_DragOver), true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Root_Drop), true);
-        VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.0";
+        VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.1";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));

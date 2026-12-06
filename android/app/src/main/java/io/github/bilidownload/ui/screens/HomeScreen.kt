@@ -863,7 +863,8 @@ private fun HomeResultOptions(
     val useLargeText = LocalDensity.current.fontScale >= 1.30f
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showPrimarySideBySide = showModeMenu && primaryOption != null && maxWidth >= 260.dp && !useLargeText
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val hasPrimaryRow = showModeMenu || primaryOption != null
+        Column {
             if (showPrimarySideBySide) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     modeMenu(Modifier.weight(1f))
@@ -871,22 +872,31 @@ private fun HomeResultOptions(
                 }
             } else {
                 if (showModeMenu) modeMenu(Modifier.fillMaxWidth())
-                if (primaryOption != null) primaryMenu(Modifier.fillMaxWidth())
+                if (primaryOption != null) {
+                    if (showModeMenu) Spacer(Modifier.height(8.dp))
+                    primaryMenu(Modifier.fillMaxWidth())
+                }
             }
 
             AnimatedVisibility(visible = showAdditionalFormat, enter = HomeHeroExpand, exit = HomeHeroShrink) {
-                HomeResultFormatMenu(mp3, isActive && showAdditionalFormat, onMp3Change)
+                Box(Modifier.padding(top = if (hasPrimaryRow) 8.dp else 0.dp)) {
+                    HomeResultFormatMenu(mp3, isActive && showAdditionalFormat, onMp3Change)
+                }
             }
             AnimatedVisibility(visible = showBitrate, enter = HomeHeroExpand, exit = HomeHeroShrink) {
                 val rates = listOf(320, 192, 128)
                 ChoiceMenu(
                     "码率", rates.map { "$it kb/s" }, rates.indexOf(bitrate).coerceAtLeast(0),
-                    modifier = Modifier.fillMaxWidth(), active = isActive && showBitrate,
+                    modifier = Modifier.fillMaxWidth().padding(top = if (hasPrimaryRow || showAdditionalFormat) 8.dp else 0.dp),
+                    active = isActive && showBitrate,
                 ) { onBitrateChange(rates[it]) }
             }
             if (neteaseVariants.isNotEmpty()) {
                 val quality = neteaseQuality.takeIf { it > 0 } ?: neteaseVariants.first().quality
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.padding(top = if (hasPrimaryRow || showAdditionalFormat || showBitrate) 8.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     HomeResultQualityMenu(
                         label = "音质",
                         variants = neteaseVariants,
