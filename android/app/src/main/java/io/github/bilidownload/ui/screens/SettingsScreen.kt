@@ -1004,7 +1004,8 @@ internal fun SettingsScreen(
                                 )
                                 SaltTextButton(
                                     onClick = { showNamingVariables = !showNamingVariables },
-                                    contentPadding = PaddingValues(0.dp),
+                                    compact = true,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                                 ) {
                                     Text(if (showNamingVariables) "收起命名变量" else "展开并插入命名变量")
                                     Spacer(Modifier.width(4.dp))
@@ -1666,7 +1667,7 @@ private fun SettingsMotionParamPanel(
             ) {
                 SaltTextButton(
                     onClick = onReset,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    compact = true,
                 ) {
                     Text("恢复默认", style = MaterialTheme.typography.labelMedium)
                 }

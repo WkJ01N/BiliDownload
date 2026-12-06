@@ -8,6 +8,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -197,9 +198,17 @@ internal fun HomeScreen(
             if (remainingImportedLinks > 0) {
                 SideEffect { lastRemainingCount = remainingImportedLinks }
             }
+            val hasHeroFooterTextAction = (!search.active && actionState.showRestoreInput) || (!search.active && remainingImportedLinks > 0)
+            val heroBottomPadding by animateDpAsState(
+                targetValue = if (hasHeroFooterTextAction) 8.dp else 16.dp,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "heroBottomPadding",
+            )
             SaltCard {
                 Column(
-                    modifier = Modifier.animateContentSize(HomeExpandSpec).padding(16.dp),
+                    modifier = Modifier
+                        .animateContentSize(HomeExpandSpec)
+                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = heroBottomPadding),
                 ) {
                     SaltSegmentedControl(
                         options = listOf("link" to "链接解析", "search" to "网易云搜索"),
@@ -296,8 +305,8 @@ internal fun HomeScreen(
                                             onClick = {
                                                 if (!latestSearchActive && actionState.showRestoreInput) onRestoreCachedInput()
                                             },
-                                            modifier = Modifier.padding(top = 4.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            compact = true,
+                                            modifier = Modifier.padding(top = 6.dp),
                                         ) { Text("填回上次链接") }
                                     }
                                 }
@@ -313,8 +322,9 @@ internal fun HomeScreen(
                         val visibleCount = remainingImportedLinks.takeIf { it > 0 } ?: lastRemainingCount
                         SaltTextButton(
                             enabled = !loading && !importingLinkFile && !search.active && remainingImportedLinks > 0,
+                            compact = true,
                             onClick = { if (!latestSearchActive && remainingImportedLinks > 0) onParseImportedBatch() },
-                            modifier = Modifier.padding(top = 8.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         ) {
                             Text("解析下一批（剩余 $visibleCount 条）")
                         }
@@ -432,8 +442,7 @@ internal fun HomeScreen(
                                     }
                                     SaltTextButton(
                                         onClick = onSelectAll,
-                                        modifier = Modifier.height(32.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        compact = true,
                                     ) { Text("全选") }
                                     HomeResultsDismissButton(selected.isNotEmpty(), onSelectNone, onCloseResults)
                                 }
@@ -566,7 +575,7 @@ internal fun HomeScreen(
                         }
 
                         Row(
-                            modifier = Modifier.padding(12.dp, 10.dp, 12.dp, 12.dp),
+                            modifier = Modifier.padding(12.dp, 10.dp, 12.dp, 8.dp),
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -720,7 +729,7 @@ internal fun HomeScreen(
                                     )
                                     SaltTextButton(
                                         onClick = { onRenameItem(item, renderedName.substringBeforeLast('.')) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        compact = true,
                                     ) {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_edit),
@@ -783,8 +792,8 @@ private fun HomeResultsDismissButton(hasSelection: Boolean, onSelectNone: () -> 
     val label = if (hasSelection) "取消" else "关闭"
     SaltTextButton(
         onClick = if (hasSelection) onSelectNone else onCloseResults,
-        modifier = Modifier.height(32.dp).semantics { contentDescription = label },
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        compact = true,
+        modifier = Modifier.semantics { contentDescription = label },
     ) {
         AnimatedContent(
             targetState = !hasSelection,

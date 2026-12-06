@@ -574,28 +574,36 @@ fun SaltTextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    compact: Boolean = false,
     shape: Shape = RoundedCornerShape(10.dp),
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
-    contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
+    contentPadding: PaddingValues = if (compact) PaddingValues(horizontal = 8.dp, vertical = 4.dp) else ButtonDefaults.TextButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
     val highlightColor = if (saltColors().isDark) Color.White else Color.Black
-    SaltSurfaceButton(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        colors = colors,
-        border = null,
-        contentPadding = contentPadding,
-        minWidth = ButtonDefaults.MinWidth,
-        minHeight = ButtonDefaults.MinHeight,
-        pressedScale = 0.87f,
-        pressedAlpha = 0.72f,
-        highlightAlpha = 0.10f,
-        highlightColor = highlightColor,
-        content = content,
-    )
+    val button: @Composable () -> Unit = {
+        SaltSurfaceButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            shape = shape,
+            colors = colors,
+            border = null,
+            contentPadding = contentPadding,
+            minWidth = if (compact) 48.dp else ButtonDefaults.MinWidth,
+            minHeight = if (compact) 32.dp else ButtonDefaults.MinHeight,
+            pressedScale = 0.87f,
+            pressedAlpha = 0.72f,
+            highlightAlpha = 0.10f,
+            highlightColor = highlightColor,
+            content = content,
+        )
+    }
+    if (compact) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified, content = button)
+    } else {
+        button()
+    }
 }
 
 @Composable
