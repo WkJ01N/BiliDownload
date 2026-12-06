@@ -1,7 +1,9 @@
 package io.github.bilidownload
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueControlsTest {
@@ -46,6 +48,126 @@ class QueueControlsTest {
         assertEquals(listOf(netease), search.filter(rows, "netease", QueuePlatform.Netease))
         assertEquals(listOf(x), search.filter(rows, "x", QueuePlatform.X))
         assertEquals(emptyList<DownloadEntry>(), search.filter(rows, "netease", QueuePlatform.YouTube))
+    }
+
+    @Test
+    fun platformMultiSelectMatchesAnySelectedPlatformAndAllClearsRestriction() {
+        val bili = task("bili")
+        val youtube = task("youtube").let { it.copy(item = it.item.copy(youtubeId = "yt")) }
+        val netease = task("netease").let { it.copy(item = it.item.copy(netease = NeteaseSong(1))) }
+        val rows = listOf(bili, youtube, netease)
+        val search = QueueSearch()
+        val filter = QueueFilterState(platforms = setOf(QueuePlatform.Bilibili, QueuePlatform.Netease))
+
+        assertEquals(listOf(bili, netease), search.filter(rows, "", filter))
+        assertEquals(1, filter.activeFilterCount)
+        assertFalse(filter.isDefault)
+        val all = filter.copy(platforms = filter.platforms + QueuePlatform.All)
+        assertEquals(rows, search.filter(rows, "", all))
+        assertTrue(all.isDefault)
+        assertEquals(rows, search.filter(rows, "", QueueFilterState()))
+    }
+
+    @Test
+    fun mediaFilterRecognizesAudioMetadataExtensionsAndXArtifacts() {
+        val audioExport = task("export").copy(
+            audioOutput = AudioOutput(AudioTrack("audio", "AAC", 0, "", 2, 2.0, false, null, null)),
+        )
+        val netease = task("netease").let { it.copy(item = it.item.copy(netease = NeteaseSong(1))) }
+        val youtubeMusic = task("music").let { it.copy(item = it.item.copy(music = true)) }
+        val namedAudio = listOf("MP3", "m4a", "flac", "opus", "ogg", "wav").map { extension ->
+            task(extension).copy(outputFileName = "track.$extension")
+        }
+        val legacyAudio = task("legacy").copy(uri = "content://media/audio/older.wav")
+        val finalAudio = task("final").copy(finalFileName = "stored.M4A")
+        val image = task("image").let {
+            it.copy(item = it.item.copy(x = XContent("123", "handle", "photo", "image", ".jpg", null, emptyList(), false, 0.0)))
+        }
+        val document = task("document").let {
+            it.copy(item = it.item.copy(x = XContent("456", "handle", null, "text", ".md", null, emptyList(), false, 0.0,
+                document = XDocument("author", "handle", "text", "date", "url", null, false))))
+        }
+        val video = task("video").copy(finalFileName = "video.mp4")
+        val gif = task("gif").let {
+            it.copy(item = it.item.copy(x = XContent("789", "handle", "gif", "gif", ".gif", null, emptyList(), false, 1.0)))
+        }
+        val audio = listOf(audioExport, netease, youtubeMusic, legacyAudio, finalAudio) + namedAudio
+        val rows = audio + listOf(image, document, video, gif)
+        val search = QueueSearch()
+
+        assertEquals(audio, search.filter(rows, "", QueueFilterState(mediaType = QueueMediaType.Audio)))
+        assertEquals(listOf(image, document), search.filter(rows, "", QueueFilterState(mediaType = QueueMediaType.ImageAndDoc)))
+        assertEquals(listOf(video, gif), search.filter(rows, "", QueueFilterState(mediaType = QueueMediaType.Video)))
+    }
+
+    @Test
+    fun taskStateFilterGroupsActiveStatesAndKeepsInactiveStatesSeparate() {
+        val active = listOf("Queued", "Downloading", "Merging").map { task(it, state = it) }
+        val paused = task("paused", state = "Paused")
+        val failed = task("failed", state = "Failed")
+        val canceled = task("canceled", state = "Canceled")
+        val rows = active + listOf(paused, failed, canceled)
+        val search = QueueSearch()
+
+        assertEquals(active, search.filter(rows, "", QueueFilterState(taskState = QueueTaskStateFilter.Active)))
+        assertEquals(listOf(paused), search.filter(rows, "", QueueFilterState(taskState = QueueTaskStateFilter.Paused)))
+        assertEquals(listOf(failed), search.filter(rows, "", QueueFilterState(taskState = QueueTaskStateFilter.Failed)))
+        assertEquals(listOf(canceled), search.filter(rows, "", QueueFilterState(taskState = QueueTaskStateFilter.Canceled)))
+    }
+
+    @Test
+    fun completedFileFilterUsesProbeAndMarksMissingLocations() {
+        val available = task("available", state = "Completed").copy(uri = "content://test/available")
+        val unknown = task("unknown", state = "Completed").copy(uri = "content://test/unknown")
+        val unchecked = task("unchecked", state = "Completed").copy(uri = "content://test/unchecked")
+        val moved = task("moved", state = "Completed").copy(uri = "content://test/moved")
+        val noUri = task("noUri", state = "Completed")
+        val blankUri = task("blankUri", state = "Completed").copy(uri = "  ")
+        val rows = listOf(available, unknown, unchecked, moved, noUri, blankUri)
+        val states = mapOf(
+            available.uri to CompletedFileState.Available,
+            unknown.uri to CompletedFileState.Unknown,
+            moved.uri to CompletedFileState.Missing,
+        )
+        val search = QueueSearch()
+
+        assertEquals(listOf(moved, noUri, blankUri), search.filter(rows, "", QueueFilterState(fileFilter = CompletedFileFilter.Missing), states))
+        assertEquals(listOf(available, unknown, unchecked), search.filter(rows, "", QueueFilterState(fileFilter = CompletedFileFilter.Available), states))
+    }
+
+    @Test
+    fun sortUsesStoreOrderOrNormalizedTitleWithStableTies() {
+        val zulu = task("1", title = "Zulu")
+        val firstAlpha = task("2", title = "ＡLPHA")
+        val beta = task("3", title = "beta")
+        val secondAlpha = task("4", title = "alpha")
+        val rows = listOf(zulu, firstAlpha, beta, secondAlpha)
+        val search = QueueSearch()
+
+        assertEquals(rows, search.filter(rows, "", QueueFilterState(sortOrder = QueueSortOrder.Newest)))
+        assertEquals(rows.reversed(), search.filter(rows, "", QueueFilterState(sortOrder = QueueSortOrder.Oldest)))
+        assertEquals(listOf(firstAlpha, secondAlpha, beta, zulu), search.filter(rows, "", QueueFilterState(sortOrder = QueueSortOrder.TitleAsc)))
+    }
+
+    @Test
+    fun searchCombinesTermsPlatformsMediaStateAndSorting() {
+        val bili = task("bili", title = "ＡLPHA", state = "Paused").copy(outputFileName = "live.m4a")
+        val netease = bili.copy(id = "netease", item = bili.item.copy(netease = NeteaseSong(1)))
+        val youtube = bili.copy(id = "youtube", item = bili.item.copy(youtubeId = "yt"))
+        val video = bili.copy(id = "video", outputFileName = "live.mp4")
+        val queued = bili.copy(id = "queued", state = "Queued")
+        val otherFilename = bili.copy(id = "other", outputFileName = "studio.m4a")
+        val filter = QueueFilterState(
+            platforms = setOf(QueuePlatform.Bilibili, QueuePlatform.Netease),
+            mediaType = QueueMediaType.Audio,
+            taskState = QueueTaskStateFilter.Paused,
+            sortOrder = QueueSortOrder.Oldest,
+        )
+
+        assertEquals(4, filter.activeFilterCount)
+        assertEquals(listOf(netease, bili), QueueSearch().filter(
+            listOf(bili, netease, youtube, video, queued, otherFilename), "alpha　LIVE", filter,
+        ))
     }
 
     @Test

@@ -885,18 +885,18 @@ internal data class NeteaseDownloadCheckpoint(
 
 private enum class NeteasePartResult { Complete, Continue, Reset }
 
-private data class ParsedContentRange(val start: Long, val end: Long, val total: Long)
+internal data class ParsedContentRange(val start: Long, val end: Long, val total: Long)
 
 private fun upgradeMediaUrlToHttps(url: String): String =
     if (url.startsWith("http://", ignoreCase = true)) "https://" + url.substring(7) else url
 
-private fun parseStrongEtag(value: String?): String? {
+internal fun parseStrongEtag(value: String?): String? {
     val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (trimmed == "*" || trimmed.startsWith("W/", ignoreCase = true)) return null
     return trimmed
 }
 
-private fun parseContentRangeHeader(value: String?): ParsedContentRange? {
+internal fun parseContentRangeHeader(value: String?): ParsedContentRange? {
     val trimmed = value?.trim() ?: return null
     if (!trimmed.startsWith("bytes ", ignoreCase = true)) return null
     val spec = trimmed.substring(6).trim()

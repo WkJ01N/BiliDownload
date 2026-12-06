@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -29,8 +30,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -43,10 +46,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +84,8 @@ private fun sessionActionLabel(kind: String?): String = when (kind) {
 }
 private val QueueExpandSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 440f)
 private val QueueShrinkSpec = spring<IntSize>(dampingRatio = 0.92f, stiffness = 480f)
+private val QueueItemFadeSpec = tween<Float>(180, easing = FastOutSlowInEasing)
+private val QueueItemPlacementSpec = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 460f)
 private val CompactBtnShape = RoundedCornerShape(9.dp)
 private val ComfortableBtnShape = RoundedCornerShape(10.dp)
 private val ProgressClip2 = RoundedCornerShape(2.dp)
@@ -112,13 +128,15 @@ private fun CompactQueueProgressStatusText(
 @Composable
 internal fun QueueScreen(
     completedOnly: Boolean,
+    isActive: Boolean,
     listState: LazyListState,
+    quickFabPosition: String,
     entries: List<DownloadEntry>,
     visible: List<DownloadEntry>,
     query: String,
-    platform: QueuePlatform,
+    filter: QueueFilterState,
     onQueryChange: (String) -> Unit,
-    onPlatformChange: (QueuePlatform) -> Unit,
+    onFilterChange: (QueueFilterState) -> Unit,
     batchInProgress: Boolean,
     onBatchAction: (QueueBatchAction) -> Unit,
     downloadMetrics: State<Map<String, DownloadTelemetry>>?,
@@ -147,13 +165,33 @@ internal fun QueueScreen(
     onGoHome: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val hasFilter = query.isNotBlank() || platform != QueuePlatform.All
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var filterSheetOpen by remember(isActive) { mutableStateOf(false) }
+    val hasFilter = query.isNotBlank() || !filter.isDefault
+    val awayFromTop by remember(listState) {
+        derivedStateOf {
+            val index = listState.firstVisibleItemIndex
+            index >= 3 || (index == 2 && listState.firstVisibleItemScrollOffset > 120)
+        }
+    }
     val activeCount = remember(visible, completedOnly) {
         if (completedOnly) 0 else visible.count { it.state in ActiveTaskStates }
     }
 
-    if (completedOnly && selectionMode) {
+    if (isActive && completedOnly && selectionMode) {
         BackHandler { onExitSelection() }
+    }
+
+    if (isActive && filterSheetOpen) {
+        QueueFilterSheet(
+            completedOnly = completedOnly,
+            filter = filter,
+            matchingCount = visible.size,
+            totalCount = entries.size,
+            onFilterChange = onFilterChange,
+            onDismiss = { filterSheetOpen = false },
+        )
     }
 
     val itemGap = when (listDensity) {
@@ -165,55 +203,53 @@ internal fun QueueScreen(
         "card_${if (completedOnly) "done" else "queue"}_$listDensity"
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(itemGap),
-    ) {
+    val listContent: LazyListScope.() -> Unit = {
         item(key = "header", contentType = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (completedOnly) "已完成" else "下载队列",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            SaltPageTitleHeader(title = if (completedOnly) "已完成" else "下载队列") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val isFiltered = query.isNotBlank() || platform != QueuePlatform.All
                     if (completedOnly) {
-                        val badge = if (isFiltered) "共 ${visible.size}/${entries.size} 项" else "共 ${visible.size} 项"
+                        val badge = if (hasFilter) "共 ${visible.size}/${entries.size} 项" else "共 ${visible.size} 项"
                         SaltStatusBadge(badge, if (visible.isNotEmpty()) BadgeTone.Success else BadgeTone.Neutral)
-                        SaltAnimatedAction(
-                            visible = !selectionMode && visible.isNotEmpty(),
-                            startSpacing = 6.dp,
-                        ) {
+                        val selectionAvailable = visible.isNotEmpty() || selectionMode
+                        SaltAnimatedAction(visible = selectionAvailable, startSpacing = 6.dp) {
+                            val label = if (selectionMode) "取消" else "多选"
                             SaltTonalButton(
-                                onClick = { onEnterSelection(null) },
+                                onClick = { if (selectionMode) onExitSelection() else onEnterSelection(null) },
+                                enabled = selectionAvailable,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(32.dp),
+                                modifier = Modifier.height(32.dp).semantics { contentDescription = label },
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_checklist),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("多选", style = MaterialTheme.typography.labelMedium)
+                                AnimatedContent(
+                                    targetState = selectionMode,
+                                    modifier = Modifier.clearAndSetSemantics { },
+                                    contentAlignment = Alignment.Center,
+                                    transitionSpec = {
+                                        (fadeIn(tween(150, easing = FastOutSlowInEasing)) + scaleIn(tween(150), initialScale = 0.94f)) togetherWith
+                                            (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.94f))
+                                    },
+                                    label = "completedSelectionAction",
+                                ) { selecting ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(if (selecting) R.drawable.ic_clear else R.drawable.ic_checklist),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(if (selecting) "取消" else "多选", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     } else {
                         SaltStatusBadge("进行中 $activeCount", if (activeCount > 0) BadgeTone.Info else BadgeTone.Neutral)
                         Spacer(Modifier.width(6.dp))
-                        SaltStatusBadge(if (isFiltered) "队列 ${visible.size}/${entries.size}" else "队列 ${visible.size}", BadgeTone.Neutral)
+                        SaltStatusBadge(if (hasFilter) "队列 ${visible.size}/${entries.size}" else "队列 ${visible.size}", BadgeTone.Neutral)
                     }
                     Spacer(Modifier.width(4.dp))
                     QueueBatchMenu(completedOnly, entries, batchInProgress, onBatchAction)
@@ -222,23 +258,26 @@ internal fun QueueScreen(
         }
 
         item(key = "filters", contentType = "filters") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            var searchHeightPx by remember { mutableIntStateOf(0) }
+            val searchHeight = if (searchHeightPx == 0) 44.dp else with(LocalDensity.current) { searchHeightPx.toDp() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 SaltTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     placeholder = "搜索标题、歌手或文件名",
+                    modifier = Modifier.weight(1f).onSizeChanged { searchHeightPx = it.height },
                     maxLines = 1,
                     showClear = true,
                     singleLine = true,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (option in QueuePlatform.entries) {
-                        FilterChip(
-                            selected = platform == option,
-                            onClick = { onPlatformChange(option) },
-                            label = { Text(option.label) },
-                            shape = RoundedCornerShape(18.dp),
-                        )
+                QueueFilterButton(activeCount = filter.activeFilterCount, height = searchHeight) {
+                    if (isActive) {
+                        focusManager.clearFocus()
+                        filterSheetOpen = true
                     }
                 }
             }
@@ -247,6 +286,11 @@ internal fun QueueScreen(
         if (visible.isEmpty()) {
             item(key = "empty", contentType = "empty") {
                 SaltEmptyState(
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220, delayMillis = 60, easing = FastOutSlowInEasing),
+                        placementSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+                        fadeOutSpec = tween(140, easing = FastOutSlowInEasing),
+                    ),
                     iconRes = if (completedOnly) R.drawable.ic_complete else R.drawable.ic_download,
                     title = when {
                         hasFilter && completedOnly -> "没有符合筛选条件的记录"
@@ -255,14 +299,17 @@ internal fun QueueScreen(
                         else -> "暂无下载任务"
                     },
                     actionLabel = if (hasFilter) "清除筛选" else "去解析链接",
-                    onAction = if (hasFilter) ({ onQueryChange(""); onPlatformChange(QueuePlatform.All) }) else onGoHome,
+                    onAction = if (hasFilter) ({
+                        onQueryChange("")
+                        onFilterChange(QueueFilterState())
+                    }) else onGoHome,
                 )
             }
         }
 
         items(visible, key = { it.id }, contentType = { cardContentType }) { entry ->
-            val fileMissing = completedOnly && completedFileStates[entry.uri] == CompletedFileState.Missing
-            if (completedOnly) {
+            val fileMissing = completedOnly && (entry.uri.isNullOrBlank() || completedFileStates[entry.uri] == CompletedFileState.Missing)
+            if (isActive && completedOnly && filter.fileFilter == CompletedFileFilter.All) {
                 LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
             }
             val (stateLabel, tone) = when (entry.state) {
@@ -328,7 +375,11 @@ internal fun QueueScreen(
             }
 
             SaltCard(
-                modifier = cardModifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                modifier = cardModifier.animateItem(
+                    fadeInSpec = QueueItemFadeSpec,
+                    placementSpec = QueueItemPlacementSpec,
+                    fadeOutSpec = QueueItemFadeSpec,
+                ),
                 highlighted = isSelected,
             ) {
                 when (listDensity) {
@@ -415,6 +466,234 @@ internal fun QueueScreen(
             }
         }
     }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(itemGap),
+            content = listContent,
+        )
+        SaltScrollToTopButton(
+            visible = isActive && visible.isNotEmpty() && awayFromTop,
+            position = quickFabPosition,
+            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+        )
+    }
+}
+
+@Composable
+private fun QueueFilterButton(activeCount: Int, height: Dp, onClick: () -> Unit) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    val active = activeCount > 0
+    val label = if (active) "筛选与排序，已启用 $activeCount 项筛选条件" else "筛选与排序"
+    val fill by animateColorAsState(if (active) salt.accentSoftBg else salt.subCard, label = "queueFilterFill")
+    val tint by animateColorAsState(if (active) salt.accentSoftFg else colors.onSurfaceVariant, label = "queueFilterTint")
+    val outline by animateColorAsState(if (active) colors.primary else salt.subtleBorder, label = "queueFilterBorder")
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.height(height)
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
+        shape = RoundedCornerShape(12.dp),
+        color = fill,
+        contentColor = tint,
+        border = BorderStroke(1.dp, outline),
+        interactionSource = interaction,
+    ) {
+        Row(
+            modifier = Modifier.widthIn(min = 48.dp).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_filter), contentDescription = null, modifier = Modifier.size(20.dp))
+            if (active) Text(activeCount.toString(), style = MaterialTheme.typography.labelMedium, modifier = Modifier.clearAndSetSemantics { })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueFilterSheet(
+    completedOnly: Boolean,
+    filter: QueueFilterState,
+    matchingCount: Int,
+    totalCount: Int,
+    onFilterChange: (QueueFilterState) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var dismissing by remember { mutableStateOf(false) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = saltColors().card,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = { SaltBottomSheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("筛选与排序", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "匹配 $matchingCount/$totalCount 项",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val platforms = filter.platforms.takeUnless { QueuePlatform.All in it }.orEmpty()
+                QueueFilterGroup("平台 / 来源") {
+                    QueueFilterChips(
+                        options = QueuePlatform.entries,
+                        label = QueuePlatform::label,
+                        isSelected = { if (it == QueuePlatform.All) platforms.isEmpty() else it in platforms },
+                    ) { option ->
+                        val next = when {
+                            option == QueuePlatform.All -> emptySet()
+                            option in platforms -> platforms - option
+                            else -> platforms + option
+                        }
+                        onFilterChange(filter.copy(platforms = next))
+                    }
+                }
+                QueueFilterGroup("媒体类型") {
+                    QueueFilterChips(QueueMediaType.entries, QueueMediaType::label, { it == filter.mediaType }) {
+                        onFilterChange(filter.copy(mediaType = it))
+                    }
+                }
+                if (completedOnly) {
+                    QueueFilterGroup("本地文件状态") {
+                        QueueFilterSegments(CompletedFileFilter.entries, filter.fileFilter, CompletedFileFilter::label) {
+                            onFilterChange(filter.copy(fileFilter = it))
+                        }
+                    }
+                } else {
+                    QueueFilterGroup("任务状态") {
+                        QueueFilterChips(QueueTaskStateFilter.entries, QueueTaskStateFilter::label, { it == filter.taskState }) {
+                            onFilterChange(filter.copy(taskState = it))
+                        }
+                    }
+                }
+                QueueFilterGroup("排序方式") {
+                    QueueFilterSegments(QueueSortOrder.entries, filter.sortOrder, QueueSortOrder::label) {
+                        onFilterChange(filter.copy(sortOrder = it))
+                    }
+                }
+            }
+            SaltButtonRow(
+                first = { buttonModifier ->
+                    SaltOutlinedButton(
+                        onClick = { onFilterChange(QueueFilterState()) },
+                        modifier = buttonModifier,
+                        enabled = !filter.isDefault && !dismissing,
+                    ) { Text("重置筛选") }
+                },
+                second = { buttonModifier ->
+                    SaltButton(
+                        onClick = {
+                            if (dismissing) return@SaltButton
+                            dismissing = true
+                            scope.launch {
+                                try {
+                                    sheetState.hide()
+                                    if (!sheetState.isVisible) onDismiss()
+                                } finally {
+                                    dismissing = false
+                                }
+                            }
+                        },
+                        modifier = buttonModifier,
+                        enabled = !dismissing,
+                    ) { Text("完成") }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueFilterGroup(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        content()
+    }
+}
+
+@Composable
+private fun <T : Enum<T>> QueueFilterSegments(
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 264.dp || fontScale >= 1.25f) {
+            QueueFilterChips(options, label, { it == selected }, onSelect)
+        } else {
+            SaltSegmentedControl(
+                options = options.map { it.name to label(it) },
+                selectedValue = selected.name,
+                onSelect = { key -> onSelect(options.first { it.name == key }) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> QueueFilterChips(
+    options: List<T>,
+    label: (T) -> String,
+    isSelected: (T) -> Boolean,
+    onSelect: (T) -> Unit,
+) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (option in options) {
+            val selected = isSelected(option)
+            val interaction = remember { MutableInteractionSource() }
+            val fill by animateColorAsState(if (selected) salt.accentSoftBg else salt.subCard, label = "queueChipFill")
+            val tint by animateColorAsState(if (selected) salt.accentSoftFg else colors.onSurfaceVariant, label = "queueChipTint")
+            val outline by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.45f) else salt.subtleBorder, label = "queueChipBorder")
+            FilterChip(
+                selected = selected,
+                onClick = { onSelect(option) },
+                label = { Text(label(option)) },
+                modifier = Modifier.saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
+                shape = RoundedCornerShape(10.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = fill,
+                    labelColor = tint,
+                    selectedContainerColor = fill,
+                    selectedLabelColor = tint,
+                ),
+                border = BorderStroke(1.dp, outline),
+                interactionSource = interaction,
+            )
+        }
+    }
 }
 
 @Composable
@@ -433,12 +712,19 @@ private fun QueueBatchMenu(completedOnly: Boolean, entries: List<DownloadEntry>,
         ) {
             Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "批量操作")
         }
-        DropdownMenu(expanded = expanded && !busy, onDismissRequest = { expanded = false }) {
+        SaltDropdownMenu(
+            expanded = expanded && !busy,
+            onDismissRequest = { expanded = false },
+            alignEnd = true,
+        ) {
             for (action in actions) {
-                DropdownMenuItem(
-                    text = { Text(action.label) },
+                SaltDropdownMenuItem(
+                    text = action.label,
                     enabled = states.any(action::accepts),
-                    onClick = { expanded = false; onBatchAction(action) },
+                    onClick = {
+                        expanded = false
+                        onBatchAction(action)
+                    },
                 )
             }
         }
@@ -1453,6 +1739,7 @@ fun RedownloadFormatSheet(
         sheetState = sheetState,
         containerColor = saltColors().card,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = { SaltBottomSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -1782,64 +2069,66 @@ fun RedownloadFormatSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SaltOutlinedButton(
-                    onClick = {
-                        val preferAudio = selectedMode == "audio" || selectedMode == "mp3"
-                        dismissSmoothly { onOpenInParse(preferAudio) }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                ) {
-                    Text("在解析页打开")
-                }
-                val primaryBg by animateColorAsState(
-                    targetValue = if (canEnqueue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                    animationSpec = tween(180),
-                    label = "enqueueBtnBg",
-                )
-                val primaryFg by animateColorAsState(
-                    targetValue = if (canEnqueue) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                    animationSpec = tween(180),
-                    label = "enqueueBtnFg",
-                )
-                SaltButton(
-                    enabled = canEnqueue,
-                    onClick = {
-                        when (selectedMode) {
-                            "video" -> {
-                                val v = chosenVariant ?: return@SaltButton
-                                dismissSmoothly { onEnqueue(item, v.quality, v.formatId, null, x?.extension ?: ".mp4") }
+            SaltButtonRow(
+                modifier = Modifier.padding(top = 4.dp),
+                first = { buttonModifier ->
+                    SaltOutlinedButton(
+                        onClick = {
+                            val preferAudio = selectedMode == "audio" || selectedMode == "mp3"
+                            dismissSmoothly { onOpenInParse(preferAudio) }
+                        },
+                        modifier = buttonModifier,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        Text("在解析页打开", textAlign = TextAlign.Center)
+                    }
+                },
+                second = { buttonModifier ->
+                    val primaryBg by animateColorAsState(
+                        targetValue = if (canEnqueue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                        animationSpec = tween(180),
+                        label = "enqueueBtnBg",
+                    )
+                    val primaryFg by animateColorAsState(
+                        targetValue = if (canEnqueue) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        animationSpec = tween(180),
+                        label = "enqueueBtnFg",
+                    )
+                    SaltButton(
+                        enabled = canEnqueue,
+                        onClick = {
+                            when (selectedMode) {
+                                "video" -> {
+                                    val v = chosenVariant ?: return@SaltButton
+                                    dismissSmoothly { onEnqueue(item, v.quality, v.formatId, null, x?.extension ?: ".mp4") }
+                                }
+                                "audio", "mp3" -> {
+                                    val a = chosenAudio ?: return@SaltButton
+                                    val cap = if (item.netease != null) {
+                                        a.track.id.removePrefix("netease-").toIntOrNull() ?: NeteaseQuality.defaultCode(item)
+                                    } else 0
+                                    dismissSmoothly { onEnqueue(item, cap, a.track.id, a, a.extension) }
+                                }
+                                "gif" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".gif") }
+                                "mp4" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".mp4") }
+                                else -> dismissSmoothly { onEnqueue(item, entry.quality, entry.formatId, entry.audioOutput, x?.extension ?: ".mp4") }
                             }
-                            "audio", "mp3" -> {
-                                val a = chosenAudio ?: return@SaltButton
-                                val cap = if (item.netease != null) {
-                                    a.track.id.removePrefix("netease-").toIntOrNull() ?: NeteaseQuality.defaultCode(item)
-                                } else 0
-                                dismissSmoothly { onEnqueue(item, cap, a.track.id, a, a.extension) }
-                            }
-                            "gif" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".gif") }
-                            "mp4" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".mp4") }
-                            else -> dismissSmoothly { onEnqueue(item, entry.quality, entry.formatId, entry.audioOutput, x?.extension ?: ".mp4") }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primaryBg,
-                        contentColor = primaryFg,
-                        disabledContainerColor = primaryBg,
-                        disabledContentColor = primaryFg,
-                    ),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                ) {
-                    Text("加入下载队列", fontWeight = FontWeight.SemiBold)
-                }
-            }
+                        },
+                        modifier = buttonModifier,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = primaryBg,
+                            contentColor = primaryFg,
+                            disabledContainerColor = primaryBg,
+                            disabledContentColor = primaryFg,
+                        ),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        Text("加入下载队列", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                    }
+                },
+            )
         }
     }
 }

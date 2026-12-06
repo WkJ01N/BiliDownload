@@ -7,10 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,13 +21,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import io.github.bilidownload.AudioFileSnapshot
 import io.github.bilidownload.AudioToolbox
 import io.github.bilidownload.BiliException
 import io.github.bilidownload.LocalAudioFormat
-import io.github.bilidownload.AudioFileSnapshot
 import io.github.bilidownload.LocalAudioTags
 import io.github.bilidownload.LocalAudioUnlock
-import io.github.bilidownload.saltColors
+import io.github.bilidownload.ui.components.SaltDialog
+import io.github.bilidownload.ui.components.SaltDropdownMenu
+import io.github.bilidownload.ui.components.SaltDropdownMenuItem
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTonalButton
 import kotlinx.coroutines.CancellationException
@@ -118,16 +119,12 @@ private fun AudioBatchDialog(toolbox: AudioToolbox, batch: AudioBatch, onDismiss
         request.start()
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!running) onDismiss() },
-        shape = RoundedCornerShape(20.dp),
-        containerColor = saltColors().card,
+    SaltDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = !running, dismissOnBackPress = !running),
         title = { Text(if (batch.unlock) "解锁本地音频" else "批量转码") },
         text = {
-            Column(
-                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val completed = outcome
                 when {
                     running -> {
@@ -161,13 +158,16 @@ private fun AudioBatchDialog(toolbox: AudioToolbox, batch: AudioBatch, onDismiss
             }
         },
         confirmButton = {
-            if (!running) SaltTextButton(onClick = if (outcome != null || canceled) onDismiss else ::start) {
-                Text(if (outcome != null || canceled) "完成" else "开始")
+            if (!running) {
+                val finished = outcome != null || canceled
+                SaltTextButton(onClick = { if (finished) dismissWithAnimation(onDismiss) else start() }) {
+                    Text(if (finished) "完成" else "开始")
+                }
             }
         },
         dismissButton = {
             if (running || outcome == null && !canceled) SaltTextButton(onClick = {
-                if (running) job?.cancel() else onDismiss()
+                if (running) job?.cancel() else dismissWithAnimation(onDismiss)
             }) { Text("取消") }
         },
     )
@@ -180,11 +180,17 @@ private fun AudioFormatChooser(format: LocalAudioFormat, choices: List<LocalAudi
         Text("输出格式", modifier = Modifier.weight(1f))
         Box {
             SaltTonalButton(onClick = { opened = true }) { Text(format.label) }
-            DropdownMenu(expanded = opened, onDismissRequest = { opened = false }) {
-                for (choice in choices) DropdownMenuItem(
-                    text = { Text(choice.label) },
-                    onClick = { opened = false; onSelect(choice) },
-                )
+            SaltDropdownMenu(expanded = opened, onDismissRequest = { opened = false }) {
+                for (choice in choices) {
+                    SaltDropdownMenuItem(
+                        text = choice.label,
+                        selected = choice == format,
+                        onClick = {
+                            opened = false
+                            onSelect(choice)
+                        },
+                    )
+                }
             }
         }
     }
@@ -221,16 +227,12 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
         value = readCoverPreview(context, image, originalCover)
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        shape = RoundedCornerShape(20.dp),
-        containerColor = saltColors().card,
+    SaltDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = !saving, dismissOnBackPress = !saving),
         title = { Text("编辑标签与封面") },
         text = {
-            Column(
-                modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 tags?.let { draft ->
                     OutlinedTextField(draft.title, { tags = draft.copy(title = it) }, Modifier.fillMaxWidth(),
@@ -263,19 +265,22 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
                     scope.launch {
                         try {
                             toolbox.saveTags(uri, draft, original, image)
-                            onSaved()
                         } catch (e: CancellationException) {
+                            saving = false
                             throw e
                         } catch (e: Exception) {
-                            error = (e as? BiliException)?.message ?: "无法写入音频标签，请检查文件权限。"
-                        } finally {
                             saving = false
+                            error = (e as? BiliException)?.message ?: "无法写入音频标签，请检查文件权限。"
+                            return@launch
                         }
+                        dismissWithAnimation(onSaved)
                     }
                 }
             }) { Text("保存") }
         },
-        dismissButton = { SaltTextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } },
+        dismissButton = {
+            SaltTextButton(onClick = { dismissWithAnimation(onDismiss) }, enabled = !saving) { Text("取消") }
+        },
     )
 }
 

@@ -12,8 +12,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -32,10 +34,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.edit
@@ -43,10 +47,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.gson.reflect.TypeToken
 import io.github.bilidownload.ui.components.SaltAnimatedAlertBanner
 import io.github.bilidownload.ui.components.SaltBatchActionBar
 import io.github.bilidownload.ui.components.SaltCheckbox
+import io.github.bilidownload.ui.components.SaltDialog
 import io.github.bilidownload.ui.components.SaltFloatingNavBar
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
@@ -62,15 +68,75 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private const val LINKS_PER_IMPORT_BATCH = 100
 private const val MAX_SAVED_PARSE_ITEMS = 200
 private const val MAX_SAVED_TEXT_LENGTH = 64 * 1024
+private const val DEFAULT_NAV_REALTIME_BLUR = true
+private val QUICK_FAB_POSITIONS = setOf("Left", "Center", "Right")
+
+internal object SubPageAnimationSettings {
+    const val SLIDE = "Slide"
+    const val SCALE_FADE = "ScaleFade"
+    const val FADE = "Fade"
+
+    const val DEFAULT_STYLE = SLIDE
+    const val DEFAULT_DURATION_MS = 300
+    const val DEFAULT_DAMPING = 0.92f
+    const val DEFAULT_INTENSITY = 1.0f
+
+    val DURATION_RANGE = 180..520
+    val DAMPING_RANGE = 0.72f..1.00f
+    val INTENSITY_RANGE = 0.5f..1.6f
+    const val DURATION_STEP_MS = 20
+    const val DAMPING_STEP = 0.01f
+    const val INTENSITY_STEP = 0.1f
+
+    fun normalizeStyle(value: String?): String = when (value) {
+        SLIDE, SCALE_FADE, FADE -> value
+        else -> DEFAULT_STYLE
+    }
+
+    fun normalizeDurationMs(value: Int): Int =
+        (value.coerceIn(DURATION_RANGE).toFloat() / DURATION_STEP_MS).roundToInt() * DURATION_STEP_MS
+
+    fun normalizeDamping(value: Float): Float =
+        if (value.isNaN()) DEFAULT_DAMPING else (value.coerceIn(DAMPING_RANGE) * 100f).roundToInt() / 100f
+
+    fun normalizeIntensity(value: Float): Float =
+        if (value.isNaN()) DEFAULT_INTENSITY else (value.coerceIn(INTENSITY_RANGE) * 10f).roundToInt() / 10f
+
+    fun backDurationMs(durationMs: Int): Int = (durationMs * 0.88f).roundToInt().coerceIn(150, 480)
+}
 
 private val savedText = Saver<String?, String>(
     save = { text -> text?.takeIf { it.length <= MAX_SAVED_TEXT_LENGTH } },
     restore = { it },
 )
+
+private val queueFilterSaver = listSaver<QueueFilterState, String>(
+    save = { filter ->
+        val platforms = if (filter.hasPlatformFilter) filter.platforms.map { it.name } else emptyList()
+        listOf(filter.mediaType.name, filter.taskState.name, filter.fileFilter.name, filter.sortOrder.name) + platforms
+    },
+    restore = { saved ->
+        val platforms = saved.drop(4).toSet()
+        QueueFilterState(
+            platforms = QueuePlatform.entries.filter { it != QueuePlatform.All && it.name in platforms }.toSet(),
+            mediaType = QueueMediaType.entries.firstOrNull { it.name == saved.getOrNull(0) } ?: QueueMediaType.All,
+            taskState = QueueTaskStateFilter.entries.firstOrNull { it.name == saved.getOrNull(1) } ?: QueueTaskStateFilter.All,
+            fileFilter = CompletedFileFilter.entries.firstOrNull { it.name == saved.getOrNull(2) } ?: CompletedFileFilter.All,
+            sortOrder = QueueSortOrder.entries.firstOrNull { it.name == saved.getOrNull(3) } ?: QueueSortOrder.Newest,
+        )
+    },
+)
+
+// Keep each tab's Compose code in a separate method instead of inlining it into the shared surface.
+@Composable
+private fun MainTabPage(content: @Composable () -> Unit) {
+    content()
+}
 
 internal val DownloadEntry.reparseAsAudio: Boolean
     get() = audioOutput != null || (item.x == null && item.externalPlatform == null)
@@ -101,17 +167,26 @@ class MainActivity : ComponentActivity() {
         setContent { BiliScreen() }
     }
 
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
     private fun requestHighRefreshRate() {
         runCatching {
             val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
             val currentMode = activeDisplay?.mode ?: return
             val bestMode = activeDisplay.supportedModes
-                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate + 1f) {
-                window.attributes = window.attributes.apply {
-                    preferredDisplayModeId = bestMode.modeId
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
                 }
+                .maxByOrNull { it.refreshRate } ?: return
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != bestMode.modeId || attrs.preferredRefreshRate != bestMode.refreshRate) {
+                attrs.preferredDisplayModeId = bestMode.modeId
+                attrs.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = attrs
             }
         }
     }
@@ -137,7 +212,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && (detectRequested || getSharedPreferences("settings", MODE_PRIVATE).getBoolean("detect", false))) {
+        if (!hasFocus) return
+        requestHighRefreshRate()
+        if (detectRequested || getSharedPreferences("settings", MODE_PRIVATE).getBoolean("detect", false)) {
             detectRequested = false
             runCatching {
                 val clipboard = getSystemService(ClipboardManager::class.java)
@@ -161,10 +238,33 @@ class MainActivity : ComponentActivity() {
         var pageAnimDurationMs by rememberSaveable { mutableIntStateOf(prefs.getInt("pageAnimDurationMs", 340).coerceIn(200, 520)) }
         var pageAnimDamping by rememberSaveable { mutableFloatStateOf(prefs.getFloat("pageAnimDamping", 0.90f).coerceIn(0.72f, 1.0f)) }
         var pageAnimIntensity by rememberSaveable { mutableFloatStateOf(prefs.getFloat("pageAnimIntensity", 1.0f).coerceIn(0.5f, 1.6f)) }
+        var subPageAnimStyle by rememberSaveable {
+            val saved = prefs.getString("subPageAnimStyle", SubPageAnimationSettings.DEFAULT_STYLE)
+            mutableStateOf(SubPageAnimationSettings.normalizeStyle(saved))
+        }
+        var subPageAnimDurationMs by rememberSaveable {
+            val saved = prefs.getInt("subPageAnimDurationMs", SubPageAnimationSettings.DEFAULT_DURATION_MS)
+            mutableIntStateOf(SubPageAnimationSettings.normalizeDurationMs(saved))
+        }
+        var subPageAnimDamping by rememberSaveable {
+            val saved = prefs.getFloat("subPageAnimDamping", SubPageAnimationSettings.DEFAULT_DAMPING)
+            mutableFloatStateOf(SubPageAnimationSettings.normalizeDamping(saved))
+        }
+        var subPageAnimIntensity by rememberSaveable {
+            val saved = prefs.getFloat("subPageAnimIntensity", SubPageAnimationSettings.DEFAULT_INTENSITY)
+            mutableFloatStateOf(SubPageAnimationSettings.normalizeIntensity(saved))
+        }
         var navFollowSpeed by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navFollowSpeed", 22.5f).coerceIn(14f, 34f)) }
         var navBounciness by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navBounciness", 0.20f).coerceIn(0f, 1f)) }
         var navLiquidDeform by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navLiquidDeform", 1.15f).coerceIn(0.3f, 2.0f)) }
         var navDockPressScale by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navDockPressScale", 1.04f).coerceIn(1.00f, 1.08f)) }
+        var navRealtimeBlur by rememberSaveable { mutableStateOf(prefs.getBoolean("navRealtimeBlur", DEFAULT_NAV_REALTIME_BLUR)) }
+        var autoJumpQueueOnDownload by rememberSaveable { mutableStateOf(prefs.getBoolean("autoJumpQueueOnDownload", true)) }
+        var autoJumpCompletedOnFinish by rememberSaveable { mutableStateOf(prefs.getBoolean("autoJumpCompletedOnFinish", false)) }
+        var quickFabEnabled by rememberSaveable { mutableStateOf(prefs.getBoolean("quickFabEnabled", true)) }
+        var quickFabPosition by rememberSaveable {
+            mutableStateOf(prefs.getString("quickFabPosition", "Right")?.takeIf { it in QUICK_FAB_POSITIONS } ?: "Right")
+        }
         val dark = theme == "Dark" || theme == "Default" && isSystemInDarkTheme()
 
         DisposableEffect(dark) {
@@ -177,6 +277,7 @@ class MainActivity : ComponentActivity() {
 
         BiliTheme(dark = dark, accent = accent) {
             val scope = rememberCoroutineScope()
+            val haptic = LocalHapticFeedback.current
             var currentTab by rememberSaveable { mutableIntStateOf(0) }
             var completedFileRevision by remember { mutableIntStateOf(0) }
             var settingsSubPage by rememberSaveable { mutableStateOf("Overview") }
@@ -250,6 +351,7 @@ class MainActivity : ComponentActivity() {
             }
 
             var pendingComponent by rememberSaveable { mutableStateOf<Bundle?>(null) }
+            var exitingComponentDialog by remember { mutableStateOf<Pair<Bundle, ComponentState>?>(null) }
             fun requestComponent(operation: String, taskId: String? = null, preferAudio: Boolean = false) {
                 pendingComponent = Bundle().apply {
                     putString("operation", operation)
@@ -432,8 +534,30 @@ class MainActivity : ComponentActivity() {
             val completedRows by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
 
+            LaunchedEffect(currentTab, autoJumpCompletedOnFinish) {
+                if (currentTab != 1 || !autoJumpCompletedOnFinish) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    val store = BiliApplication.store
+                    // Rebase after startup, background activity, and time spent on other pages.
+                    var previousCompletedIds = withContext(Dispatchers.IO) {
+                        store.snapshot().asSequence().filter { it.state == "Completed" }.mapTo(HashSet()) { it.id }
+                    }
+                    store.entries.collect { entries ->
+                        // Read both signals from the same store emission so the last task cannot race its completion.
+                        val completedNow = entries.asSequence().filter { it.state == "Completed" }.mapTo(HashSet()) { it.id }
+                        val justCompleted = completedNow.any { it !in previousCompletedIds }
+                        previousCompletedIds = completedNow
+                        if (justCompleted && entries.none { QueueTaskStateFilter.Active.accepts(it.state) } &&
+                            autoJumpCompletedOnFinish && currentTab == 1 && lifecycle.currentState == Lifecycle.State.RESUMED
+                        ) {
+                            navigateToTab(2)
+                        }
+                    }
+                }
+            }
+
             val completedFileProbe = remember { CompletedFileProbe(contentResolver) }
-            val completedFileStates = remember { mutableStateMapOf<String?, CompletedFileState>() }
+            val completedFileStates = remember(completedFileRevision) { mutableStateMapOf<String?, CompletedFileState>() }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 if (currentTab == 2) completedFileRevision++
             }
@@ -456,12 +580,28 @@ class MainActivity : ComponentActivity() {
 
             var queueQuery by rememberSaveable { mutableStateOf("") }
             var completedQuery by rememberSaveable { mutableStateOf("") }
-            var queuePlatform by rememberSaveable { mutableStateOf(QueuePlatform.All) }
-            var completedPlatform by rememberSaveable { mutableStateOf(QueuePlatform.All) }
+            var queueFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
+            var completedFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
             val queueSearch = remember { QueueSearch() }
             val completedSearch = remember { QueueSearch() }
-            val visibleCompleted = remember(completedRows, completedQuery, completedPlatform) {
-                completedSearch.filter(completedRows, completedQuery, completedPlatform)
+            val completedFileFilter = completedFilter.fileFilter
+            val fileFilterStates = if (completedFileFilter == CompletedFileFilter.All) emptyMap() else completedFileStates.toMap()
+            val visibleCompleted = remember(completedRows, completedQuery, completedFilter, fileFilterStates) {
+                completedSearch.filter(completedRows, completedQuery, completedFilter, fileFilterStates)
+            }
+            LaunchedEffect(currentTab, completedRows, completedFileFilter, completedFileRevision) {
+                if (currentTab != 2 || completedFileFilter == CompletedFileFilter.All) return@LaunchedEffect
+
+                // Filter results need statuses for items outside the lazy list's viewport as well.
+                val unchecked = completedRows.asSequence()
+                    .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
+                    .distinctBy { it.uri }
+                unchecked.chunked(12).forEach { batch ->
+                    val statuses = coroutineScope {
+                        batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                    }
+                    completedFileStates.putAll(statuses.toMap())
+                }
             }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -469,6 +609,11 @@ class MainActivity : ComponentActivity() {
                 save = { if (it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
                 restore = { it.toSet() },
             )) { mutableStateOf(emptySet()) }
+
+            fun exitCompletedSelection() {
+                completedSelectionMode = false
+                selectedCompleted = emptySet()
+            }
 
             LaunchedEffect(currentTab, completedIds, visibleCompleted) {
                 val visibleIds = visibleCompleted.mapTo(HashSet()) { it.id }
@@ -549,6 +694,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            fun onAddedToDownloadQueue() {
+                message = "已加入下载队列"
+                messageIsError = false
+                if (autoJumpQueueOnDownload) navigateToTab(1)
+            }
+
             fun redownloadCompleted(entry: DownloadEntry) {
                 val store = BiliApplication.store
                 val saved = store.get(entry.id)?.takeIf { it.state == "Completed" && it.uri == entry.uri } ?: return
@@ -563,9 +714,7 @@ class MainActivity : ComponentActivity() {
                             outputFileName = saved.finalFileName ?: saved.outputFileName,
                             outputFileNameTemplate = saved.outputFileNameTemplate.takeIf { saved.finalFileName == null }),
                     )
-                    message = "已加入下载队列"
-                    messageIsError = false
-                    navigateToTab(1)
+                    onAddedToDownloadQueue()
                 } catch (_: Exception) {
                     store.update(saved.id) { if (it.state == "Queued") saved else it }
                     message = "无法开始任务，请重试。"
@@ -769,6 +918,17 @@ class MainActivity : ComponentActivity() {
                 trackIds = Bundle()
                 customNamesJson = "{}"
                 message = ""; messageIsError = false; failureKind = null; detailRetry = false
+            }
+
+            fun closeHomeResults() {
+                if (searchMode && expandedSearchCollection != null) {
+                    backToSearchResults()
+                    return
+                }
+                resetHomeResults()
+                if (searchMode) searchInput = "" else input = ""
+                if (pendingComponent?.getString("operation") in listOf("parse", "details")) pendingComponent = null
+                scope.launch { s0.animateScrollToItem(0) }
             }
 
             fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
@@ -1124,16 +1284,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (pendingComponent != null && !componentState.ready && !componentState.checking) {
-                MediaComponentDialog(
-                    componentState,
-                    components.downloadBytes,
-                    onInstall = { components.startInstall() },
-                    onDismiss = {
-                        pendingComponent = null
-                        if (components.state.value.downloading) components.cancelInstall()
-                    },
-                )
+            val componentDialogRequest = exitingComponentDialog?.first ?: pendingComponent
+            val componentDialogState = exitingComponentDialog?.second
+                ?: componentState.takeUnless { it.ready || it.checking }
+            if (componentDialogRequest != null && componentDialogState != null) {
+                key(componentDialogRequest) {
+                    MediaComponentDialog(
+                        componentDialogState,
+                        components.downloadBytes,
+                        onInstall = { components.startInstall() },
+                        onDismissStarted = {
+                            exitingComponentDialog = componentDialogRequest to componentDialogState
+                            if (pendingComponent === componentDialogRequest) pendingComponent = null
+                            if (components.state.value.downloading) components.cancelInstall()
+                        },
+                        onDismiss = {
+                            if (pendingComponent === componentDialogRequest) {
+                                pendingComponent = null
+                                if (components.state.value.downloading) components.cancelInstall()
+                            }
+                            exitingComponentDialog = null
+                        },
+                    )
+                }
             }
 
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -1203,94 +1376,188 @@ class MainActivity : ComponentActivity() {
             }
 
             if (confirmClearCompleted) {
-                AlertDialog(
+                val recordIds = remember(completedRows) { completedRows.mapTo(HashSet()) { it.id } }
+                var reviewedIds by remember { mutableStateOf<Set<String>?>(null) }
+                val clearStep = updateTransition(reviewedIds?.takeIf { it == recordIds }, label = "clearCompletedStep")
+                val isFinalStep = clearStep.targetState != null
+                SaltDialog(
                     onDismissRequest = { confirmClearCompleted = false },
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = saltColors().card,
                     title = { Text("清空全部记录") },
-                    text = { Text("将清空全部已完成记录，已下载的本地文件会保留。") },
-                    confirmButton = {
-                        SaltTextButton(onClick = {
-                            confirmClearCompleted = false
-                            applyQueueBatch(QueueBatchAction.ClearCompleted)
-                        }) { Text("清空记录", color = saltColors().error) }
+                    text = {
+                        clearStep.AnimatedContent { reviewed ->
+                            if (reviewed == null) {
+                                Text("将清空全部 ${recordIds.size} 条已完成记录，已下载的本地文件会保留。")
+                            } else {
+                                Text(
+                                    "再次确认：清空后无法恢复全部已完成记录，确定继续吗？",
+                                    color = saltColors().error,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
+                        }
                     },
-                    dismissButton = { SaltTextButton(onClick = { confirmClearCompleted = false }) { Text("取消") } },
+                    confirmButton = {
+                        SaltTextButton(
+                            enabled = recordIds.isNotEmpty() && clearStep.currentState == clearStep.targetState,
+                            onClick = {
+                                if (clearStep.currentState != clearStep.targetState) return@SaltTextButton
+                                if (isFinalStep) {
+                                    val confirmed = reviewedIds?.takeIf { it == recordIds } ?: return@SaltTextButton
+                                    val latestIds = QueueBatchAction.ClearCompleted.targets(BiliApplication.store.entries.value)
+                                        .mapTo(HashSet()) { it.id }
+                                    if (confirmed != latestIds) {
+                                        reviewedIds = null
+                                        return@SaltTextButton
+                                    }
+                                    dismissWithAnimation {
+                                        confirmClearCompleted = false
+                                        applyQueueBatch(QueueBatchAction.ClearCompleted, confirmed)
+                                    }
+                                } else {
+                                    reviewedIds = recordIds.takeIf { it.isNotEmpty() }
+                                }
+                            },
+                        ) {
+                            if (isFinalStep) Text("确认全部清空", color = saltColors().error)
+                            else Text("继续清空")
+                        }
+                    },
+                    dismissButton = {
+                        SaltTextButton(onClick = { dismissWithAnimation { confirmClearCompleted = false } }) { Text("取消") }
+                        if (isFinalStep) SaltTextButton(onClick = { reviewedIds = null }) { Text("返回") }
+                    },
                 )
             }
 
             if (removeIds.isNotEmpty()) {
+                data class RemovalReview(val completedIds: Set<String>, val localFiles: Map<String, String>)
+
                 val targetIds = removeIds
                 val completedTargets = remember(targetIds, completedRows) {
                     completedRows.filter { it.id in targetIds }
                 }
-                val deletableTargets = if (removeRecordOnly) emptyList() else completedTargets.filter {
-                    !it.uri.isNullOrBlank() && completedFileStates[it.uri] != CompletedFileState.Missing
+                fun deletableFiles(entries: List<DownloadEntry>): Map<String, String> = if (removeRecordOnly) emptyMap() else buildMap {
+                    for (entry in entries) {
+                        val uri = entry.uri ?: continue
+                        if (uri.isNotBlank() && completedFileStates[uri] != CompletedFileState.Missing) put(entry.id, uri)
+                    }
                 }
-                AlertDialog(
+                val deletableTargets = deletableFiles(completedTargets)
+                val filesToDelete = if (deleteLocalFiles) deletableTargets else emptyMap()
+                val requiresReview = completedRows.isNotEmpty() && completedTargets.size == completedRows.size
+                val completedTargetIds = remember(completedTargets) { completedTargets.mapTo(HashSet()) { it.id } }
+                val review = if (requiresReview) RemovalReview(completedTargetIds, filesToDelete) else null
+                var reviewedRemoval by remember(targetIds) { mutableStateOf<RemovalReview?>(null) }
+                val removalStep = updateTransition(reviewedRemoval?.takeIf { it == review }, label = "removeCompletedStep")
+                val isFinalStep = removalStep.targetState != null
+                fun changeDeleteLocalFiles(checked: Boolean) {
+                    if (review == null || reviewedRemoval != review) deleteLocalFiles = checked
+                }
+                SaltDialog(
                     onDismissRequest = { removeIds = emptySet() },
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = saltColors().card,
                     title = { Text(if (targetIds.size > 1) "移除 ${targetIds.size} 条记录？" else "移除任务记录？") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                if (completedTargets.isNotEmpty()) "将移除选中的下载记录。"
-                                else "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。",
-                            )
-                            if (deletableTargets.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { deleteLocalFiles = !deleteLocalFiles }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    SaltCheckbox(
-                                        checked = deleteLocalFiles,
-                                        onCheckedChange = { deleteLocalFiles = it },
-                                    )
+                        removalStep.AnimatedContent { confirmed ->
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (confirmed != null) {
+                                    Text("即将移除全部 ${confirmed.completedIds.size} 条已完成记录，无法恢复。")
+                                    if (confirmed.localFiles.isNotEmpty()) {
+                                        val fileCount = confirmed.localFiles.values.toSet().size
+                                        Text(
+                                            "且将永久删除 $fileCount 个本地文件，无法恢复！",
+                                            color = saltColors().error,
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    }
+                                } else {
                                     Text(
-                                        text = if (deletableTargets.size > 1) "同时删除已下载的本地文件（${deletableTargets.size} 个）" else "同时删除已下载的本地文件",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        if (completedTargets.isNotEmpty()) "将移除选中的下载记录。"
+                                        else "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。",
                                     )
+                                    if (deletableTargets.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { changeDeleteLocalFiles(!deleteLocalFiles) }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            SaltCheckbox(checked = deleteLocalFiles, onCheckedChange = ::changeDeleteLocalFiles)
+                                            val fileCount = deletableTargets.values.toSet().size
+                                            Text(if (fileCount > 1) "同时删除已下载的本地文件（$fileCount 个）" else "同时删除已下载的本地文件")
+                                        }
+                                    }
                                 }
                             }
                         }
                     },
                     confirmButton = {
-                        SaltTextButton(onClick = {
-                            val filesToDelete = if (deleteLocalFiles) deletableTargets.mapTo(HashSet()) { it.id } else emptySet()
-                            removeIds = emptySet()
-                            scope.launch {
-                                try {
-                                    val failedDeletes = withContext(Dispatchers.IO) {
-                                        var missed = 0
-                                        for (id in targetIds) {
-                                            if (!DownloadActions.remove(this@MainActivity, id, id in filesToDelete)) {
-                                                missed++
-                                            }
-                                        }
-                                        missed
-                                    }
-                                    if (targetIds.size > 1 || completedSelectionMode) {
-                                        selectedCompleted = selectedCompleted - targetIds
-                                        if (selectedCompleted.isEmpty()) completedSelectionMode = false
-                                    }
-                                    if (failedDeletes > 0) {
-                                        message = "记录已移除，有 $failedDeletes 个本地文件未能删除或已不存在。"
-                                        messageIsError = true
-                                    }
-                                } catch (_: Exception) {
-                                    message = "移除失败，请重试。"
-                                    messageIsError = true
+                        SaltTextButton(
+                            enabled = removalStep.currentState == removalStep.targetState,
+                            onClick = {
+                                if (removalStep.currentState != removalStep.targetState) return@SaltTextButton
+                                val latestCompleted = QueueBatchAction.ClearCompleted.targets(BiliApplication.store.entries.value)
+                                val latestTargets = latestCompleted.filter { it.id in targetIds }
+                                val latestRequiresReview = latestCompleted.isNotEmpty() && latestTargets.size == latestCompleted.size
+                                val latestFiles = if (deleteLocalFiles) deletableFiles(latestTargets) else emptyMap()
+                                if (requiresReview != latestRequiresReview || latestFiles != filesToDelete ||
+                                    latestTargets.mapTo(HashSet()) { it.id } != completedTargetIds
+                                ) {
+                                    reviewedRemoval = null
+                                    return@SaltTextButton
                                 }
+                                if (review != null && !isFinalStep) {
+                                    reviewedRemoval = review
+                                    return@SaltTextButton
+                                }
+                                if (isFinalStep && (review == null || reviewedRemoval != review)) return@SaltTextButton
+                                dismissWithAnimation {
+                                    removeIds = emptySet()
+                                    scope.launch {
+                                        try {
+                                            val failedDeletes = withContext(Dispatchers.IO) {
+                                                var missed = 0
+                                                val handledUris = HashSet<String>()
+                                                for (id in targetIds) {
+                                                    val approvedUri = filesToDelete[id]
+                                                    val deleteFile = approvedUri != null && BiliApplication.store.get(id)?.uri == approvedUri &&
+                                                        handledUris.add(approvedUri)
+                                                    val removed = DownloadActions.remove(this@MainActivity, id, deleteFile)
+                                                    if (!removed || (approvedUri != null && !deleteFile)) missed++
+                                                }
+                                                missed
+                                            }
+                                            if (targetIds.size > 1 || completedSelectionMode) {
+                                                selectedCompleted = selectedCompleted - targetIds
+                                                if (selectedCompleted.isEmpty()) completedSelectionMode = false
+                                            }
+                                            if (failedDeletes > 0) {
+                                                message = "记录已移除，有 $failedDeletes 个本地文件未能删除或已不存在。"
+                                                messageIsError = true
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            message = "移除失败，请重试。"
+                                            messageIsError = true
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            when {
+                                isFinalStep -> Text("确认删除", color = saltColors().error)
+                                requiresReview -> Text("继续")
+                                else -> Text("移除")
                             }
-                        }) { Text("移除") }
+                        }
                     },
-                    dismissButton = { SaltTextButton(onClick = { removeIds = emptySet() }) { Text("取消") } },
+                    dismissButton = {
+                        SaltTextButton(onClick = { dismissWithAnimation { removeIds = emptySet() } }) { Text("取消") }
+                        if (isFinalStep) SaltTextButton(onClick = { reviewedRemoval = null }) { Text("返回") }
+                    },
                 )
             }
 
@@ -1307,10 +1574,8 @@ class MainActivity : ComponentActivity() {
                         customNamesJson = BiliApplication.gson.toJson(updated)
                         renameId = null
                     }
-                    AlertDialog(
+                    SaltDialog(
                         onDismissRequest = { renameId = null },
-                        shape = RoundedCornerShape(20.dp),
-                        containerColor = saltColors().card,
                         title = { Text("修改文件名") },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1327,12 +1592,15 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         },
-                        confirmButton = { SaltTextButton(onClick = { finish(renameText) }) { Text("保存") } },
+                        confirmButton = {
+                            SaltTextButton(onClick = {
+                                val customName = renameText
+                                dismissWithAnimation { finish(customName) }
+                            }) { Text("保存") }
+                        },
                         dismissButton = {
-                            Row {
-                                SaltTextButton(onClick = { finish(null) }) { Text("恢复默认") }
-                                SaltTextButton(onClick = { renameId = null }) { Text("取消") }
-                            }
+                            SaltTextButton(onClick = { dismissWithAnimation { finish(null) } }) { Text("恢复默认") }
+                            SaltTextButton(onClick = { dismissWithAnimation { renameId = null } }) { Text("取消") }
                         },
                     )
                 }
@@ -1392,8 +1660,7 @@ class MainActivity : ComponentActivity() {
                                 ),
                             )
                         }
-                        message = "已加入下载队列"; messageIsError = false
-                        navigateToTab(1)
+                        onAddedToDownloadQueue()
                     } catch (e: Exception) {
                         failureKind = (e as? BiliException)?.kind?.name
                         messageIsError = true
@@ -1414,15 +1681,16 @@ class MainActivity : ComponentActivity() {
                     currentTab == 3 && settingsSubPage != "Overview" -> "Hidden"
                     else -> "Nav"
                 }
-                val recordBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && bottomBarMode != "Hidden"
+                val recordBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && navRealtimeBlur && bottomBarMode != "Hidden"
                 val latestTab by rememberUpdatedState(currentTab)
                 val latestMediaSize by rememberUpdatedState(media.size)
                 val latestEntriesSize by rememberUpdatedState(entriesSize)
                 val latestQueueFilter by rememberUpdatedState(when (currentTab) {
-                    1 -> queueQuery to queuePlatform
-                    2 -> completedQuery to completedPlatform
+                    1 -> queueQuery to queueFilter
+                    2 -> completedQuery to completedFilter
                     else -> null
                 })
+                val latestFileFilterStates by rememberUpdatedState(fileFilterStates)
                 val latestSettingsSubPage by rememberUpdatedState(settingsSubPage)
                 val latestRecordBackdrop by rememberUpdatedState(recordBackdrop)
                 val observeBackdrop = remember(listStates, pageTransition) {
@@ -1435,6 +1703,7 @@ class MainActivity : ComponentActivity() {
                         latestMediaSize
                         latestEntriesSize
                         latestQueueFilter
+                        latestFileFilterStates
                         latestSettingsSubPage
                         Unit
                     }
@@ -1450,6 +1719,7 @@ class MainActivity : ComponentActivity() {
                                     latestMediaSize
                                     latestEntriesSize
                                     latestQueueFilter
+                                    latestFileFilterStates
                                     latestSettingsSubPage
                                     CoverBackdropSignal.version
                                     contentBackdropLayer.record {
@@ -1566,7 +1836,7 @@ class MainActivity : ComponentActivity() {
                                             ),
                                     ) {
                                         when (activeTab) {
-                                0 -> {
+                                0 -> MainTabPage {
                                     val chosen = remember(media, selected) { media.filter { it.id in selected } }
                                     val neteaseReference = chosen.firstOrNull { it.netease != null }
                                         ?: media.firstOrNull { it.netease != null }
@@ -1578,8 +1848,12 @@ class MainActivity : ComponentActivity() {
                                         !sizeLoading && !loading && !retryParse
                                     val effectiveCachedInput = parsedInput ?: savedLastInput
                                     HomeScreen(
+                                        isActive = isActive,
                                         listState = listStates[0],
                                         input = if (searchMode) searchInput else input,
+                                        parsedInput = parsedInput,
+                                        quickFabEnabled = quickFabEnabled,
+                                        quickFabPosition = quickFabPosition,
                                         onInputChange = { text ->
                                             if (searchMode) {
                                                 if (searchInput != text && searchSubmitted) resetHomeResults()
@@ -1677,8 +1951,28 @@ class MainActivity : ComponentActivity() {
                                                     .primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
                                             }
                                         },
+                                        onQuickPaste = {
+                                            val link = runCatching {
+                                                val clipboard = getSystemService(ClipboardManager::class.java)
+                                                val clip = clipboard?.primaryClip
+                                                if (clip == null) null else (clip.itemCount - 1 downTo 0).firstNotNullOfOrNull { index ->
+                                                    val text = clip.getItemAt(index).coerceToText(this@MainActivity)?.toString().orEmpty()
+                                                    Links.supported(text).lastOrNull()
+                                                }
+                                            }.getOrNull()
+                                            if (link == null) {
+                                                message = "剪贴板中没有可解析的链接"
+                                                messageIsError = false
+                                            } else {
+                                                input = link
+                                                message = ""
+                                                messageIsError = false
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        },
                                         onSelectAll = { selected = media.filter { it.x?.available != false }.map { it.id }.toSet() },
                                         onSelectNone = { selected = emptySet() },
+                                        onCloseResults = ::closeHomeResults,
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
                                         onDownloadSelected = {
@@ -1723,8 +2017,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     if (x != null && x.document == null) related.getOrPut(x.postId) { mutableListOf() } += jobId
                                                 }
-                                                message = "已加入下载队列"; messageIsError = false
-                                                navigateToTab(1)
+                                                onAddedToDownloadQueue()
                                             } catch (e: Exception) {
                                                 failureKind = (e as? BiliException)?.kind?.name
                                                 messageIsError = true
@@ -1734,24 +2027,26 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                1, 2 -> {
+                                1, 2 -> MainTabPage {
                                     val isCompletedTab = activeTab == 2
                                     val scopedEntries = if (isCompletedTab) completedRows
                                         else BiliApplication.store.queueEntries.collectAsStateWithLifecycle().value
-                                    val visible = if (isCompletedTab) visibleCompleted else remember(scopedEntries, queueQuery, queuePlatform) {
-                                        queueSearch.filter(scopedEntries, queueQuery, queuePlatform)
+                                    val visible = if (isCompletedTab) visibleCompleted else remember(scopedEntries, queueQuery, queueFilter) {
+                                        queueSearch.filter(scopedEntries, queueQuery, queueFilter)
                                     }
                                     val downloadMetrics = if (isCompletedTab) null else
                                         BiliApplication.engine.downloadMetrics.collectAsStateWithLifecycle()
                                     QueueScreen(
+                                        isActive = isActive,
                                         completedOnly = isCompletedTab,
+                                        quickFabPosition = quickFabPosition,
                                         listState = listStates[activeTab],
                                         entries = scopedEntries,
                                         visible = visible,
                                         query = if (isCompletedTab) completedQuery else queueQuery,
-                                        platform = if (isCompletedTab) completedPlatform else queuePlatform,
+                                        filter = if (isCompletedTab) completedFilter else queueFilter,
                                         onQueryChange = { if (isCompletedTab) completedQuery = it else queueQuery = it },
-                                        onPlatformChange = { if (isCompletedTab) completedPlatform = it else queuePlatform = it },
+                                        onFilterChange = { if (isCompletedTab) completedFilter = it else queueFilter = it },
                                         batchInProgress = queueBatchInProgress,
                                         onBatchAction = { action ->
                                             if (action == QueueBatchAction.ClearCompleted) confirmClearCompleted = true
@@ -1773,10 +2068,7 @@ class MainActivity : ComponentActivity() {
                                         onToggleSelect = { id ->
                                             selectedCompleted = if (id in selectedCompleted) selectedCompleted - id else selectedCompleted + id
                                         },
-                                        onExitSelection = {
-                                            completedSelectionMode = false
-                                            selectedCompleted = emptySet()
-                                        },
+                                        onExitSelection = ::exitCompletedSelection,
                                         onOpenFile = { entry ->
                                             withCompletedFile(entry) {
                                                 val uri = entry.uri?.toUri() ?: return@withCompletedFile
@@ -1835,7 +2127,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                else -> SettingsScreen(
+                                else -> MainTabPage { SettingsScreen(
                                     listState = listStates[3],
                                     subPage = settingsSubPage,
                                     onSubPageChange = { settingsSubPage = it },
@@ -1851,10 +2143,19 @@ class MainActivity : ComponentActivity() {
                                     pageAnimDurationMs = pageAnimDurationMs,
                                     pageAnimDamping = pageAnimDamping,
                                     pageAnimIntensity = pageAnimIntensity,
+                                    subPageAnimStyle = subPageAnimStyle,
+                                    subPageAnimDurationMs = subPageAnimDurationMs,
+                                    subPageAnimDamping = subPageAnimDamping,
+                                    subPageAnimIntensity = subPageAnimIntensity,
                                     navFollowSpeed = navFollowSpeed,
                                     navBounciness = navBounciness,
                                     navLiquidDeform = navLiquidDeform,
                                     navDockPressScale = navDockPressScale,
+                                    navRealtimeBlur = navRealtimeBlur,
+                                    autoJumpQueueOnDownload = autoJumpQueueOnDownload,
+                                    autoJumpCompletedOnFinish = autoJumpCompletedOnFinish,
+                                    quickFabEnabled = quickFabEnabled,
+                                    quickFabPosition = quickFabPosition,
                                     expandRelated = expand,
                                     detectClipboard = detect,
                                     xGrouped = xGrouped,
@@ -1925,24 +2226,74 @@ class MainActivity : ComponentActivity() {
                                             putFloat("pageAnimIntensity", pageAnimIntensity)
                                         }
                                     },
+                                    onSubPageAnimStyle = { value ->
+                                        subPageAnimStyle = SubPageAnimationSettings.normalizeStyle(value)
+                                        prefs.edit { putString("subPageAnimStyle", subPageAnimStyle) }
+                                    },
+                                    onSubPageAnimDurationMs = { value ->
+                                        subPageAnimDurationMs = SubPageAnimationSettings.normalizeDurationMs(value)
+                                        prefs.edit { putInt("subPageAnimDurationMs", subPageAnimDurationMs) }
+                                    },
+                                    onSubPageAnimDamping = { value ->
+                                        subPageAnimDamping = SubPageAnimationSettings.normalizeDamping(value)
+                                        prefs.edit { putFloat("subPageAnimDamping", subPageAnimDamping) }
+                                    },
+                                    onSubPageAnimIntensity = { value ->
+                                        subPageAnimIntensity = SubPageAnimationSettings.normalizeIntensity(value)
+                                        prefs.edit { putFloat("subPageAnimIntensity", subPageAnimIntensity) }
+                                    },
+                                    onResetSubPageAnim = {
+                                        subPageAnimStyle = SubPageAnimationSettings.DEFAULT_STYLE
+                                        subPageAnimDurationMs = SubPageAnimationSettings.DEFAULT_DURATION_MS
+                                        subPageAnimDamping = SubPageAnimationSettings.DEFAULT_DAMPING
+                                        subPageAnimIntensity = SubPageAnimationSettings.DEFAULT_INTENSITY
+                                        prefs.edit {
+                                            putString("subPageAnimStyle", subPageAnimStyle)
+                                            putInt("subPageAnimDurationMs", subPageAnimDurationMs)
+                                            putFloat("subPageAnimDamping", subPageAnimDamping)
+                                            putFloat("subPageAnimIntensity", subPageAnimIntensity)
+                                        }
+                                    },
                                     onNavFollowSpeedChange = { value -> navFollowSpeed = value; prefs.edit { putFloat("navFollowSpeed", value) } },
                                     onNavBouncinessChange = { value -> navBounciness = value; prefs.edit { putFloat("navBounciness", value) } },
                                     onNavLiquidDeformChange = { value -> navLiquidDeform = value; prefs.edit { putFloat("navLiquidDeform", value) } },
                                     onNavDockPressScaleChange = { value -> navDockPressScale = value; prefs.edit { putFloat("navDockPressScale", value) } },
+                                    onNavRealtimeBlur = { checked ->
+                                        navRealtimeBlur = checked
+                                        prefs.edit { putBoolean("navRealtimeBlur", checked) }
+                                    },
                                     onResetNavAnim = {
                                         navFollowSpeed = 22.5f
                                         navBounciness = 0.20f
                                         navLiquidDeform = 1.15f
                                         navDockPressScale = 1.04f
+                                        navRealtimeBlur = DEFAULT_NAV_REALTIME_BLUR
                                         prefs.edit {
                                             putFloat("navFollowSpeed", navFollowSpeed)
                                             putFloat("navBounciness", navBounciness)
                                             putFloat("navLiquidDeform", navLiquidDeform)
                                             putFloat("navDockPressScale", navDockPressScale)
+                                            putBoolean("navRealtimeBlur", navRealtimeBlur)
                                         }
                                     },
                                     onExpandChange = { checked -> expand = checked; prefs.edit { putBoolean("expandRelated", checked) } },
                                     onDetectChange = { checked -> detect = checked; prefs.edit { putBoolean("detect", checked) } },
+                                    onAutoJumpQueueOnDownloadChange = { checked ->
+                                        autoJumpQueueOnDownload = checked
+                                        prefs.edit { putBoolean("autoJumpQueueOnDownload", checked) }
+                                    },
+                                    onAutoJumpCompletedOnFinishChange = { checked ->
+                                        autoJumpCompletedOnFinish = checked
+                                        prefs.edit { putBoolean("autoJumpCompletedOnFinish", checked) }
+                                    },
+                                    onQuickFabEnabledChange = { checked ->
+                                        quickFabEnabled = checked
+                                        prefs.edit { putBoolean("quickFabEnabled", checked) }
+                                    },
+                                    onQuickFabPositionChange = { value ->
+                                        quickFabPosition = value.takeIf { it in QUICK_FAB_POSITIONS } ?: "Right"
+                                        prefs.edit { putString("quickFabPosition", quickFabPosition) }
+                                    },
                                     onXGroupedChange = { checked -> xGrouped = checked; prefs.edit { putBoolean("xGrouped", checked) } },
                                     onAutoCollectionDirectoryChange = { checked ->
                                         autoCollectionDirectory = checked
@@ -1997,7 +2348,7 @@ class MainActivity : ComponentActivity() {
                                             messageIsError = true
                                         }
                                     },
-                                )
+                                ) }
                             }
                                         if (!isActive) {
                                             Box(
@@ -2075,9 +2426,29 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = bottomBarMode,
                         modifier = Modifier.align(Alignment.BottomCenter),
+                        contentAlignment = Alignment.BottomCenter,
                         transitionSpec = {
-                            (slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(200)))
-                                .togetherWith(slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(160)))
+                            val motion = when {
+                                targetState == "Hidden" -> {
+                                    val duration = (subPageAnimDurationMs * 0.72f).roundToInt().coerceIn(160, 280)
+                                    val exit = slideOutVertically(tween(duration, easing = FastOutSlowInEasing)) { it } +
+                                        scaleOut(tween(duration, easing = FastOutSlowInEasing), targetScale = 0.95f) +
+                                        fadeOut(tween(duration, easing = FastOutSlowInEasing))
+                                    EnterTransition.None togetherWith exit
+                                }
+                                initialState == "Hidden" -> {
+                                    val duration = SubPageAnimationSettings.backDurationMs(subPageAnimDurationMs).coerceIn(190, 360)
+                                    val enter = slideInVertically(tween(duration, easing = FastOutSlowInEasing)) { it } +
+                                        scaleIn(tween(duration, easing = FastOutSlowInEasing), initialScale = 0.95f) +
+                                        fadeIn(tween(duration, easing = FastOutSlowInEasing))
+                                    enter togetherWith ExitTransition.None
+                                }
+                                else -> {
+                                    val fadeOutMs = 80
+                                    fadeIn(tween(100, delayMillis = fadeOutMs)) togetherWith fadeOut(tween(fadeOutMs))
+                                }
+                            }
+                            motion.using(null)
                         },
                         label = "bottomBarMode",
                     ) { modeState ->
@@ -2142,11 +2513,8 @@ class MainActivity : ComponentActivity() {
                                     onBatchDelete = {
                                         if (selectedVisible.isNotEmpty()) askRemove(selectedVisible)
                                     },
-                                    onExit = {
-                                        completedSelectionMode = false
-                                        selectedCompleted = emptySet()
-                                    },
-                                    backdropLayer = contentBackdropLayer,
+                                    onExit = ::exitCompletedSelection,
+                                    backdropLayer = if (navRealtimeBlur) contentBackdropLayer else null,
                                     backdropCoords = contentCoords,
                                     observeBackdrop = observeBackdrop,
                                 )
@@ -2168,7 +2536,7 @@ class MainActivity : ComponentActivity() {
                                     bounciness = navBounciness,
                                     liquidDeform = navLiquidDeform,
                                     dockPressScale = navDockPressScale,
-                                    backdropLayer = contentBackdropLayer,
+                                    backdropLayer = if (navRealtimeBlur) contentBackdropLayer else null,
                                     backdropCoords = contentCoords,
                                     observeBackdrop = observeBackdrop,
                                 )

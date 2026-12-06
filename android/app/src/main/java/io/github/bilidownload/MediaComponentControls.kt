@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.github.bilidownload.ui.components.BadgeTone
 import io.github.bilidownload.ui.components.SaltButton
+import io.github.bilidownload.ui.components.SaltDialog
 import io.github.bilidownload.ui.components.SaltItemRow
 import io.github.bilidownload.ui.components.SaltStatusBadge
 import io.github.bilidownload.ui.components.SaltTextButton
@@ -48,13 +49,17 @@ internal fun MediaComponentSetting(state: ComponentState, open: () -> Unit) {
 }
 
 @Composable
-internal fun MediaComponentDialog(state: ComponentState, downloadBytes: Long, onInstall: () -> Unit, onDismiss: () -> Unit) {
+internal fun MediaComponentDialog(
+    state: ComponentState,
+    downloadBytes: Long,
+    onInstall: () -> Unit,
+    onDismissStarted: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val total = state.total?.takeIf { it > 0 } ?: downloadBytes
-    AlertDialog(
+    SaltDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(20.dp),
-        containerColor = saltColors().card,
         properties = DialogProperties(dismissOnClickOutside = !state.downloading, dismissOnBackPress = !state.downloading),
         title = { Text("媒体解析组件") },
         text = {
@@ -93,7 +98,11 @@ internal fun MediaComponentDialog(state: ComponentState, downloadBytes: Long, on
             }
         },
         dismissButton = {
-            SaltTextButton(onClick = onDismiss) { Text(if (state.downloading) "取消下载" else "取消") }
+            SaltTextButton(onClick = {
+                if (dismissWithAnimation(onDismiss)) onDismissStarted()
+            }) {
+                Text(if (state.downloading) "取消下载" else "取消")
+            }
         },
     )
 }

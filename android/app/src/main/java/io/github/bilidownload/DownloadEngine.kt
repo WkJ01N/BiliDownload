@@ -4,19 +4,27 @@ import android.app.Application
 import android.content.Context
 import android.media.MediaMuxer
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.edit
-import androidx.core.net.toUri
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
+import java.io.EOFException
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
-import java.net.HttpURLConnection
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 
 internal object DownloadExtraPreferences {
     const val SAVE_NETEASE_LYRICS = "saveNeteaseLyrics"
@@ -214,7 +222,16 @@ class DownloadEngine(private val context: Application) {
                         }
                         videos = files.take(plan.video.size); audio = if(plan.audio != null) files.last() else null
                         break
-                    } catch (e: IOException) { if(attempt == 2) throw e; update(message = "连接中断，刷新地址后重试"); delay(2000L shl attempt) }
+                    } catch (e: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        val failure = e as? MediaSourceFailure
+                        val cause = failure?.error ?: e
+                        val endpoint = failure?.endpoint ?: "api.bilibili.com/playurl"
+                        Log.w("BiliDownload", "Bilibili download attempt ${attempt + 1}: $endpoint ${downloadFailureType(cause)} cachedBytes=${failure?.bytes ?: 0}")
+                        if (attempt == 2 || cause is BiliMediaFileException) throw e
+                        update(message = "${downloadFailureMessage(cause)} 正在刷新地址后重试。")
+                        delay(2000L shl attempt)
+                    }
                 }
                 transfer.finish()
                 val filename = entry.outputFileName ?: if (entry.item.externalPlatform != null)
@@ -244,7 +261,12 @@ class DownloadEngine(private val context: Application) {
             catch (e: Exception) {
                 if (published || BiliApplication.store.get(id)?.state == "Completed") return@coroutineScope
                 if(!currentCoroutineContext().isActive) { update("Paused", message = "已暂停，可继续"); throw CancellationException("下载已停止", e) }
-                update("Failed", message = if(e is BiliException) e.message.orEmpty() else if(e is IOException) "网络或文件写入失败，请检查网络、空间和目录权限。" else "媒体处理失败，请重试或更换画质。")
+                update("Failed", message = when (e) {
+                    is BiliException -> e.message.orEmpty()
+                    is MediaSourceFailure -> downloadFailureMessage(e.error)
+                    is IOException -> downloadFailureMessage(e)
+                    else -> "媒体处理失败，请重试或更换画质。"
+                })
                 BiliApplication.store.update(id) {
                     if (it.state == "Failed") it.copy(failureKind = (e as? BiliException)?.kind?.name) else it
                 }
@@ -386,65 +408,64 @@ class DownloadEngine(private val context: Application) {
         }
     }
 
-    private class MediaHttpException(val status: Int) : IOException("HTTP $status")
     private suspend fun transferPart(part: StreamPart, file: File, transfer: DownloadTransfer, estimatedBytes: Long?,
                                      lastPart: Boolean, progress: (Float) -> Unit) {
-        var last: IOException? = null
-        for (url in listOf(part.url) + part.backups) {
-            try { transferUrl(part.key, url, file, transfer, estimatedBytes, lastPart, progress); return }
-            catch (e: IOException) { last = e }
-        }
-        if ((last as? MediaHttpException)?.status == 412)
-            throw BiliException(AuthRecovery.message(BiliErrorKind.RequestRestricted, BiliApplication.session.state), BiliErrorKind.RequestRestricted, httpStatus = 412)
-        throw last ?: IOException("没有可用媒体源")
-    }
-    private suspend fun transferUrl(key: String, url: String, file: File, transfer: DownloadTransfer,
-                                    estimatedBytes: Long?, lastPart: Boolean, progress: (Float) -> Unit) {
-        val secureUrl = url.replaceFirst("http://", "https://")
-        if (secureUrl.toUri().scheme != "https") throw BiliException("视频源不是 HTTPS，无法下载。")
-        val metaFile = File(file.path + ".json")
-        val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
-        var offset = if(file.exists() && meta?.optString("key") == key && (!meta.optString("etag").isNullOrBlank() || !meta.optString("modified").isNullOrBlank())) file.length() else 0
-        if(offset > 0 && offset == meta?.optLong("total")) { progress(1f); return }
-        val conn = BiliApplication.api.connection(secureUrl)
-        val cancelMonitor = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { conn.disconnect() }
-        }
+        val urls = prioritizeBiliMediaUrls(part.url, part.backups)
+        var endpoint = biliMediaEndpoint(part.url)
         try {
-            if(offset > 0) { conn.setRequestProperty("Range", "bytes=$offset-"); conn.setRequestProperty("If-Range", meta!!.optString("etag").ifBlank { meta.optString("modified") }) }
-            val code = conn.responseCode
-            if(code == 416) { metaFile.delete(); file.delete(); throw IOException("源文件发生变化") }
-            if(code !in listOf(200, 206)) throw MediaHttpException(code)
-            if(code == 200) offset = 0
-            val range = conn.getHeaderField("Content-Range")
-            if(code == 206 && range?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull() != offset) throw BiliException("断点位置不匹配，请重试。")
-            val total = range?.substringAfter('/')?.toLongOrNull() ?: conn.contentLengthLong.takeIf { it >= 0 }?.plus(offset) ?: -1
-            val taskBytes = if (lastPart && total > 0) total else estimatedBytes?.takeIf { it > 0 && it >= total }
-            val etag = conn.getHeaderField("ETag").orEmpty().takeUnless { it.startsWith("W/") }.orEmpty()
-            var count = offset; var last = 0L
-            transfer.report(0, taskBytes?.minus(count)?.takeIf { it >= 0 })
-            file.outputStreamFor(offset > 0).use { output ->
-                metaFile.writeText(JSONObject().put("key", key).put("etag", etag).put("modified", conn.getHeaderField("Last-Modified").orEmpty()).put("total", total).toString())
-                conn.inputStream.use { input ->
-                    val bytes = ByteArray(65536)
-                    while(true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(bytes, 0, transfer.readSize(bytes.size)); if(read < 0) break
-                        transfer.pace(read)
-                        output.write(bytes, 0, read); count += read
-                        transfer.report(read.toLong(), taskBytes?.minus(count)?.takeIf { it >= 0 })
-                        val now = System.currentTimeMillis()
-                        if(now - last > 700) { last = now; progress(if(total > 0) count.toFloat()/total else 0f) }
+            if (urls.isEmpty()) throw BiliMediaUrlException("没有可用的 HTTPS 媒体源。")
+            transferBiliMediaCandidates(
+                urls = urls,
+                downloadedBytes = file::length,
+                onFailure = { _, error, bytes ->
+                    Log.w("BiliDownload", "Bilibili media $endpoint ${downloadFailureType(error)} cachedBytes=$bytes")
+                    if (error is MediaHttpException && error.status == 412) {
+                        val kind = BiliErrorKind.RequestRestricted
+                        throw BiliException(AuthRecovery.message(kind, BiliApplication.session.state), kind, httpStatus = 412)
                     }
-                }
+                    if (error is BiliMediaFileException) throw error
+                },
+                shouldResume = { isBiliMediaInterruption(it) && canResumeBiliMedia(part.key, file) },
+            ) { url ->
+                endpoint = biliMediaEndpoint(url)
+                transferBiliMediaUrl(
+                    part.key, url, file, transfer, estimatedBytes, lastPart, progress,
+                    openConnection = { BiliApplication.api.connection(it.toString()) },
+                    onEndpoint = { endpoint = biliMediaEndpoint(it) },
+                )
             }
-            if(count == 0L || total >= 0 && count != total) throw IOException("文件不完整")
-            progress(1f)
-        } finally { cancelMonitor.cancel(); conn.disconnect() }
+        } catch (e: IOException) {
+            throw MediaSourceFailure(endpoint, file.length(), e)
+        }
     }
-    private fun File.outputStreamFor(append: Boolean) = java.io.FileOutputStream(this, append)
 
     internal suspend fun publish(file: File, requested: String, audioMime: String? = null,
                                  destination: XDestination? = null, x: XContent? = null): Uri =
         publisher.publish(file, requested, audioMime ?: "video/mp4", destination, x)
+}
+
+private class MediaSourceFailure(val endpoint: String, val bytes: Long, val error: IOException) :
+    IOException("Bilibili media transfer failed", error)
+
+private fun downloadFailureType(error: IOException): String =
+    if (error is MediaHttpException) "HTTP ${error.status}" else error.javaClass.simpleName
+
+private fun downloadFailureMessage(error: IOException): String = when (error) {
+    is MediaHttpException -> when {
+        error.detail != null -> "${error.detail}（HTTP ${error.status}）。"
+        error.status in 300..399 -> "媒体源重定向失败（HTTP ${error.status}）。"
+        else -> "媒体源返回 HTTP ${error.status}。"
+    }
+    is BiliMediaUrlException -> error.message ?: "媒体地址无效。"
+    is BiliMediaFileException, is FileNotFoundException -> "本地文件写入失败，请检查存储空间和目录权限。"
+    is SocketTimeoutException -> "连接超时。"
+    is SSLHandshakeException -> "TLS 握手失败。"
+    is SSLException -> "TLS 连接失败。"
+    is UnknownHostException -> "无法解析下载域名。"
+    is ConnectException, is NoRouteToHostException -> "无法连接下载服务器。"
+    is SocketException -> "连接被重置或中断。"
+    is EOFException -> "连接提前结束，媒体文件未下载完整。"
+    is ProtocolException -> if (isBiliMediaInterruption(error)) "连接提前结束，媒体文件未下载完整。"
+        else "服务器返回了异常的媒体响应。"
+    else -> "下载或保存失败（${error.javaClass.simpleName}）。"
 }
