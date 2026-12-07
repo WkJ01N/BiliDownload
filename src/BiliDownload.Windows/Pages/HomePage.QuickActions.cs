@@ -139,10 +139,12 @@ public sealed partial class HomePage
     private void RefreshQuickVisibility()
     {
         if (HomeQuickFab == null || HomeScrollTopButton == null) return;
-        var enabled = App.Services.Settings.ShowHomeQuickFab;
-        UiMotion.SetFloatingButtonScrollVisibility(HomeQuickFab, enabled && !searchMode && !hideQuickFabForScroll);
-        UiMotion.SetFloatingButtonScrollVisibility(HomeScrollTopButton,
-            enabled && homeScrollViewer?.VerticalOffset > ScrollTopThreshold);
+        var showQuickFab = App.Services.Settings.ShowHomeQuickFab && !searchMode && !hideQuickFabForScroll;
+        var showScrollTop = homeScrollViewer?.VerticalOffset > ScrollTopThreshold;
+        UiMotion.SetFloatingButtonScrollVisibility(HomeQuickFab, showQuickFab);
+        HomeQuickFab.IsHitTestVisible = showQuickFab;
+        UiMotion.SetFloatingButtonScrollVisibility(HomeScrollTopButton, showScrollTop);
+        HomeScrollTopButton.IsHitTestVisible = showScrollTop;
     }
 
     private static string ShortcutTooltip(string label, string? shortcut) => DesktopShortcut.TryParse(shortcut, out var binding)

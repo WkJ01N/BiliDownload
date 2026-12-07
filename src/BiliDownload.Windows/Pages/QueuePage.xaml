@@ -134,7 +134,7 @@
                         Visibility="{x:Bind SelectionIndicatorVisibility, Mode=OneWay}"
                         Background="{x:Bind SelectionIndicatorBackground, Mode=OneWay}"
                         BorderBrush="{x:Bind SelectionIndicatorBorderBrush, Mode=OneWay}" BorderThickness="1">
-                  <FontIcon Glyph="&#xE73E;" FontSize="12" Foreground="White"
+                  <FontIcon Glyph="&#xE73E;" FontSize="12" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
                             Visibility="{x:Bind SelectionGlyphVisibility, Mode=OneWay}"
                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>

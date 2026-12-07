@@ -32,16 +32,16 @@ public static class ThemeAccentHelper
     public static IReadOnlyList<AccentPalette> Presets { get; } =
     [
         new("Pink", "品牌粉", Hex(0xFFD6409F),
-            new(Hex(0xFFFEE9F5), Hex(0xFFFBDCEF), Hex(0xFFF6CEE7), Hex(0xFFDD93C2), Hex(0xFFD6409F), Hex(0xFFCF3897), Hex(0xFFA91E75), Hex(0xFF050505)),
-            new(Hex(0xFF37172F), Hex(0xFF4B143D), Hex(0xFF591C47), Hex(0xFFA84885), Hex(0xFFD6409F), Hex(0xFFDE51A8), Hex(0xFFFF8DCC), Hex(0xFF050505))),
+            new(Hex(0xFFFEE9F5), Hex(0xFFFBDCEF), Hex(0xFFF6CEE7), Hex(0xFFDD93C2), Hex(0xFFD6409F), Hex(0xFFCF3897), Hex(0xFFA91E75), Hex(0xFFFCFCFC)),
+            new(Hex(0xFF37172F), Hex(0xFF4B143D), Hex(0xFF591C47), Hex(0xFFA84885), Hex(0xFFD6409F), Hex(0xFFDE51A8), Hex(0xFFFF8DCC), Hex(0xFFFCFCFC))),
         new("Blue", "海盐蓝", Hex(0xFF0090FF),
-            new(Hex(0xFFE6F4FE), Hex(0xFFD5EFFF), Hex(0xFFC2E5FF), Hex(0xFF5EB1EF), Hex(0xFF0090FF), Hex(0xFF0588F0), Hex(0xFF0B60AB), Hex(0xFF151515)),
-            new(Hex(0xFF0D2847), Hex(0xFF003362), Hex(0xFF004074), Hex(0xFF2870BD), Hex(0xFF0090FF), Hex(0xFF3B9EFF), Hex(0xFF70B8FF), Hex(0xFF151515))),
+            new(Hex(0xFFE6F4FE), Hex(0xFFD5EFFF), Hex(0xFFC2E5FF), Hex(0xFF5EB1EF), Hex(0xFF0090FF), Hex(0xFF0588F0), Hex(0xFF0B60AB), Hex(0xFFFCFCFC)),
+            new(Hex(0xFF0D2847), Hex(0xFF003362), Hex(0xFF004074), Hex(0xFF2870BD), Hex(0xFF0090FF), Hex(0xFF3B9EFF), Hex(0xFF70B8FF), Hex(0xFFFCFCFC))),
         new("Jade", "翡翠绿", Hex(0xFF29A383),
-            new(Hex(0xFFE6F7ED), Hex(0xFFD6F1E3), Hex(0xFFC3E9D7), Hex(0xFF56BA9F), Hex(0xFF29A383), Hex(0xFF26997B), Hex(0xFF186A53), Hex(0xFF151515)),
-            new(Hex(0xFF0F2E22), Hex(0xFF0B3B2C), Hex(0xFF114837), Hex(0xFF2A7E68), Hex(0xFF29A383), Hex(0xFF27B08B), Hex(0xFF1FD8A4), Hex(0xFF151515))),
+            new(Hex(0xFFE6F7ED), Hex(0xFFD6F1E3), Hex(0xFFC3E9D7), Hex(0xFF56BA9F), Hex(0xFF29A383), Hex(0xFF26997B), Hex(0xFF186A53), Hex(0xFFFCFCFC)),
+            new(Hex(0xFF0F2E22), Hex(0xFF0B3B2C), Hex(0xFF114837), Hex(0xFF2A7E68), Hex(0xFF29A383), Hex(0xFF27B08B), Hex(0xFF1FD8A4), Hex(0xFFFCFCFC))),
         new("Amber", "琥珀金", Hex(0xFFAB6400),
-            new(Hex(0xFFFFF7C2), Hex(0xFFFFEE9C), Hex(0xFFFBE577), Hex(0xFFE2A336), Hex(0xFFAB6400), Hex(0xFF8F5400), Hex(0xFF925500), Hex(0xFFFFFFFF)),
+            new(Hex(0xFFFFF7C2), Hex(0xFFFFEE9C), Hex(0xFFFBE577), Hex(0xFFE2A336), Hex(0xFFAB6400), Hex(0xFF8F5400), Hex(0xFF925500), Hex(0xFFFCFCFC)),
             new(Hex(0xFF302008), Hex(0xFF3F2700), Hex(0xFF4D3000), Hex(0xFF8F6424), Hex(0xFFFFC53D), Hex(0xFFFFD60A), Hex(0xFFFFCA16), Hex(0xFF211F26))),
     ];
 

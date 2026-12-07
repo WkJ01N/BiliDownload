@@ -137,7 +137,7 @@
                         BorderThickness="1" VerticalAlignment="Center" IsHitTestVisible="False"
                         AutomationProperties.AccessibilityView="Raw">
                   <FontIcon x:Name="SelectionGlyph" Glyph="&#xE73E;" FontSize="12" Opacity="0"
-                            Foreground="White"/>
+                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
                 </Border>
                 <ContentPresenter x:Name="ResultContentPresenter" Grid.Column="1"
                                   Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -441,7 +441,7 @@
                     <ComboBoxItem Content="192 kb/s"/>
                     <ComboBoxItem Content="128 kb/s"/>
                   </ComboBox>
-                  <ComboBox x:Name="QualityBox" Header="画质上限" Width="130"
+                  <ComboBox x:Name="QualityBox" Header="画质上限" MinWidth="188" MaxWidth="320"
                             DisplayMemberPath="DisplayLabel" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
                 </controls:SaltWrapPanel>
 
@@ -476,15 +476,18 @@
       </ListView.Footer>
     </ListView>
 
-    <Button x:Name="HomeScrollTopButton" Grid.Row="1" Style="{StaticResource HomeFabStyle}" Margin="0,0,14,69"
-            Visibility="Collapsed" AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
-      <FontIcon Glyph="&#xE70E;" FontSize="18"/>
-    </Button>
-    <Button x:Name="HomeQuickFab" Grid.Row="1" Style="{StaticResource HomeFabStyle}" Margin="0,0,14,14"
-            Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"
-            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"
-            AutomationProperties.Name="粘贴链接" Click="QuickFab_Click">
-      <FontIcon x:Name="HomeQuickFabIcon" Glyph="&#xE77F;" FontSize="18"/>
-    </Button>
+    <StackPanel Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="0,0,14,14" Spacing="10">
+      <Button x:Name="HomeScrollTopButton" Style="{StaticResource HomeFabStyle}"
+              Visibility="Collapsed" AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
+        <FontIcon Glyph="&#xE70E;" FontSize="18"/>
+      </Button>
+      <Button x:Name="HomeQuickFab" Style="{StaticResource HomeFabStyle}"
+              Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"
+              BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"
+              AutomationProperties.Name="粘贴链接" Click="QuickFab_Click">
+        <FontIcon x:Name="HomeQuickFabIcon" Glyph="&#xE77F;" FontSize="18"/>
+      </Button>
+    </StackPanel>
   </Grid>
 </Page>

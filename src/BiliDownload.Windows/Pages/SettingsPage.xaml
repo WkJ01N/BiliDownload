@@ -348,19 +348,19 @@
                   <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Button x:Name="AccentPink" Tag="Pink" Style="{StaticResource SaltSwatchButtonStyle}"
                             Background="#D6409F" ToolTipService.ToolTip="品牌粉" AutomationProperties.Name="品牌粉" Click="AccentSwatch_Click">
-                      <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="12" Foreground="#101010"/>
+                      <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC"/>
                     </Button>
                     <Button x:Name="AccentBlue" Tag="Blue" Style="{StaticResource SaltSwatchButtonStyle}"
                             Background="#0090FF" ToolTipService.ToolTip="海盐蓝" AutomationProperties.Name="海盐蓝" Click="AccentSwatch_Click">
-                      <FontIcon x:Name="CheckBlue" Glyph="&#xE73E;" FontSize="12" Foreground="#101010" Visibility="Collapsed"/>
+                      <FontIcon x:Name="CheckBlue" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
                     </Button>
                     <Button x:Name="AccentJade" Tag="Jade" Style="{StaticResource SaltSwatchButtonStyle}"
                             Background="#29A383" ToolTipService.ToolTip="翡翠绿" AutomationProperties.Name="翡翠绿" Click="AccentSwatch_Click">
-                      <FontIcon x:Name="CheckJade" Glyph="&#xE73E;" FontSize="12" Foreground="#101010" Visibility="Collapsed"/>
+                      <FontIcon x:Name="CheckJade" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
                     </Button>
                     <Button x:Name="AccentAmber" Tag="Amber" Style="{StaticResource SaltSwatchButtonStyle}"
                             Background="#E2A336" ToolTipService.ToolTip="琥珀金" AutomationProperties.Name="琥珀金" Click="AccentSwatch_Click">
-                      <FontIcon x:Name="CheckAmber" Glyph="&#xE73E;" FontSize="12" Foreground="#101010" Visibility="Collapsed"/>
+                      <FontIcon x:Name="CheckAmber" Glyph="&#xE73E;" FontSize="12" Foreground="#211F26" Visibility="Collapsed"/>
                     </Button>
                   </StackPanel>
                 </Grid>
