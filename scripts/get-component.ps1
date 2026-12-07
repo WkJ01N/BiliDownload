@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][ValidateSet('ffmpeg-minimal','ffmpeg-full')][string]$Id)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$packages = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'src/BiliDownload.Windows/Assets/components.json') | ConvertFrom-Json
+$packages = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $projectRoot 'src/BiliDownload.Windows/Assets/components.json') | ConvertFrom-Json
 $package = $packages | Where-Object Id -eq $Id
 if (-not $package) { throw 'Unknown component.' }
 $directory = Join-Path $projectRoot ".build/component-packages/$Id/$($package.Sha256.Substring(0,12))"
