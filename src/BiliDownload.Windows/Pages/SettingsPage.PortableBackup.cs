@@ -11,7 +11,8 @@ public sealed partial class SettingsPage
     private bool portableTransferActive;
 
     private async void ExportPortableBackup_Click(object sender, RoutedEventArgs e) =>
-        await RunPortableTransferAsync(ExportPortableBackupAsync, "无法导出配置与清单，请检查文件权限。");
+        await RunPortableTransferAsync(() => ExportPortableBackupAsync(legacy: ReferenceEquals(sender, ExportLegacyBackupButton)),
+            "无法导出配置与清单，请检查文件权限。");
 
     private async void ImportPortableBackup_Click(object sender, RoutedEventArgs e) =>
         await RunPortableTransferAsync(ImportPortableBackupAsync, "无法导入配置与清单，请检查文件权限。");
@@ -20,7 +21,7 @@ public sealed partial class SettingsPage
     {
         if (portableTransferActive) return;
         portableTransferActive = true;
-        ExportPortableBackupButton.IsEnabled = ImportPortableBackupButton.IsEnabled = false;
+        ExportPortableBackupButton.IsEnabled = ExportLegacyBackupButton.IsEnabled = ImportPortableBackupButton.IsEnabled = false;
         try { await action(); }
         catch (Exception ex)
         {
@@ -29,18 +30,22 @@ public sealed partial class SettingsPage
         finally
         {
             portableTransferActive = false;
-            ExportPortableBackupButton.IsEnabled = ImportPortableBackupButton.IsEnabled = true;
+            ExportPortableBackupButton.IsEnabled = ExportLegacyBackupButton.IsEnabled = ImportPortableBackupButton.IsEnabled = true;
         }
     }
 
-    private async Task ExportPortableBackupAsync()
+    private async Task ExportPortableBackupAsync(bool legacy)
     {
-        var backup = PortableBackup.Create(App.Services.Settings, App.Services.Queue.Snapshot());
+        var settings = App.Services.Settings;
+        var tasks = App.Services.Queue.Snapshot();
+        var backup = legacy
+            ? PortableBackup.Create(settings, tasks, includeUiPreferences: false)
+            : PortableBackup.Create(settings, tasks, includeUiPreferences: true);
         using var payload = new MemoryStream();
         await backup.WriteAsync(payload);
         payload.Position = 0;
 
-        var picker = new FileSavePicker { SuggestedFileName = "BiliDownload-配置与清单" };
+        var picker = new FileSavePicker { SuggestedFileName = legacy ? "BiliDownload-配置与清单-v1" : "BiliDownload-配置与清单" };
         picker.FileTypeChoices.Add("JSON", new[] { ".json" });
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
         var file = await picker.PickSaveFileAsync();
@@ -53,6 +58,26 @@ public sealed partial class SettingsPage
         await output.FlushAsync();
         await transaction.CommitAsync();
         Show("配置与清单已导出。", InfoBarSeverity.Success);
+    }
+
+    private static string NetworkSummary(NetworkSettings network, NetworkSettings current)
+    {
+        var mode = network.Mode switch
+        {
+            ProxyMode.Custom => "自定义代理",
+            ProxyMode.Disabled => "关闭代理",
+            _ => "跟随系统"
+        };
+        var summary = $"代理模式　{mode}";
+        if (network.ProxyAddress.Length > 0)
+            summary += network.Mode == ProxyMode.Custom
+                ? $"\n代理地址　{network.ProxyAddress}"
+                : $"\n保存的地址（未启用）　{network.ProxyAddress}";
+        else if (current.ProxyAddress.Length > 0)
+            summary += "\n代理地址　将清空";
+        if (network.NeteaseRealIp.Length > 0 || current.NeteaseRealIp.Length > 0)
+            summary += $"\n网易云 X-Real-IP　{(network.NeteaseRealIp.Length == 0 ? "将清空" : network.NeteaseRealIp)}";
+        return summary;
     }
 
     private async Task ImportPortableBackupAsync()
@@ -71,11 +96,19 @@ public sealed partial class SettingsPage
         var pending = backup.PendingLinks;
         var completed = backup.CompletedLinks;
         var hasLinks = pending.Count > 0 || completed.Count > 0;
+        var current = App.Services.Settings;
+        var imported = backup.ApplyTo(current);
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
             Text = $"待下载链接 {pending.Count} 条 · 已完成链接 {completed.Count} 条",
             TextWrapping = TextWrapping.Wrap,
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = NetworkSummary(imported.EffectiveNetwork, current.EffectiveNetwork),
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
         });
         var includeCompleted = new CheckBox
         {

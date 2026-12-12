@@ -11,7 +11,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Storage;
 
 namespace BiliDownload_Windows;
 
@@ -27,13 +26,17 @@ public sealed partial class MainWindow : Window
     private int dropRevision;
     private readonly DispatcherQueueTimer dragLeaveTimer;
     private readonly DispatcherQueueTimer completedNavigationTimer;
+    private readonly DispatcherQueueTimer queueRefreshTimer;
+    private readonly TaskbarProgress taskbarProgress;
+    private int queueRefreshPending;
     private readonly HashSet<Guid> pendingCompletedNavigation = new();
     private long suppressCompletedNavigationUntil;
-    private Task<DropContent>? dragPreview;
+    private DropPreview? dragPreview;
     private SystemLifetime? lifetime;
     private readonly Queue<ActivationRequest> activations = new();
     private bool processingActivation;
     public bool IsExiting => exiting;
+    internal bool IsForeground => foreground;
     public bool IsTrayAvailable => tray?.IsAvailable == true;
     private bool expectCommands;
     private string[] expectedLabels = [];
@@ -74,10 +77,12 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Root_DragLeave), true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Root_Drop), true);
         VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.2";
+        TitleRegion.SizeChanged += (_, e) => VersionBadge.Visibility =
+            e.NewSize.Width - TitleRegion.Padding.Left - TitleRegion.Padding.Right >= 176 ? Visibility.Visible : Visibility.Collapsed;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        ResizeInitialWindow();
+        ResizeInitialWindow(this, 1180, 820);
 
         var isSmoke = Environment.GetCommandLineArgs().Any(a => a == "--smoke-test");
         smokeMode = isSmoke;
@@ -95,12 +100,19 @@ public sealed partial class MainWindow : Window
         Root.Loaded += (_, _) => AdjustNavigationLayout();
         if (ContentFrame.Content == null) NavigateToPage("home");
 
-        App.Services.Queue.Changed += UpdateBadges;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        taskbarProgress = new(hwnd, DispatcherQueue);
+        queueRefreshTimer = DispatcherQueue.CreateTimer();
+        queueRefreshTimer.Interval = TimeSpan.FromMilliseconds(180);
+        queueRefreshTimer.IsRepeating = false;
+        queueRefreshTimer.Tick += RefreshQueue_OnTick;
+        App.Services.Queue.Changed += ScheduleQueueRefresh;
         App.Services.Queue.TaskCompleted += Queue_TaskCompleted;
-        UpdateBadges();
+        RefreshQueue();
 
-        tray = new(WinRT.Interop.WindowNative.GetWindowHandle(this), RestoreWindow, () => _ = RequestExitAsync());
-        lifetime = new(WinRT.Interop.WindowNative.GetWindowHandle(this), () => systemClosing = true,
+        tray = new(hwnd, RestoreWindow, () => _ = RequestExitAsync());
+        tray.TaskbarButtonCreated += taskbarProgress.Restore;
+        lifetime = new(hwnd, () => systemClosing = true,
             ending => { systemClosing = ending; if (ending) _ = RequestExitAsync(); });
         AppWindow.Closing += async (_, e) => {
             if (allowClose) return;
@@ -135,55 +147,82 @@ public sealed partial class MainWindow : Window
         };
         Activated += async (_, e) => {
             foreground = e.WindowActivationState != WindowActivationState.Deactivated;
-            if (foreground && App.Services.Settings.DetectOnActivate) await CheckClipboardAsync();
+            if (foreground && currentPageIndex == PageIndexForTag("queue")) taskbarProgress.AcknowledgeFailures();
+            if (foreground && App.Services.Settings.DetectOnActivate) await CheckClipboardAsync(onActivation: true);
         };
-        try { watcher = new(WinRT.Interop.WindowNative.GetWindowHandle(this), () => { if (App.Services.Settings.MonitorClipboard) DispatcherQueue.TryEnqueue(async () => await CheckClipboardAsync()); }); }
+        App.Services.ClipboardSettingsChanged += InvalidateClipboardChecks;
+        try { watcher = new(hwnd, ClipboardChanged); }
         catch (InvalidOperationException) { ShowMessage("系统暂时无法监听剪贴板，仍可手动粘贴链接。"); }
         Closed += (_, _) =>
         {
             dragLeaveTimer.Stop();
+            dragPreview?.Dispose();
             dragPreview = null;
             CancelCompletedNavigation();
-            App.Services.Queue.Changed -= UpdateBadges;
-            App.Services.Queue.TaskCompleted -= Queue_TaskCompleted;
+            StopQueueUpdates();
+            App.Services.ClipboardSettingsChanged -= InvalidateClipboardChecks;
             watcher?.Dispose();
             tray?.Dispose();
             lifetime?.Dispose();
         };
         if (App.Services.ClipboardMigrationNotice) ShowGlobalNotice(BehaviorNotice, BehaviorNoticeHost);
+        if (App.Services.SettingsLoadWarning is { } warning) ShowMessage(warning);
     }
 
-    private void UpdateBadges()
+    private void ScheduleQueueRefresh()
     {
-        DispatcherQueue.TryEnqueue(() =>
+        // Keep the gate closed until the tick, even if the dispatcher is otherwise idle.
+        if (Interlocked.CompareExchange(ref queueRefreshPending, 1, 0) != 0) return;
+        if (!DispatcherQueue.TryEnqueue(() =>
         {
-            var tasks = App.Services.Queue.Snapshot();
-            var activeCount = tasks.Count(t => t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging);
-            var completedCount = tasks.Count(t => t.State == DownloadState.Completed);
-
-            QueueBadge.Value = activeCount;
-            QueueBadge.Visibility = activeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            CompletedBadge.Value = completedCount;
-            CompletedBadge.Visibility = completedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        });
+            if (queueRefreshPending == 1) queueRefreshTimer.Start();
+        })) Interlocked.CompareExchange(ref queueRefreshPending, 0, 1);
     }
 
-    private double WindowScale()
+    private void RefreshQueue_OnTick(DispatcherQueueTimer sender, object args) => RefreshQueue();
+
+    private void RefreshQueue()
     {
-        if (Root.XamlRoot?.RasterizationScale is > 0 and var scale) return scale;
-        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (Interlocked.CompareExchange(ref queueRefreshPending, 0, 1) < 0) return;
+        var tasks = App.Services.Queue.Snapshot();
+        var summary = QueueSummary.From(tasks);
+        UpdateBadge(QueueBadge, summary.Running + summary.Waiting);
+        UpdateBadge(CompletedBadge, summary.Completed);
+        taskbarProgress.Update(summary, foreground && currentPageIndex == PageIndexForTag("queue"));
+        if (ContentFrame.Content is QueuePage { IsLoaded: true } page) page.RefreshRows(tasks, summary);
+    }
+
+    private static void UpdateBadge(InfoBadge badge, int count)
+    {
+        if (badge.Value == count) return;
+        badge.Value = count;
+        badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void StopQueueUpdates()
+    {
+        if (Interlocked.Exchange(ref queueRefreshPending, -1) < 0) return;
+        App.Services.Queue.Changed -= ScheduleQueueRefresh;
+        App.Services.Queue.TaskCompleted -= Queue_TaskCompleted;
+        queueRefreshTimer.Stop();
+        queueRefreshTimer.Tick -= RefreshQueue_OnTick;
+        if (tray != null) tray.TaskbarButtonCreated -= taskbarProgress.Restore;
+        taskbarProgress.Dispose();
+    }
+
+    private static double WindowScale(Window window)
+    {
+        if (window.Content?.XamlRoot?.RasterizationScale is > 0 and var scale) return scale;
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
         return dpi > 0 ? dpi / 96.0 : 1;
     }
 
-    private void ResizeInitialWindow()
+    internal static void ResizeInitialWindow(Window window, double width, double height)
     {
-        const double width = 1180;
-        const double height = 820;
-        var scale = WindowScale();
-        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest) is { WorkArea: { Width: > 0, Height: > 0 } work })
+        var scale = WindowScale(window);
+        if (DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Nearest) is { WorkArea: { Width: > 0, Height: > 0 } work })
             scale = Math.Min(scale, Math.Min(work.Width * 0.9 / width, work.Height * 0.9 / height));
-        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(height * scale)));
+        window.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(height * scale)));
     }
 
     private void AdjustNavigationLayout()
@@ -243,6 +282,8 @@ public sealed partial class MainWindow : Window
     public async Task RequestExitAsync()
     {
         if (exiting) return; exiting = true;
+        StopQueueUpdates();
+        WebLoginWindow.CloseAll();
         (ContentFrame.Content as HomePage)?.CancelPending();
         watcher?.Dispose(); watcher = null;
         try { await App.Services.DisposeAsync(); }
@@ -281,41 +322,10 @@ public sealed partial class MainWindow : Window
         return !data.Contains(StandardDataFormats.StorageItems) && !data.Contains(StandardDataFormats.WebLink);
     }
 
-    private sealed record DropContent(string? Text, IReadOnlyList<IStorageItem> Items)
-    {
-        public bool IsSupported => Text != null || Items.Count != 0;
-    }
-
-    private static bool IsEncryptedAudio(string path) =>
-        EncryptedAudio.SelectableExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) || QmcDecoder.IsQmcName(path);
-
-    private static bool IsLinkFile(string path) => Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsAudioFile(string path) => LocalAudioToolbox.AudioExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
-
-    private static async Task<DropContent> ReadDropAsync(DataPackageView data)
-    {
-        // Browser link drags can also advertise a shortcut file.
-        if (data.Contains(StandardDataFormats.WebLink) &&
-            await data.GetWebLinkAsync() is { Scheme: "http" or "https" } link && ClipboardPolicy.Links(link.AbsoluteUri).Length > 0)
-            return new(link.AbsoluteUri, []);
-        if (data.Contains(StandardDataFormats.StorageItems))
-        {
-            var items = (await data.GetStorageItemsAsync()).Where(item => !string.IsNullOrWhiteSpace(item.Path) &&
-                (item is StorageFolder || IsLinkFile(item.Path) || IsEncryptedAudio(item.Path) || IsAudioFile(item.Path))).ToArray();
-            if (items.Length > 0) return new(null, items);
-        }
-        if (data.Contains(StandardDataFormats.Text))
-        {
-            var text = await data.GetTextAsync();
-            if (ClipboardPolicy.Links(text).Length > 0) return new(text, []);
-        }
-        return new(null, []);
-    }
-
     private void ClearDropPreview()
     {
         dragLeaveTimer.Stop();
+        dragPreview?.Dispose();
         dragPreview = null;
         UiMotion.SetVisibilityAnimated(DropOverlay, false, offsetY: 0);
     }
@@ -337,31 +347,33 @@ public sealed partial class MainWindow : Window
         }
         args.AcceptedOperation = operation;
         args.Handled = true;
-        if (dragPreview is { } current)
+        if (dragPreview != null)
         {
-            if (current.IsFaulted || current.IsCanceled || (current.IsCompletedSuccessfully && !current.Result.IsSupported))
-                args.AcceptedOperation = DataPackageOperation.None;
+            if (dragPreview.Rejected) args.AcceptedOperation = DataPackageOperation.None;
             return;
         }
 
-        var deferral = args.GetDeferral();
-        var preview = dragPreview = ReadDropAsync(args.DataView);
+        var preview = dragPreview = new DropPreview(allowText: true);
         try
         {
-            var content = await preview;
+            DropHint.Text = args.DataView.Contains(StandardDataFormats.StorageItems) ? "正在识别文件…" : "正在识别链接…";
+            UiMotion.SetVisibilityAnimated(DropOverlay, true, offsetY: 0);
+            var content = await preview.StartAsync(args);
             if (dragPreview != preview || exiting) return;
-            if (!content.IsSupported) args.AcceptedOperation = DataPackageOperation.None;
-            UiMotion.SetVisibilityAnimated(DropOverlay, content.IsSupported, offsetY: 0);
+            DropHint.Text = content.Hint(inToolbox: false);
+            if (!content.IsSupported && !content.Files.HasFolders)
+                UiMotion.SetVisibilityAnimated(DropOverlay, false, offsetY: 0);
         }
         catch (Exception)
         {
-            if (dragPreview == preview) args.AcceptedOperation = DataPackageOperation.None;
+            if (dragPreview == preview) DropHint.Text = "无法读取拖入的内容";
         }
-        finally { deferral.Complete(); }
     }
 
     private async void Root_Drop(object sender, DragEventArgs args)
     {
+        using var drop = dragPreview ?? new DropPreview(allowText: true);
+        dragPreview = null;
         ClearDropPreview();
         if (exiting || ToolboxDialog.IsOpen || IsTextOnlyDragHandledByControl(args)) return;
         var operation = SupportedDropOperation(args);
@@ -372,15 +384,11 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            DropContent content;
-            var deferral = args.GetDeferral();
-            try { content = await ReadDropAsync(args.DataView); }
-            finally { deferral.Complete(); }
-
+            var content = await drop.ReadAsync(args);
             if (revision != dropRevision || exiting) return;
             if (!content.IsSupported)
             {
-                ShowMessage("请拖入可解析的链接、.txt 链接文件或音频文件。");
+                ShowMessage(content.Files.HasFolders ? content.Files.Summary : "请拖入可解析的链接、.txt 链接文件或音频文件。");
                 return;
             }
 
@@ -389,37 +397,13 @@ public sealed partial class MainWindow : Window
             OpenHome();
             if (ContentFrame.Content is not HomePage home) return;
             if (content.Text is { } text) await home.ParseDroppedTextAsync(text);
-            else await ProcessDroppedFilesAsync(home, content.Items, revision);
+            else await home.ProcessDroppedFilesAsync(content.Files);
         }
         catch (Exception ex)
         {
             if (revision == dropRevision && !exiting)
                 ShowMessage(ex is InvalidDataException ? ex.Message : "无法处理拖入的内容，请重新拖放或从链接解析页打开文件。");
         }
-    }
-
-    private async Task ProcessDroppedFilesAsync(HomePage home, IReadOnlyList<IStorageItem> items, int revision)
-    {
-        var linkFiles = items.OfType<StorageFile>().Where(file => IsLinkFile(file.Path)).ToArray();
-        if (linkFiles.Length > 0)
-        {
-            var links = new List<string>();
-            foreach (var file in linkFiles)
-            {
-                await using var input = await file.OpenStreamForReadAsync();
-                links.AddRange(await PortableLinkImport.ReadAsync(input));
-                if (revision != dropRevision || exiting) return;
-            }
-            if (links.Count > 0) await home.ParseImportedLinksAsync(links.Distinct(StringComparer.Ordinal).ToArray());
-            else ShowMessage("文件中没有可解析的链接。");
-        }
-
-        var encrypted = items.Where(item => item is StorageFolder || IsEncryptedAudio(item.Path)).Select(item => item.Path).ToArray();
-        if (!exiting && revision == dropRevision && encrypted.Length > 0)
-            await home.ProcessDroppedAudioAsync(encrypted, unlock: true);
-        var audio = items.OfType<StorageFile>().Where(file => IsAudioFile(file.Path)).Select(file => file.Path).ToArray();
-        if (!exiting && revision == dropRevision && audio.Length > 0)
-            await home.ProcessDroppedAudioAsync(audio, unlock: false);
     }
 
     public void OpenXSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectXAccount(); }
@@ -548,8 +532,15 @@ public sealed partial class MainWindow : Window
 
     private void DisableClipboard_Click(object sender, RoutedEventArgs e)
     {
-        App.Services.SaveSettings(App.Services.Settings with { MonitorClipboard = false });
-        HideGlobalNotice(BehaviorNotice, BehaviorNoticeHost);
+        try
+        {
+            App.Services.SaveSettings(App.Services.Settings with { MonitorClipboard = false });
+            HideGlobalNotice(BehaviorNotice, BehaviorNoticeHost);
+        }
+        catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            ShowMessage("无法关闭剪贴板监听，请检查设置文件的写入权限后重试。");
+        }
     }
 
     public void ConfigureSmoke(int width, string page, string state, string theme = "Default")
@@ -558,7 +549,7 @@ public sealed partial class MainWindow : Window
         expectResultSelection = page == "results";
         Root.RequestedTheme = theme switch { "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         ApplyTitleBarColors();
-        var scale = WindowScale();
+        var scale = WindowScale(this);
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(850 * scale)));
         if (page is "queue" or "completed")
         {
@@ -632,6 +623,7 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.Content is SettingsPage settings)
         {
             details.Add(await VerifyShellSmokeAsync());
+            details.Add(await taskbarProgress.VerifySmokeAsync());
             details.Add(await settings.VerifySettingsSmokeAsync());
             details.Add(await VerifyCachedHomeSettingsSmokeAsync());
             settings = (SettingsPage)ContentFrame.Content;
@@ -726,25 +718,50 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.Navigate(targetType, tag, SlideTransitionTo(targetIndex)))
         {
             currentPageIndex = targetIndex;
+            if (tag == "queue") taskbarProgress.AcknowledgeFailures();
             CancelCompletedNavigation();
         }
     }
 
-    public async Task CheckClipboardAsync()
+    private void InvalidateClipboardChecks()
     {
+        ++clipboardRevision;
+        (ContentFrame.Content as SettingsPage)?.SyncClipboardSettings();
+    }
+
+    private void ClipboardChanged()
+    {
+        if (exiting || !App.Services.Settings.MonitorClipboard) return;
+        var revision = clipboardRevision;
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (revision == clipboardRevision) await CheckClipboardAsync();
+        });
+    }
+
+    public async Task CheckClipboardAsync(bool onActivation = false)
+    {
+        // The two triggers have independent opt-ins. A queued change never inherits activation permission.
+        bool Enabled() => !exiting && (onActivation
+            ? foreground && App.Services.Settings.DetectOnActivate
+            : App.Services.Settings.MonitorClipboard);
+        if (!Enabled()) return;
         var revision = ++clipboardRevision;
+        bool Current() => revision == clipboardRevision && Enabled();
         try
         {
             await Task.Delay(120);
-            if (revision != clipboardRevision || exiting) return;
+            if (!Current()) return;
             var content = Clipboard.GetContent();
             if (!content.Contains(StandardDataFormats.Text)) { lastClipboard = null; return; }
+            if (!Current()) return;
             var text = await content.GetTextAsync();
-            if (revision != clipboardRevision || exiting) return;
+            if (!Current()) return;
             var links = ClipboardPolicy.Links(text); var signature = string.Join('\n', links);
-            if (signature == lastClipboard) return;
-            lastClipboard = signature; if (links.Length == 0) return;
+            if (signature == lastClipboard || !Current()) return;
+            if (links.Length == 0) { lastClipboard = null; return; }
             var request = App.Services.ClipboardRequests.Create(links); pendingClipboard = request.Id;
+            lastClipboard = signature;
             ClipboardNotice.Title = "发现可下载链接";
             ClipboardNotice.Message = "";
             ViewClipboardButton.Visibility = Visibility.Visible;

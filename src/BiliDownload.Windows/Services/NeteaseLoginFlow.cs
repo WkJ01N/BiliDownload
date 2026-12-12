@@ -12,11 +12,17 @@ public static class NeteaseLoginFlow
 {
     public static async Task<LoginResult> ShowAsync(XamlRoot root)
     {
+        var generation = App.Services.Netease.SessionGeneration;
+        bool Current() => !App.Main.IsExiting && generation == App.Services.Netease.SessionGeneration;
         try
         {
+            // QR endpoints set cookies during polling, even before the dialog accepts the result.
+            using var candidate = new NeteaseClient(App.IsAutomationTest ? new AutomationHttpHandler() : null,
+                () => App.Services.Settings.EffectiveNetwork);
             while (true)
             {
-                var login = await App.Services.Netease.CreateQrLoginAsync();
+                var login = await candidate.CreateQrLoginAsync();
+                if (!Current()) return new(LoginOutcome.Canceled);
                 using var generator = new QRCodeGenerator();
                 using var data = generator.CreateQrCode(login.Content, QRCodeGenerator.ECCLevel.M);
                 using var code = new PngByteQRCode(data);
@@ -40,6 +46,7 @@ public static class NeteaseLoginFlow
                     XamlRoot = root,
                 };
                 using var cancel = new CancellationTokenSource();
+                var closing = false;
                 NeteaseQrPoll? confirmed = null;
                 string? webLoginReason = null;
                 async Task PollAsync()
@@ -49,7 +56,9 @@ public static class NeteaseLoginFlow
                         while (true)
                         {
                             await Task.Delay(2000, cancel.Token);
-                            var result = await App.Services.Netease.PollQrLoginAsync(login.Key, cancel.Token);
+                            var result = await candidate.PollQrLoginAsync(login.Key, cancel.Token);
+                            cancel.Token.ThrowIfCancellationRequested();
+                            if (!Current()) { dialog.Hide(); return; }
                             switch (result.State)
                             {
                                 case NeteaseQrState.Scanned:
@@ -74,7 +83,7 @@ public static class NeteaseLoginFlow
                     }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested)
                     {
-                        status.Text = "二维码已过期，请刷新二维码。";
+                        if (!closing) status.Text = "二维码已过期，请刷新二维码。";
                     }
                     catch (BiliException ex) { if (!cancel.IsCancellationRequested) status.Text = ex.Message; }
                     catch (Exception) { if (!cancel.IsCancellationRequested) status.Text = "登录验证失败，请刷新二维码。"; }
@@ -82,9 +91,11 @@ public static class NeteaseLoginFlow
                 Task polling = Task.CompletedTask;
                 dialog.Opened += (_, _) =>
                 {
+                    if (!Current()) { dialog.Hide(); return; }
                     cancel.CancelAfter(TimeSpan.FromMinutes(2));
                     polling = PollAsync();
                 };
+                dialog.Closing += (_, _) => { closing = true; cancel.Cancel(); };
                 ContentDialogResult dialogResult;
                 try { dialogResult = await DialogCoordinator.ShowAsync(dialog); }
                 finally
@@ -92,6 +103,7 @@ public static class NeteaseLoginFlow
                     cancel.Cancel();
                     await polling;
                 }
+                if (!Current()) return new(LoginOutcome.Canceled);
                 if (confirmed is { } poll)
                 {
                     if (poll.CookieHeader is not { } cookie) return new LoginResult(LoginOutcome.Failed, "登录成功但未获取到会话信息，请重试。");
@@ -105,6 +117,7 @@ public static class NeteaseLoginFlow
         }
         catch (BiliException ex) when (ex.Kind == BiliErrorKind.NeteaseWebLoginRequired)
         {
+            if (!Current()) return new(LoginOutcome.Canceled);
             return await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease, ex.Message);
         }
         catch (Exception ex)

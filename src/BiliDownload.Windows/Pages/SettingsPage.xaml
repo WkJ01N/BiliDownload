@@ -79,6 +79,7 @@
                     <TextBlock x:Name="AutoStartCaption" Text="登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
                   <ToggleSwitch x:Name="AutoStartSwitch" Grid.Column="2" AutomationProperties.AutomationId="AutoStartSwitch"
+                                AutomationProperties.Name="开机自动启动"
                                 OnContent="" OffContent="" MinWidth="0" Toggled="AutoStartSwitch_Toggled"/>
                 </Grid>
 
@@ -97,6 +98,7 @@
                       <TextBlock Text="开机时静默最小化到托盘" FontWeight="SemiBold"/>
                     </StackPanel>
                     <ToggleSwitch x:Name="StartMinimizedSwitch" Grid.Column="2" AutomationProperties.AutomationId="StartMinimizedSwitch"
+                                  AutomationProperties.Name="开机时静默最小化到托盘"
                                   OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
                   </Grid>
                 </StackPanel>
@@ -143,7 +145,8 @@
                     <TextBlock Text="窗口获得焦点时识别剪贴板" FontWeight="SemiBold"/>
                     <TextBlock Tag="SettingsDescription" Text="识别剪贴板中的可下载链接。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
-                  <ToggleSwitch x:Name="DetectSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                  <ToggleSwitch x:Name="DetectSwitch" Grid.Column="2" AutomationProperties.Name="窗口获得焦点时识别剪贴板"
+                                OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
                 </Grid>
 
                 <Border Style="{StaticResource SaltInsetDividerStyle}"/>
@@ -161,7 +164,8 @@
                     <TextBlock Text="程序运行时监听剪贴板" FontWeight="SemiBold"/>
                     <TextBlock Tag="SettingsDescription" Text="应用在后台或托盘运行时，复制链接会弹出通知。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
-                  <ToggleSwitch x:Name="MonitorSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
+                  <ToggleSwitch x:Name="MonitorSwitch" Grid.Column="2" AutomationProperties.Name="程序运行时监听剪贴板"
+                                OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
                 </Grid>
 
                 <Border Style="{StaticResource SaltInsetDividerStyle}"/>
@@ -180,6 +184,7 @@
                     <TextBlock Tag="SettingsDescription" Text="直接下载链接指定的单项，省去解析页确认。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
                   <ToggleSwitch x:Name="AutoDownloadSwitch" Grid.Column="2" AutomationProperties.AutomationId="AutoDownloadSwitch"
+                                AutomationProperties.Name="点击通知后自动下载"
                                 OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
                 </Grid>
 
@@ -199,6 +204,7 @@
                     <TextBlock Tag="SettingsDescription" Text="在解析结果中显示全部条目，便于批量勾选。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
                   <ToggleSwitch x:Name="ExpandRelatedSwitch" Grid.Column="2" AutomationProperties.AutomationId="ExpandRelatedSwitch"
+                                AutomationProperties.Name="展开分 P、剧集和播放列表"
                                 OnContent="" OffContent="" MinWidth="0" Toggled="InstantSetting_Changed"/>
                 </Grid>
 
@@ -298,31 +304,35 @@
             <TextBlock Text="主题与界面密度" Style="{StaticResource SaltSectionTitleStyle}"/>
             <Border Style="{StaticResource SaltGroupCardStyle}">
               <StackPanel>
-                <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid x:Name="ThemeRow" Padding="18,14" ColumnSpacing="14" SizeChanged="AppearanceRow_SizeChanged">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*" MaxWidth="240"/>
                   </Grid.ColumnDefinitions>
                   <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
                     <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
                   </Border>
-                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                  <StackPanel x:Name="ThemeLabel" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="主题模式" FontWeight="SemiBold" TextWrapping="Wrap"/>
                   </StackPanel>
                   <Border x:Name="ThemeSegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
-                          HorizontalAlignment="Right" SizeChanged="ThemeSegment_SizeChanged">
+                          SizeChanged="ThemeSegment_SizeChanged">
                     <Grid>
                       <Border x:Name="ThemePill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
                               Background="{ThemeResource SaltCardBackgroundBrush}"
                               BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
                       <Grid ColumnSpacing="2">
                         <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="76"/>
-                          <ColumnDefinition Width="76"/>
-                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="ThemeBtnDefault" Content="跟随系统" Tag="Default" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
+                        <Button x:Name="ThemeBtnDefault" Content="跟随系统" Padding="4,6" Tag="Default" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
                         <Button x:Name="ThemeBtnLight" Grid.Column="1" Content="浅色" Tag="Light" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
                         <Button x:Name="ThemeBtnDark" Grid.Column="2" Content="深色" Tag="Dark" Style="{StaticResource SaltSegmentButtonStyle}" Click="ThemeSegment_Click"/>
                       </Grid>
@@ -367,30 +377,34 @@
 
                 <Border Style="{StaticResource SaltInsetDividerStyle}"/>
 
-                <Grid Padding="18,14" ColumnSpacing="14">
+                <Grid x:Name="DensityRow" Padding="18,14" ColumnSpacing="14" SizeChanged="AppearanceRow_SizeChanged">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*" MaxWidth="240"/>
                   </Grid.ColumnDefinitions>
                   <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
                     <FontIcon Glyph="&#xE8FD;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
                   </Border>
-                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                  <StackPanel x:Name="DensityLabel" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="列表显示密度" FontWeight="SemiBold" TextWrapping="Wrap"/>
                     <TextBlock Tag="SettingsDescription" Text="调整下载中与已完成列表的卡片大小和间距。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
                   <Border x:Name="DensitySegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
-                          HorizontalAlignment="Right" SizeChanged="DensitySegment_SizeChanged">
+                          SizeChanged="DensitySegment_SizeChanged">
                     <Grid>
                       <Border x:Name="DensityPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
                               Background="{ThemeResource SaltCardBackgroundBrush}"
                               BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>
                       <Grid ColumnSpacing="2">
                         <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="76"/>
-                          <ColumnDefinition Width="76"/>
-                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="DensityBtnCompact" Content="紧凑" Tag="Compact" Style="{StaticResource SaltSegmentButtonStyle}" Click="DensitySegment_Click"/>
                         <Button x:Name="DensityBtnStandard" Grid.Column="1" Content="标准" Tag="Standard" Style="{StaticResource SaltSegmentButtonStyle}" Click="DensitySegment_Click"/>
@@ -847,6 +861,9 @@
                 </Border>
                 <controls:SaltWrapPanel Grid.Column="1" HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="8">
                   <Button x:Name="ExportPortableBackupButton" Content="导出配置与待下载清单（JSON）"
+                          Style="{StaticResource SaltTonalButtonStyle}" Click="ExportPortableBackup_Click"/>
+                  <Button x:Name="ExportLegacyBackupButton" Content="导出旧版兼容格式（v1）"
+                          ToolTipService.ToolTip="适用于旧版客户端，不包含界面偏好"
                           Style="{StaticResource SaltTonalButtonStyle}" Click="ExportPortableBackup_Click"/>
                   <Button x:Name="ImportPortableBackupButton" Content="导入配置与清单"
                           Style="{StaticResource SaltTonalButtonStyle}" Click="ImportPortableBackup_Click"/>

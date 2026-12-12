@@ -14,7 +14,9 @@ public sealed class AppServices : IAsyncDisposable
     public MediaRouter Media { get; }
     private AppSettings settings = null!;
     public AppSettings Settings { get => Volatile.Read(ref settings); private set => Volatile.Write(ref settings, value); }
-    public bool ClipboardMigrationNotice { get; }
+    private readonly SettingsStore settingsStore;
+    public bool ClipboardMigrationNotice => settingsStore.ClipboardMigrationNotice;
+    public string? SettingsLoadWarning => settingsStore.Warning;
     public ClipboardRequestStore ClipboardRequests { get; }
     public NotificationService Notifications { get; } = new();
     public DownloadQueue Queue { get; }
@@ -29,27 +31,14 @@ public sealed class AppServices : IAsyncDisposable
     {
         DataDirectory = dataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BiliDownload");
         Directory.CreateDirectory(DataDirectory);
-        Settings = new(App.IsAutomationTest ? Path.Combine(DataDirectory, "output") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "BiliDownload"), FindFfmpeg());
+        settingsStore = new(Path.Combine(DataDirectory, "settings.json"));
+        Settings = settingsStore.Load(new(App.IsAutomationTest ? Path.Combine(DataDirectory, "output") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "BiliDownload"), FindFfmpeg()));
         NetworkSettings Network() => Settings.EffectiveNetwork;
         Bili = new(App.IsAutomationTest ? new AutomationHttpHandler() : null, Network);
         Netease = new(App.IsAutomationTest ? new AutomationHttpHandler() : null, Network);
         componentHttp = new(NetworkSettings.CreateHandler(Network)) { Timeout = TimeSpan.FromMinutes(15) };
-        try
-        {
-            if (File.Exists(SettingsFile) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile)) is { } stored)
-                Settings = stored with { Network = stored.Network?.RecoverStoredSettings() };
-            var credentials = Path.Combine(DataDirectory, "session.dat");
-            if (File.Exists(credentials))
-            {
-                var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(credentials), null, DataProtectionScope.CurrentUser));
-                Bili.Cookies.SetCookies(new Uri("https://www.bilibili.com"), value);
-                Bili.RestoreSession();
-            }
-            RestoreNeteaseSession();
-        }
-        catch (Exception ex) when (ex is JsonException or CryptographicException or CookieException or IOException) { /* Recover using defaults or a fresh login. */ }
-        ClipboardMigrationNotice = File.Exists(SettingsFile) && Settings.ClipboardBehaviorVersion < 1;
-        SaveSettings(ClipboardPolicy.Migrate(Settings));
+        RestoreBiliSession();
+        RestoreNeteaseSession();
         ClipboardRequests = new(DataDirectory);
         Components = new(Path.Combine(DataDirectory, "components"), componentHttp);
         ComponentPackages = JsonSerializer.Deserialize<ComponentPackage[]>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "components.json"))) ?? [];
@@ -120,8 +109,14 @@ public sealed class AppServices : IAsyncDisposable
         File.Move(target + ".tmp", target, true);
     }
     public void ClearSession(bool x) => File.Delete(SessionFile(x));
-    private string SettingsFile => Path.Combine(DataDirectory, "settings.json");
     public event Action? NetworkSettingsChanged;
+    public event Action? ClipboardSettingsChanged;
+
+    public void SaveLastParsedInput(string input)
+    {
+        if (settingsStore.CanSaveAutomatically && Settings.LastParsedInput != input)
+            SaveSettings(Settings with { LastParsedInput = input });
+    }
 
     public void SaveSettings(AppSettings settings)
     {
@@ -131,10 +126,11 @@ public sealed class AppServices : IAsyncDisposable
             TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond),
             Network = settings.Network?.Validate()
         };
-        var temp = SettingsFile + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(settings)); File.Move(temp, SettingsFile, true);
+        settingsStore.Save(settings);
         var previous = Settings;
         Settings = settings;
+        if (previous.MonitorClipboard != settings.MonitorClipboard || previous.DetectOnActivate != settings.DetectOnActivate)
+            ClipboardSettingsChanged?.Invoke();
         if (previous.ConcurrentDownloads != settings.ConcurrentDownloads ||
             previous.TaskSpeedLimitKbPerSecond != settings.TaskSpeedLimitKbPerSecond)
             Queue?.UpdateLimits(settings.ConcurrentDownloads, settings.TaskSpeedLimitKbPerSecond);
@@ -144,18 +140,37 @@ public sealed class AppServices : IAsyncDisposable
             NetworkSettingsChanged?.Invoke();
         }
     }
-    public void SaveSession()
+    private void RestoreBiliSession()
     {
-        var cookies = Bili.Cookies.GetCookies(new Uri("https://www.bilibili.com/")).Cast<Cookie>()
-            .Select(c => $"{c.Name}={c.Value}; Domain=.bilibili.com; Path=/");
-        var value = string.Join(", ", cookies);
-        File.WriteAllBytes(Path.Combine(DataDirectory, "session.dat"), ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+        try
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(DataDirectory, "session.dat"));
+            var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
+            Bili.Cookies.SetCookies(new Uri("https://www.bilibili.com"), value);
+            Bili.RestoreSession();
+        }
+        catch (Exception ex) when (ex is CryptographicException or CookieException or IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            foreach (Cookie cookie in Bili.Cookies.GetAllCookies()) cookie.Expired = true;
+        }
+    }
+    public void SaveSession(BiliClient candidate)
+    {
+        var origin = new Uri("https://www.bilibili.com/");
+        var cookies = candidate.Cookies.GetCookies(origin);
+        if (string.IsNullOrEmpty(cookies["SESSDATA"]?.Value)) throw new BiliException("未获取到 B 站登录信息，请重新扫码。");
+        var value = string.Join(", ", cookies.Cast<Cookie>().Select(c => $"{c.Name}={c.Value}; Domain=.bilibili.com; Path=/"));
+        var file = Path.Combine(DataDirectory, "session.dat");
+        File.WriteAllBytes(file + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+        File.Move(file + ".tmp", file, true);
+        foreach (Cookie cookie in Bili.Cookies.GetAllCookies()) cookie.Expired = true;
+        Bili.Cookies.Add(cookies);
         Bili.ConfirmLogin();
     }
     public void Logout()
     {
-        foreach (Cookie cookie in Bili.Cookies.GetAllCookies()) cookie.Expired = true;
         File.Delete(Path.Combine(DataDirectory, "session.dat"));
+        foreach (Cookie cookie in Bili.Cookies.GetAllCookies()) cookie.Expired = true;
         Bili.ClearSession();
     }
     private sealed record NeteaseSavedSession(string Cookie, string? Nickname, long UserId);
@@ -166,50 +181,58 @@ public sealed class AppServices : IAsyncDisposable
         {
             if (!File.Exists(NeteaseSessionFile)) return;
             var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(NeteaseSessionFile), null, DataProtectionScope.CurrentUser));
-            if (JsonSerializer.Deserialize<NeteaseSavedSession>(value) is { } saved) Netease.RestoreSession(saved.Cookie, saved.Nickname);
+            if (JsonSerializer.Deserialize<NeteaseSavedSession>(value) is { } saved)
+                Netease.RestoreSession(NeteaseSession.Validate(saved.Cookie), saved.Nickname);
         }
-        catch (Exception ex) when (ex is JsonException or CryptographicException or IOException or BiliException) { /* Ignore a damaged session; the user can log in again. */ }
+        catch (Exception ex) when (ex is JsonException or CryptographicException or IOException or BiliException or CookieException or UnauthorizedAccessException or System.Security.SecurityException) { /* Keep other sessions available. */ }
     }
     public bool HasNeteaseSession() => File.Exists(NeteaseSessionFile);
-    public string? ReadNeteaseCookieHeader()
+    private void WriteNeteaseSession(string value, string? nickname, long userId)
     {
-        try
-        {
-            if (!File.Exists(NeteaseSessionFile)) return null;
-            var value = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(NeteaseSessionFile), null, DataProtectionScope.CurrentUser));
-            return JsonSerializer.Deserialize<NeteaseSavedSession>(value)?.Cookie;
-        }
-        catch (Exception ex) when (ex is JsonException or CryptographicException or IOException)
-        {
-            throw new BiliException("网易云会话无法解密，请重新登录或导入会话。", BiliErrorKind.NeteaseSession);
-        }
-    }
-    public void SaveNeteaseSession(string cookieHeader, string? nickname, long userId)
-    {
-        var value = NeteaseSession.Validate(cookieHeader);
         var target = NeteaseSessionFile;
         var json = JsonSerializer.Serialize(new NeteaseSavedSession(value, nickname, userId));
         File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
         File.Move(target + ".tmp", target, true);
+    }
+    public void SaveNeteaseSession(string cookieHeader, string? nickname, long userId)
+    {
+        var value = NeteaseSession.Validate(cookieHeader);
+        WriteNeteaseSession(value, nickname, userId);
         Netease.RestoreSession(value, nickname);
     }
-    public void ImportNeteaseSession(string path)
+    public async Task ImportNeteaseSessionAsync(string path, long expectedGeneration, CancellationToken ct)
     {
-        if (new FileInfo(path).Length > NeteaseSession.MaximumBytes) throw new BiliException("会话文件超过 128 KiB，请仅导出网易云的记录。");
-        var input = File.ReadAllText(path);
+        string input;
+        await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true))
+        {
+            if (stream.Length > NeteaseSession.MaximumBytes) throw new BiliException("会话文件超过 128 KiB，请仅导出网易云的记录。");
+            using var reader = new StreamReader(stream);
+            input = await reader.ReadToEndAsync(ct);
+        }
         var cookie = NeteaseSession.Validate(input.Contains('\t') ? NeteaseSession.FromNetscape(input) : NeteaseSession.FromCookieHeader(input));
-        var target = NeteaseSessionFile;
-        var json = JsonSerializer.Serialize(new NeteaseSavedSession(cookie, null, 0));
-        File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
-        File.Move(target + ".tmp", target, true);
-        Netease.RestoreSession(cookie, null);
+        var verified = await Netease.VerifyCookieHeaderAsync(cookie, ct)
+            ?? throw new BiliException("网易云会话无效或已过期，未导入。", BiliErrorKind.NeteaseSession);
+        ct.ThrowIfCancellationRequested();
+        if (verified.Account.UserId <= 0) throw new BiliException("无法确认网易云账号，未导入会话。", BiliErrorKind.NeteaseSession);
+        if (Netease.SessionGeneration != expectedGeneration) throw new BiliException("网易云账号已切换，未导入会话。");
+        SaveNeteaseSession(verified.CookieHeader, verified.Account.Nickname, verified.Account.UserId);
     }
     public void ClearNeteaseSession()
     {
         File.Delete(NeteaseSessionFile);
         Netease.ClearSession();
     }
-    public async Task<NeteaseAccount?> ValidateNeteaseAsync(CancellationToken ct = default) => await Netease.FetchAccountAsync(ct);
+    public async Task<NeteaseAccount?> ValidateNeteaseAsync(CancellationToken ct = default)
+    {
+        var generation = Netease.SessionGeneration;
+        var account = await Netease.FetchAccountAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (generation != Netease.SessionGeneration) throw new BiliException("网易云账号已切换，请重试。");
+        // Refresh the stored cookies without creating a new login generation.
+        if (account != null)
+            WriteNeteaseSession(NeteaseSession.Validate(Netease.ExportCookieHeader()), account.Nickname, account.UserId);
+        return account;
+    }
     private static string FindFfmpeg()
     {
         var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe");

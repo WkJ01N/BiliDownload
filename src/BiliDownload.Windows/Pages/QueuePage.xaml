@@ -18,13 +18,20 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <Grid MinHeight="40" ColumnSpacing="12" Margin="0,0,0,12">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <TextBlock x:Name="PageTitle" Text="下载队列" Style="{StaticResource SaltPageTitleStyle}" VerticalAlignment="Center"/>
-      <StackPanel x:Name="StatsStrip" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+    <Grid x:Name="QueueHeader" MinHeight="40" Margin="0,0,0,12" SizeChanged="Header_SizeChanged">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <TextBlock x:Name="PageTitle" Text="下载队列" Style="{StaticResource SaltPageTitleStyle}" VerticalAlignment="Center"
+                 HorizontalAlignment="Left" SizeChanged="Header_SizeChanged"/>
+      <controls:SaltWrapPanel x:Name="StatsStrip" HorizontalSpacing="8" VerticalSpacing="6" VerticalAlignment="Center"
+                              HorizontalAlignment="Right" SizeChanged="Header_SizeChanged">
+        <Border x:Name="SpeedBadge" Style="{StaticResource SaltPillBadgeStyle}" Visibility="Collapsed"
+                Background="{ThemeResource SaltAccentSoftBackgroundBrush}" ToolTipService.ToolTip="总下载速度">
+          <TextBlock x:Name="TotalSpeedText" FontSize="12" FontWeight="SemiBold"
+                     Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+        </Border>
         <Border x:Name="ActiveBadge" Style="{StaticResource SaltPillBadgeStyle}">
           <TextBlock x:Name="ActiveCountText" Text="进行中 0" FontSize="12" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
         </Border>
@@ -35,7 +42,7 @@
                 Visibility="Collapsed" Click="BatchSelect_Click">
           <TextBlock x:Name="BatchSelectLabel" Text="批量选择"/>
         </Button>
-      </StackPanel>
+      </controls:SaltWrapPanel>
     </Grid>
 
     <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,0,0,12">

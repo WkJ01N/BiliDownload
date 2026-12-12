@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using BiliDownload.Core;
+using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -22,6 +23,13 @@ public sealed partial class QueuePage
         var originalTasks = pageTasks;
         var originalCriteria = criteria;
         var original = rows.Single();
+        var stats = StatsStrip.TransformToVisual(QueueHeader).TransformPoint(default);
+        if ((Grid.GetRow(StatsStrip) == 0 && stats.X < PageTitle.ActualWidth + 10) ||
+            stats.X + StatsStrip.ActualWidth > QueueHeader.ActualWidth + 1)
+            throw new InvalidOperationException("Queue badges overlap the title or extend past the header.");
+        var downloading = original.Data.State == DownloadState.Downloading;
+        if ((SpeedBadge.Visibility == Visibility.Visible) != downloading || downloading && TotalSpeedText.Text != "4.2 MB/s")
+            throw new InvalidOperationException("The speed badge does not reflect the active transfer.");
         if (completed)
         {
             var container = (ListViewItem)Tasks.ContainerFromIndex(0);
@@ -50,9 +58,10 @@ public sealed partial class QueuePage
         rows.CollectionChanged += Changed;
         try
         {
-            pageTasks = [originalTasks[0] with { Message = "更新后的测试状态" }];
-            ApplyVisibleRows();
-            if (actions.Count != 0 || !ReferenceEquals(rows.Single(), original))
+            pageTasks = [originalTasks[0]];
+            var update = originalTasks[0] with { Message = "更新后的测试状态" };
+            if (!TryUpdateProgress([update]) || original.Data.Message != update.Message ||
+                actions.Count != 0 || !ReferenceEquals(rows.Single(), original))
                 throw new InvalidOperationException("A task-only update changed the collection or recreated its row.");
 
             var recent = originalTasks[0] with { Id = Guid.NewGuid(), CreatedAt = DateTimeOffset.UtcNow };
@@ -68,6 +77,20 @@ public sealed partial class QueuePage
             ApplyVisibleRows();
             if (rows.Count != 0 || Empty.Visibility != Visibility.Visible || Tasks.IsHitTestVisible)
                 throw new InvalidOperationException("Filtering out the last row did not activate the empty state.");
+
+            if (downloading)
+            {
+                var second = recent with { Progress = 58, Transfer = new(8.2 * 1024 * 1024, null) };
+                var paused = second with { Id = Guid.NewGuid(), State = DownloadState.Paused, Progress = 50 };
+                var summary = QueueSummary.From([originalTasks[0], second, paused]);
+                UpdateSpeed(summary);
+                if (summary.Progress != 50 || summary.Running != 2 || TotalSpeedText.Text != "12.4 MB/s" ||
+                    SpeedBadge.Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("The aggregate speed or progress changed with the queue filter.");
+                UpdateSpeed(QueueSummary.From([paused, second with { Transfer = new(0, null) }]));
+                if (SpeedBadge.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("An idle transfer retained the speed badge.");
+            }
 
             if (completed && ActualWidth > 700)
             {
@@ -94,11 +117,12 @@ public sealed partial class QueuePage
             rows.CollectionChanged -= Changed;
             criteria = originalCriteria;
             pageTasks = originalTasks;
+            UpdateSpeed(QueueSummary.From(pageTasks));
             ApplyVisibleRows();
             Tasks.UpdateLayout();
             await Task.Delay(160);
         }
-        return "Queue checks passed: search controls, cancel and selection inset, sort badge, incremental changes, empty state, and scroll-to-top (wide completed cases).";
+        return "Queue checks passed: header layout, transfer speed, search controls, selection, sort badge, incremental changes, empty state and scroll-to-top.";
     }
 
     private static async Task WaitForScrollAsync(Func<bool> condition)

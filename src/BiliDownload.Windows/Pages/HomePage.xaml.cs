@@ -18,8 +18,9 @@ public sealed partial class HomePage : Page
     private readonly Dictionary<string, string> names = new();
     private MediaItem[] resolvedItems = [];
     private CancellationTokenSource? estimating, paging;
+    private bool needsEstimate, pageInactive;
     private readonly Queue<PlaylistCursor> pages = new();
-    private string? qualityReference;
+    private string? videoQualityReference, neteaseQualityReference;
     private bool updatingQuality;
     private bool youtubeRecovery, audioRecovery, xAccountRecovery, youtubeSessionRecovery, neteaseSessionRecovery;
     private BiliErrorKind? recoveryKind;
@@ -27,6 +28,7 @@ public sealed partial class HomePage : Page
     private int sessionRevision;
     private SessionState observedBiliState = SessionState.Guest;
     private SessionState observedNeteaseState = SessionState.Guest;
+    private NetworkSettings observedNetwork = App.Services.Settings.EffectiveNetwork;
     private bool lastParseFailed;
     private bool preparingDownloads;
 
@@ -55,20 +57,16 @@ public sealed partial class HomePage : Page
     {
         var currentBili = App.Services.Bili.SessionState;
         var currentNetease = App.Services.Netease.SessionState;
-        if (currentBili != observedBiliState || currentNetease != observedNeteaseState)
-        {
-            observedBiliState = currentBili;
-            observedNeteaseState = currentNetease;
-            sessionRevision++;
-            parseCache.Clear();
-            parseCacheOrder.Clear();
-        }
+        if (currentBili != observedBiliState || currentNetease != observedNeteaseState ||
+            observedNetwork != App.Services.Settings.EffectiveNetwork)
+            InvalidateParseCache();
     }
 
     private void InvalidateParseCache()
     {
         observedBiliState = App.Services.Bili.SessionState;
         observedNeteaseState = App.Services.Netease.SessionState;
+        observedNetwork = App.Services.Settings.EffectiveNetwork;
         sessionRevision++;
         parseCache.Clear();
         parseCacheOrder.Clear();
@@ -120,35 +118,36 @@ public sealed partial class HomePage : Page
         (item.X == null || item.X.HasAudio && item.X.Kind == "video") &&
         (ModeBox.SelectedIndex == 2 || ModeBox.SelectedIndex <= 0 && item.Music);
     private bool VideoQuality(MediaItem item) => !AudioMode(item) && (item.X == null || item.X.Kind == "video");
-    private bool NeteaseQualityVisible(MediaItem item) => item.Netease != null;
     private string Extension(MediaItem item) => AudioMode(item)
         ? Rate > 0 ? ".mp3" : item.Netease != null ? NeteaseQuality.ExtensionFor(NeteaseCode(item)) : Pick(item)?.Extension ?? ".m4a"
         : item.X?.Kind == "gif" && gifExports.Contains(item.Id) ? ".gif" : item.X?.Extension ?? ".mp4";
     private readonly HashSet<string> gifExports = new();
     private int Rate => ExportBox.SelectedIndex == 1 ? RateBox.SelectedIndex switch { 1 => 192, 2 => 128, _ => 320 } : 0;
     private AudioTrack? Pick(MediaItem item) => audioTracks.TryGetValue(item.Id, out var list)
-        ? list.FirstOrDefault(t => t.Id == trackIds.GetValueOrDefault(item.Id)) ?? list.FirstOrDefault() : null;
+        ? SelectTrack(list, trackIds.GetValueOrDefault(item.Id)) : null;
+    private static AudioTrack? SelectTrack(IReadOnlyList<AudioTrack> tracks, string? id) =>
+        tracks.FirstOrDefault(t => t.Id == id) ?? tracks.FirstOrDefault();
     private int NeteaseCode(MediaItem item)
     {
-        var requested = (QualityBox.SelectedItem as MediaVariant)?.Quality ?? NeteaseQuality.DefaultCode(item);
+        var requested = (NeteaseQualityBox.SelectedItem as MediaVariant)?.Quality ?? NeteaseQuality.DefaultCode(item);
         var variants = NeteaseQuality.Variants(item);
         return (variants.Where(v => v.Quality <= requested).MaxBy(v => v.Quality) ?? variants.MinBy(v => v.Quality))!.Quality;
     }
-    private AudioTrack NeteaseTrack(MediaItem item) => NeteaseQuality.TrackFor(item, NeteaseCode(item));
+    private sealed record AudioSelection(int? NeteaseCode, string? TrackId, int Mp3Kbps);
+    private AudioSelection CaptureAudio(MediaItem item) =>
+        new(item.Netease != null ? NeteaseCode(item) : null, trackIds.GetValueOrDefault(item.Id), Rate);
 
-    private async Task<AudioOutput> AudioForAsync(MediaItem item, CancellationToken ct)
+    private async Task<AudioOutput> AudioForAsync(MediaItem item, AudioSelection selection, CancellationToken ct)
     {
-        if (item.Netease != null)
+        if (selection.NeteaseCode is { } code)
+            return new(NeteaseQuality.TrackFor(item, code), selection.Mp3Kbps);
+        if (!audioTracks.TryGetValue(item.Id, out var tracks))
         {
-            var track = NeteaseTrack(item);
-            audioTracks[item.Id] = [track];
-            return new(track, Rate);
+            tracks = await App.Services.Media.AudioAsync(item, ct);
+            ct.ThrowIfCancellationRequested();
+            audioTracks[item.Id] = tracks;
         }
-        if (!audioTracks.ContainsKey(item.Id))
-        {
-            var list = await App.Services.Media.AudioAsync(item, ct); ct.ThrowIfCancellationRequested(); audioTracks[item.Id] = list;
-        }
-        return new(Pick(item) ?? throw new BiliException("当前没有可用音轨。"), Rate);
+        return new(SelectTrack(tracks, selection.TrackId) ?? throw new BiliException("当前没有可用音轨。"), selection.Mp3Kbps);
     }
 
     private string NameFor(MediaItem item)
@@ -191,14 +190,15 @@ public sealed partial class HomePage : Page
         var button = (Button)sender; var item = resolvedItems.First(i => i.Id == (string)button.Tag);
         try
         {
-            await AudioForAsync(item, CancellationToken.None);
+            await AudioForAsync(item, CaptureAudio(item), CancellationToken.None);
+            if (!IsLoaded || !audioTracks.TryGetValue(item.Id, out var tracks)) return;
             var menu = new MenuFlyout();
             void Add(string label, string? id)
             {
                 var option = new ToggleMenuFlyoutItem { Text = label, IsChecked = trackIds.GetValueOrDefault(item.Id) == id };
                 option.Click += (_, _) => { if (id == null) trackIds.Remove(item.Id); else trackIds[item.Id] = id; Estimate_Changed(this, null!); }; menu.Items.Add(option);
             }
-            Add("自动最高", null); foreach (var track in audioTracks[item.Id]) Add(track.Label, track.Id); menu.ShowAt(button);
+            Add("自动最高", null); foreach (var track in tracks) Add(track.Label, track.Id); menu.ShowAt(button);
         }
         catch (Exception ex) { Recovery(ex); Show(ex.Message, InfoBarSeverity.Warning); }
     }
@@ -330,12 +330,27 @@ public sealed partial class HomePage : Page
         NavigationCacheMode = NavigationCacheMode.Enabled;
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
-        App.Services.NetworkSettingsChanged += () => DispatcherQueue.TryEnqueue(InvalidateParseCache);
         ActualThemeChanged += (_, _) => RefreshTheme();
-        Loaded += (_, _) => RefreshTheme();
+        Loaded += (_, _) =>
+        {
+            App.Services.NetworkSettingsChanged += OnNetworkSettingsChanged;
+            SyncSessionRevision(); // Network preferences can change while this page is cached.
+            RefreshTheme();
+            ResumeEstimation();
+        };
+        Unloaded += (_, _) =>
+        {
+            App.Services.NetworkSettingsChanged -= OnNetworkSettingsChanged;
+            SuspendHome();
+        };
         InitializeQuickActions();
         UpdateClearVisibility();
     }
+
+    private void OnNetworkSettingsChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (IsLoaded && !App.Main.IsExiting) SyncSessionRevision();
+    });
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -345,13 +360,31 @@ public sealed partial class HomePage : Page
             LinkInput.Text = text;
         }
         if (resolvedItems.Length > 0) RefreshNames();
+        ResumeEstimation();
         UpdateClearVisibility();
         RefreshQuickActions();
     }
 
-    protected override void OnNavigatedFrom(NavigationEventArgs e) => CancelPending();
+    protected override void OnNavigatedFrom(NavigationEventArgs e) => SuspendHome();
+
+    private void SuspendHome()
+    {
+        pageInactive = true;
+        needsEstimate |= estimating != null || parsing != null || searchRequest != null;
+        CancelPending();
+    }
+
+    private void ResumeEstimation()
+    {
+        pageInactive = false;
+        if (!needsEstimate) return;
+        if (Results.SelectedItems.Count > 0) Estimate_Changed(this, null!);
+        else needsEstimate = false;
+    }
+
     public void CancelPending()
     {
+        FinishResultClose();
         parsing?.Cancel();
         estimating?.Cancel();
         paging?.Cancel();
@@ -444,7 +477,7 @@ public sealed partial class HomePage : Page
     private async Task<IReadOnlyList<MediaCatalog>?> ParseAsync(bool fromClipboard, bool preserveSelection = true, bool forceRefresh = false)
     {
         if (searchMode || preparingDownloads) return null;
-        CancelResultClose();
+        FinishResultClose();
         SyncSessionRevision();
         var requestInput = forceRefresh && string.IsNullOrWhiteSpace(LinkInput.Text) ? (lastInput ?? "") : LinkInput.Text;
         var requestKey = CanonicalParseKey(requestInput);
@@ -476,18 +509,23 @@ public sealed partial class HomePage : Page
                 audioTracks.Clear(); foreach (var kv in cached.AudioTracks) audioTracks[kv.Key] = kv.Value;
                 pages.Clear(); foreach (var cursor in cached.Pages) pages.Enqueue(cursor);
                 MoreButton.Visibility = pages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-                names.Clear(); trackIds.Clear(); gifExports.Clear(); qualityReference = null;
-                ModeBox.SelectedIndex = cached.Items.All(i => i.Music) ? 2 : cached.Items.All(i => !i.Music) ? 1 : 0;
-                ExportBox.SelectedIndex = RateBox.SelectedIndex = 0;
-                resolvedItems = cached.Items;
-                Results.ItemsSource = resolvedItems.Select(i => new ResultRow(i, NameFor(i))).ToArray();
-                RevealResultActions($"找到 {resolvedItems.Length} 个条目");
-                lastInput = requestInput;
-                activeParsedKey = requestKey;
-                UpdateClearVisibility();
-                var defaultSet = cached.DefaultSelectedIds.ToHashSet();
-                foreach (var row in Results.Items.Cast<ResultRow>().Where(r => r.Item.X?.Available != false && defaultSet.Contains(r.Id)))
-                    Results.SelectedItems.Add(row);
+                updatingQuality = true;
+                try
+                {
+                    names.Clear(); trackIds.Clear(); gifExports.Clear(); ClearQualityOptions();
+                    ModeBox.SelectedIndex = cached.Items.All(i => i.Music) ? 2 : cached.Items.All(i => !i.Music) ? 1 : 0;
+                    ExportBox.SelectedIndex = RateBox.SelectedIndex = 0;
+                    resolvedItems = cached.Items;
+                    Results.ItemsSource = resolvedItems.Select(i => new ResultRow(i, NameFor(i))).ToArray();
+                    RevealResultActions($"找到 {resolvedItems.Length} 个条目");
+                    lastInput = requestInput;
+                    activeParsedKey = requestKey;
+                    UpdateClearVisibility();
+                    var defaultSet = cached.DefaultSelectedIds.ToHashSet();
+                    foreach (var row in Results.Items.Cast<ResultRow>().Where(r => r.Item.X?.Available != false && defaultSet.Contains(r.Id)))
+                        Results.SelectedItems.Add(row);
+                }
+                finally { updatingQuality = false; }
                 Estimate_Changed(this, null!);
                 return null;
             }
@@ -498,7 +536,7 @@ public sealed partial class HomePage : Page
         var sameInput = preserveSelection && activeParsedKey == requestKey;
         var previousIds = sameInput ? Results.SelectedItems.Cast<ResultRow>().Select(r => r.Item).Select(i => i.Id).ToHashSet() : null;
         var previousQuality = sameInput ? (QualityBox.SelectedItem as MediaVariant)?.Quality : null;
-        if (!sameInput) { estimates.Clear(); audioTracks.Clear(); qualityReference = null; pages.Clear(); MoreButton.Visibility = Visibility.Collapsed; }
+        if (!sameInput) { estimates.Clear(); audioTracks.Clear(); pages.Clear(); MoreButton.Visibility = Visibility.Collapsed; }
         clipboardMode = fromClipboard;
         Busy.Visibility = Visibility.Visible;
         Busy.IsActive = true; ParseButton.IsEnabled = DownloadButton.IsEnabled = false;
@@ -513,7 +551,7 @@ public sealed partial class HomePage : Page
             UiMotion.AnimateHide(ResultActions, durationMs: 0);
             ResultTitle.Visibility = SizeSummary.Visibility = Visibility.Collapsed;
             UiMotion.SetVisibilityAnimated(EmptyGuide, true);
-            estimates.Clear(); names.Clear(); resolvedItems = []; Results.ItemsSource = null; QualityBox.ItemsSource = null;
+            names.Clear(); resolvedItems = []; Results.ItemsSource = null; ClearQualityOptions();
         }
         try
         {
@@ -548,7 +586,7 @@ public sealed partial class HomePage : Page
                     catalogs[i] = catalog;
                 }
             }
-            if (forceRefresh || !sameInput) { estimates.Clear(); audioTracks.Clear(); qualityReference = null; }
+            if (forceRefresh || !sameInput) { estimates.Clear(); audioTracks.Clear(); videoQualityReference = neteaseQualityReference = null; }
             pages.Clear();
             foreach (var catalog in catalogs)
             {
@@ -573,7 +611,7 @@ public sealed partial class HomePage : Page
             lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = failedLinks > 0;
             if (!string.IsNullOrWhiteSpace(requestInput) && App.Services.Settings.LastParsedInput != requestInput)
             {
-                try { App.Services.SaveSettings(App.Services.Settings with { LastParsedInput = requestInput }); } catch { }
+                try { App.Services.SaveLastParsedInput(requestInput); } catch { }
             }
             UpdateClearVisibility();
             var targets = catalogs.Where(c => c.TargetItemId != null).Select(c => c.TargetItemId).ToHashSet();
@@ -592,11 +630,11 @@ public sealed partial class HomePage : Page
                 DateTime.UtcNow,
                 sessionRevision));
             ParseButtonLabel.Text = "获取画质…";
-            var reference = Results.SelectedItems.Cast<ResultRow>().FirstOrDefault(r => VideoQuality(r.Item) || NeteaseQualityVisible(r.Item))?.Item;
-            if (reference != null && (!AudioMode(reference) || reference.Netease != null)) await SetQualityAsync(reference, previousQuality, ct);
-            else QualityBox.ItemsSource = null;
+            var selection = Results.SelectedItems.OfType<ResultRow>().ToArray();
+            var video = selection.FirstOrDefault(row => VideoQuality(row.Item))?.Item;
+            SetNeteaseQuality(selection);
+            if (video != null) await SetVideoQualityAsync(video, previousQuality, ct);
             SyncActiveCacheSnapshot();
-            DownloadButton.IsEnabled = reference != null;
             if (firstFailure is not null)
                 ShowImportedLinkFailures(failedLinks, firstFailure, InfoBarSeverity.Warning);
             return catalogs;
@@ -640,7 +678,32 @@ public sealed partial class HomePage : Page
         ComponentButton.Content = kind switch { BiliErrorKind.XSession => "登录 X", BiliErrorKind.YoutubeSession => "登录 YouTube", _ => "安装下载组件" };
     }
 
-    private async Task SetQualityAsync(MediaItem item, int? preferred, CancellationToken ct)
+    private void ClearQualityOptions()
+    {
+        videoQualityReference = neteaseQualityReference = null;
+        QualityBox.ItemsSource = NeteaseQualityBox.ItemsSource = null;
+    }
+
+    private void SetNeteaseQuality(ResultRow[] selected)
+    {
+        // Offer the widest range in the selection. Each song still honors its own bitrate cap.
+        var song = selected.Where(row => row.Item.Netease != null)
+            .MaxBy(row => NeteaseQuality.CapKbps(row.Item.Netease!.MaxBitrate) is > 0 and var cap ? cap : int.MaxValue)?.Item;
+        UiMotion.SetVisibilityAnimated(NeteaseQualityBox, song != null, offsetY: -4, revealMs: 180, hideMs: 120);
+        if (song == null || neteaseQualityReference == song.Id) return;
+        var preferred = NeteaseCode(song);
+        var variants = NeteaseQuality.Variants(song);
+        updatingQuality = true;
+        try
+        {
+            neteaseQualityReference = song.Id;
+            NeteaseQualityBox.ItemsSource = variants;
+            NeteaseQualityBox.SelectedItem = variants.First(v => v.Quality == preferred);
+        }
+        finally { updatingQuality = false; }
+    }
+
+    private async Task SetVideoQualityAsync(MediaItem item, int? preferred, CancellationToken ct)
     {
         if (!estimates.TryGetValue(item.Id, out var variants)) variants = await App.Services.Media.GetVariantsAsync(item, ct);
         ct.ThrowIfCancellationRequested();
@@ -649,12 +712,10 @@ public sealed partial class HomePage : Page
         updatingQuality = true;
         try
         {
-            qualityReference = item.Id; QualityBox.ItemsSource = variants;
-            QualityBox.Header = item.Netease != null ? "音质上限" : "画质上限";
+            videoQualityReference = item.Id;
+            QualityBox.ItemsSource = variants;
             QualityBox.SelectedItem = variants.FirstOrDefault(v => v.Quality == preferred)
-                ?? (item.Netease != null
-                    ? variants.FirstOrDefault(v => v.Quality == NeteaseQuality.DefaultCode(item)) ?? variants.MinBy(v => v.Quality)
-                    : variants.Where(WithinDefault).MaxBy(v => v.Quality) ?? variants.MinBy(v => v.Quality));
+                ?? variants.Where(WithinDefault).MaxBy(v => v.Quality) ?? variants.MinBy(v => v.Quality);
         }
         finally { updatingQuality = false; }
     }
@@ -707,62 +768,74 @@ public sealed partial class HomePage : Page
 
     private async void Download_Click(object sender, RoutedEventArgs e) => await DownloadSelectedAsync(false);
 
+    private sealed record DownloadRequest(MediaItem Item, string? CustomName, AudioSelection? Audio, MediaVariant? VideoLimit);
+
+    private DownloadRequest CaptureDownloadRequest(MediaItem item)
+    {
+        if (item.X is { Kind: "gif" } gif)
+            item = item with { X = gif with { ExportGif = gifExports.Contains(item.Id) } };
+        return new(item, names.GetValueOrDefault(item.Id), AudioMode(item) ? CaptureAudio(item) : null,
+            VideoQuality(item) ? QualityBox.SelectedItem as MediaVariant : null);
+    }
+
     private async Task DownloadSelectedAsync(bool fromNotification)
     {
         if (preparingDownloads || closingResults) return;
-        var selected = Results.SelectedItems.OfType<ResultRow>().Select(r => r.Item).ToArray();
+        // Capture every choice before the first asynchronous probe. The controls stay editable.
+        var selected = Results.SelectedItems.OfType<ResultRow>().Select(r => CaptureDownloadRequest(r.Item)).ToArray();
         if (selected.Length == 0) return;
+        var settings = App.Services.Settings;
         preparingDownloads = true;
         LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = false;
         DownloadButton.IsEnabled = false;
         UpdateImportedLinkControls();
         try
         {
-            var pending = new List<(MediaItem Item, int Quality, string? Format, AudioOutput? Audio, int? NamingQuality)>();
-            foreach (var item in selected)
+            var ffmpeg = App.Services.ResolveFfmpeg();
+            var pending = new List<(DownloadRequest Request, int Quality, string? Format, AudioOutput? Audio, int? NamingQuality)>();
+            foreach (var request in selected)
             {
-                if (AudioMode(item))
+                var item = request.Item;
+                if (request.Audio is { } selection)
                 {
-                    var audio = await AudioForAsync(item, default);
+                    var audio = await AudioForAsync(item, selection, default);
                     if (audio.Track.Mixed && fromNotification) { Show(audio.Summary + "，请确认后下载。", InfoBarSeverity.Warning); return; }
-                    if (item.Netease == null) await AudioExporter.CheckAsync(App.Services.ResolveFfmpeg(), audio, default);
-                    int? quality = item.Netease != null ? NeteaseCode(item) : null;
-                    pending.Add((item, quality ?? 0, audio.Track.Id, audio, quality));
+                    if (item.Netease == null) await AudioExporter.CheckAsync(ffmpeg, audio, default);
+                    pending.Add((request, selection.NeteaseCode ?? 0, audio.Track.Id, audio, selection.NeteaseCode));
                 }
                 else
                 {
                     if (item.X is { } x && x.Kind != "video")
                     {
-                        if (x.Kind == "gif" && gifExports.Contains(item.Id)) await AudioExporter.CheckGifAsync(App.Services.ResolveFfmpeg(), default);
-                        pending.Add((item with { X = x with { ExportGif = x.Kind == "gif" && gifExports.Contains(item.Id) } }, 0, null, null, null));
+                        if (x.Kind == "gif" && x.ExportGif) await AudioExporter.CheckGifAsync(ffmpeg, default);
+                        pending.Add((request, 0, null, null, null));
                         continue;
                     }
-                    try { if (item.X == null) await MediaDownloader.CheckFfmpegAsync(App.Services.ResolveFfmpeg(), default); }
+                    try { if (item.X == null) await MediaDownloader.CheckFfmpegAsync(ffmpeg, default); }
                     catch (BiliException) { throw new BiliException("请在设置中安装 FFmpeg 后重试。", BiliErrorKind.AudioComponent); }
-                    if (QualityBox.SelectedItem is not MediaVariant quality) throw new BiliException("请选择可用画质，或切换到音频。");
+                    if (request.VideoLimit is not { } quality) throw new BiliException("请选择可用画质，或切换到音频。");
                     if (!estimates.TryGetValue(item.Id, out var variants)) variants = await App.Services.Media.GetVariantsAsync(item);
                     var actual = AtMost(variants, quality, item) ?? throw new BiliException("所选画质下没有兼容格式：" + item.Title);
-                    pending.Add((item, item.X == null && !item.UsesBridge && quality.FormatId == null ? quality.Quality : actual.Quality,
+                    pending.Add((request, item.X == null && !item.UsesBridge && quality.FormatId == null ? quality.Quality : actual.Quality,
                         actual.FormatId, null, actual.Quality));
                 }
             }
             if (App.Main.IsExiting) return;
-            var settings = App.Services.Settings;
             var added = 0;
-            foreach (var task in pending.OrderBy(t => t.Item.X?.Kind == "markdown"))
+            foreach (var task in pending.OrderBy(t => t.Request.Item.X?.Kind == "markdown"))
             {
-                var item = task.Item;
+                var item = task.Request.Item;
                 var dir = item.X?.DirectoryUnder(settings.DownloadDirectory, settings.XSortByType, task.Audio != null) ?? settings.DownloadDirectory;
                 if (item.X is { Kind: "markdown" } doc && !settings.XSortByType)
                 {
                     var related = App.Services.Queue.Snapshot().Where(t => t.Directory == dir && t.Item.X?.PostId == doc.PostId &&
-                        pending.Any(s => s.Item.Id == t.Item.Id && s.Item.X?.Kind != "markdown" && s.Quality == t.Quality &&
-                            s.Item.X?.OutputExtension == t.Item.X?.OutputExtension && s.Audio?.Track.Id == t.AudioOutput?.Track.Id &&
+                        pending.Any(s => s.Request.Item.Id == t.Item.Id && s.Request.Item.X?.Kind != "markdown" && s.Quality == t.Quality &&
+                            s.Request.Item.X?.OutputExtension == t.Item.X?.OutputExtension && s.Audio?.Track.Id == t.AudioOutput?.Track.Id &&
                             s.Audio?.Mp3Kbps == t.AudioOutput?.Mp3Kbps)).Select(t => t.Id.ToString()).ToArray();
                     item = item with { X = doc with { Related = related } };
                 }
                 var extension = task.Audio?.Extension ?? item.X?.OutputExtension ?? ".mp4";
-                var customName = names.GetValueOrDefault(item.Id);
+                var customName = task.Request.CustomName;
                 var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
                 added += await App.Services.Queue.EnqueueAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
@@ -820,7 +893,13 @@ public sealed partial class HomePage : Page
     private async void Estimate_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!updatingQuality) UpdateDismissResultsAction();
-        if (updatingQuality || parsing != null || searchRequest != null || showingCollections || closingResults || preparingDownloads || Results == null || SizeSummary == null) return;
+        if (updatingQuality || parsing != null || searchRequest != null || showingCollections || closingResults || preparingDownloads || Results == null || SizeSummary == null || NeteaseQualityBox == null) return;
+        if (pageInactive || App.Main is { IsExiting: true })
+        {
+            needsEstimate = Results.SelectedItems.Count > 0;
+            return;
+        }
+        needsEstimate = false;
         estimating?.Cancel();
         using var request = new CancellationTokenSource(); estimating = request; var ct = request.Token;
         var selected = Results.SelectedItems.OfType<ResultRow>().ToArray();
@@ -828,11 +907,13 @@ public sealed partial class HomePage : Page
         UiMotion.SetVisibilityAnimated(ExportBox, anyAudio, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(RateBox, anyAudio && ExportBox.SelectedIndex == 1, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
-        UiMotion.SetVisibilityAnimated(QualityBox, selected.Any(r => VideoQuality(r.Item) || NeteaseQualityVisible(r.Item)), offsetY: -4, revealMs: 180, hideMs: 120);
+        var video = selected.FirstOrDefault(row => VideoQuality(row.Item))?.Item;
+        UiMotion.SetVisibilityAnimated(QualityBox, video != null, offsetY: -4, revealMs: 180, hideMs: 120);
+        SetNeteaseQuality(selected);
         foreach (var row in Results.Items.OfType<ResultRow>())
         {
             if (row.Item.X?.Kind == "gif") row.GifLabel = gifExports.Contains(row.Id) ? "动图格式：GIF" : "动图格式：原始 MP4";
-            row.AudioVisibility = AudioMode(row.Item) ? Visibility.Visible : Visibility.Collapsed;
+            row.AudioVisibility = AudioMode(row.Item) && row.Item.Netease == null ? Visibility.Visible : Visibility.Collapsed;
             row.FileName = NameFor(row.Item); row.SizeText = row.Item.X?.Available == false ? "此附件没有可下载的格式" : "";
         }
         SizeSummary.Visibility = selected.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -842,8 +923,8 @@ public sealed partial class HomePage : Page
         try
         {
             if (selected.Length == 0) return;
-            var reference = selected.FirstOrDefault(row => VideoQuality(row.Item) || NeteaseQualityVisible(row.Item))?.Item;
-            if (reference != null && qualityReference != reference.Id) await SetQualityAsync(reference, (QualityBox.SelectedItem as MediaVariant)?.Quality, ct);
+            if (video != null && videoQualityReference != video.Id)
+                await SetVideoQualityAsync(video, (QualityBox.SelectedItem as MediaVariant)?.Quality, ct);
             foreach (var row in selected)
             {
                 long? bytes;
@@ -854,12 +935,14 @@ public sealed partial class HomePage : Page
                 }
                 else if (AudioMode(row.Item))
                 {
-                    var audio = await AudioForAsync(row.Item, ct);
-                    row.AudioChoice = row.Item.Netease != null
-                        ? "音质：" + ((QualityBox.SelectedItem as MediaVariant)?.Label ?? "自动")
+                    var selection = CaptureAudio(row.Item);
+                    var audio = await AudioForAsync(row.Item, selection, ct);
+                    ct.ThrowIfCancellationRequested();
+                    row.AudioChoice = selection.NeteaseCode is { } code
+                        ? "音质：" + NeteaseQuality.LevelFor(code).Label
                         : trackIds.ContainsKey(row.Id) ? "音质：" + audio.Track.Codec : "音质：自动最高";
-                    row.SizeText = audio.Summary;
-                    row.FileName = NameFor(row.Item, audio.Extension, row.Item.Netease != null ? NeteaseCode(row.Item) : null, audio);
+                    row.SizeText = row.Item.Netease != null ? row.AudioChoice + "  " + audio.Summary : audio.Summary;
+                    row.FileName = NameFor(row.Item, audio.Extension, selection.NeteaseCode, audio);
                     bytes = audio.EstimatedBytes;
                 }
                 else

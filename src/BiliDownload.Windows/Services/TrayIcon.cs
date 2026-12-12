@@ -10,19 +10,37 @@ public sealed class TrayIcon : IDisposable
     private readonly Action open;
     private readonly Action exit;
     private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
+    private readonly uint taskbarButtonCreated = RegisterWindowMessage("TaskbarButtonCreated");
+    internal event Action? TaskbarButtonCreated;
+    private readonly bool subclassed;
+    private bool disposed;
     public bool IsAvailable { get; private set; }
     public TrayIcon(nint window, Action open, Action exit)
     {
         this.open = open; this.exit = exit; callback = WindowProc;
+        if (taskbarCreated == 0) return;
         data = new Data { Size = (uint)Marshal.SizeOf<Data>(), Window = window, Id = 1, Flags = 7, Message = Callback,
             Icon = LoadImage(0, Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"), 1, 16, 16, 0x10),
             Tip = "BiliDownload  双击打开，右键退出", Info = "", InfoTitle = "" };
-        SetWindowSubclass(window, callback, 2, 0); IsAvailable = ShellNotifyIcon(0, ref data);
+        if (data.Icon == 0) return;
+        subclassed = SetWindowSubclass(window, callback, 2, 0);
+        IsAvailable = subclassed && ShellNotifyIcon(0, ref data);
+        if (!IsAvailable) Dispose();
     }
     private nint WindowProc(nint hwnd, uint message, nuint wp, nint lp, nuint id, nuint reference)
     {
-        if (message == taskbarCreated) IsAvailable = ShellNotifyIcon(0, ref data);
-        if (message == Callback)
+        if (!disposed && taskbarButtonCreated != 0 && message == taskbarButtonCreated) TaskbarButtonCreated?.Invoke();
+        if (!disposed && message == taskbarCreated)
+        {
+            IsAvailable = ShellNotifyIcon(0, ref data);
+            if (!IsAvailable)
+            {
+                // Explorer can restart while the main window is hidden.
+                Dispose();
+                open();
+            }
+        }
+        if (IsAvailable && message == Callback)
         {
             if ((long)lp == 0x203) open();
             else if ((long)lp == 0x205)
@@ -40,7 +58,16 @@ public sealed class TrayIcon : IDisposable
         }
         return DefSubclassProc(hwnd, message, wp, lp);
     }
-    public void Dispose() { ShellNotifyIcon(2, ref data); RemoveWindowSubclass(data.Window, callback, 2); if (data.Icon != 0) DestroyIcon(data.Icon); }
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        var registered = IsAvailable;
+        IsAvailable = false;
+        if (registered) ShellNotifyIcon(2, ref data);
+        if (subclassed) RemoveWindowSubclass(data.Window, callback, 2);
+        if (data.Icon != 0) DestroyIcon(data.Icon);
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct Data
     {
         public uint Size; public nint Window; public uint Id, Flags, Message; public nint Icon;

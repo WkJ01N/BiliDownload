@@ -19,8 +19,8 @@
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Image Source="ms-appx:///Assets/AppIcon.png" Width="20" Height="20" Stretch="UniformToFill"/>
           <TextBlock Text="BiliDownload" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
-            <TextBlock x:Name="VersionBadgeText" Text="0.5.2" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+          <Border x:Name="VersionBadge" Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
+            <TextBlock x:Name="VersionBadgeText" Text="0.5.3" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
           </Border>
         </StackPanel>
       </Grid>
@@ -89,7 +89,7 @@
       <Border Margin="12" CornerRadius="12" BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"/>
       <Border Margin="28" Padding="20,14" CornerRadius="12" HorizontalAlignment="Center" VerticalAlignment="Center"
               Background="{ThemeResource SaltCardBackgroundBrush}" BorderThickness="1" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}">
-        <TextBlock Text="松开以导入链接或处理音频" FontSize="16" FontWeight="SemiBold"
+        <TextBlock x:Name="DropHint" FontSize="16" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"
                    Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
       </Border>
     </Grid>

@@ -1,10 +1,9 @@
 using BiliDownload.Core;
-using Microsoft.UI;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
-using Windows.Graphics;
 
 namespace BiliDownload_Windows.Services;
 
@@ -12,9 +11,12 @@ public enum WebLoginPlatform { YouTube, X, Netease }
 
 public sealed class WebLoginWindow : Window
 {
+    // All callers and Window.Closed run on the application's UI dispatcher.
+    private static readonly Dictionary<WebLoginPlatform, WebLoginWindow> ActiveWindows = [];
     private const string NeteaseOrigin = "https://music.163.com";
     private const string NeteasePrompt = "请在网页点击「登录」，扫码或用手机号登录，再点击「完成登录」。";
     private readonly WebLoginPlatform platform;
+    private readonly long neteaseGeneration;
     private readonly string tempProfileDir;
     private readonly string neteasePrompt;
     private readonly TaskCompletionSource<LoginResult> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,26 +38,47 @@ public sealed class WebLoginWindow : Window
 
     public static Task<LoginResult> ShowAsync(WebLoginPlatform platform, string? neteaseFallbackReason = null)
     {
+        if (App.Main.IsExiting) return Task.FromResult(new LoginResult(LoginOutcome.Canceled));
         WebLoginWindow? window = null;
         try
         {
+            if (ActiveWindows.TryGetValue(platform, out window))
+            {
+                if (!window.NeteaseSessionChanged)
+                {
+                    if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                        presenter.Restore();
+                    window.Activate();
+                    return window.tcs.Task;
+                }
+                window.CloseWithResult(new(LoginOutcome.Canceled));
+            }
             window = new WebLoginWindow(platform, neteaseFallbackReason);
+            ActiveWindows.Add(platform, window);
             window.Activate();
+            if (!window.finished) _ = window.InitializeAsync();
             return window.tcs.Task;
         }
-        catch (Exception) when (platform == WebLoginPlatform.Netease)
+        catch (Exception)
         {
-            if (window != null)
-            {
-                try { window.Close(); } catch { }
-            }
-            return Task.FromResult(new LoginResult(LoginOutcome.Failed, BrowserUnavailable(platform)));
+            var failure = new LoginResult(LoginOutcome.Failed, BrowserUnavailable(platform));
+            window?.CloseWithResult(failure);
+            return Task.FromResult(failure);
         }
     }
+
+    internal static void CloseAll()
+    {
+        foreach (var window in ActiveWindows.Values.ToArray()) window.CloseWithResult(new(LoginOutcome.Canceled));
+    }
+
+    private bool NeteaseSessionChanged => platform == WebLoginPlatform.Netease &&
+        App.Services.Netease.SessionGeneration != neteaseGeneration;
 
     private WebLoginWindow(WebLoginPlatform platform, string? neteaseFallbackReason)
     {
         this.platform = platform;
+        neteaseGeneration = App.Services.Netease.SessionGeneration;
         neteasePrompt = string.IsNullOrWhiteSpace(neteaseFallbackReason) ? NeteasePrompt : $"{neteaseFallbackReason} {NeteasePrompt}";
         tempProfileDir = Path.Combine(Path.GetTempPath(), "BiliDownload-WebLogin-" + Guid.NewGuid().ToString("N"));
         Title = platform switch
@@ -65,7 +88,7 @@ public sealed class WebLoginWindow : Window
             _ => "登录 YouTube"
         };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        AppWindow.Resize(new SizeInt32(960, 740));
+        MainWindow.ResizeInitialWindow(this, 960, 740);
 
         if (App.Main?.Content is FrameworkElement mainRoot)
             root.RequestedTheme = mainRoot.RequestedTheme;
@@ -95,7 +118,7 @@ public sealed class WebLoginWindow : Window
         headerGrid.Children.Add(statusText);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        cancelButton.Click += (_, _) => { Resolve(new(LoginOutcome.Canceled)); Close(); };
+        cancelButton.Click += (_, _) => CloseWithResult(new(LoginOutcome.Canceled));
         completeButton.Click += async (_, _) => await CompleteLoginAsync();
         actions.Children.Add(cancelButton);
         actions.Children.Add(completeButton);
@@ -110,17 +133,7 @@ public sealed class WebLoginWindow : Window
         root.Children.Add(webView);
         Content = root;
 
-        Closed += (_, _) =>
-        {
-            pollTimer?.Stop();
-            pollTimer = null;
-            neteaseValidation?.Cancel();
-            try { webView.Close(); } catch { }
-            Resolve(new(LoginOutcome.Canceled));
-            _ = CleanupProfileAsync(tempProfileDir);
-        };
-
-        _ = InitializeAsync();
+        Closed += (_, _) => Finish(new(LoginOutcome.Canceled));
     }
 
     private async Task InitializeAsync()
@@ -135,9 +148,10 @@ public sealed class WebLoginWindow : Window
             if (finished || webView.CoreWebView2 == null) return;
             initialized = true;
             completeButton.IsEnabled = true;
-            webView.NavigationStarting += (_, _) => progressBar.Visibility = Visibility.Visible;
+            webView.NavigationStarting += (_, _) => { if (!finished) progressBar.Visibility = Visibility.Visible; };
             webView.NavigationCompleted += async (_, _) =>
             {
+                if (finished) return;
                 progressBar.Visibility = Visibility.Collapsed;
                 await RefreshDetectedHintAsync();
             };
@@ -160,8 +174,7 @@ public sealed class WebLoginWindow : Window
         {
             if (finished) return;
             progressBar.Visibility = Visibility.Collapsed;
-            Resolve(new(LoginOutcome.Failed, BrowserUnavailable(platform)));
-            Close();
+            CloseWithResult(new(LoginOutcome.Failed, BrowserUnavailable(platform)));
         }
     }
 
@@ -235,6 +248,7 @@ public sealed class WebLoginWindow : Window
         var seen = new HashSet<(string, string, string)>();
         foreach (var target in targets)
         {
+            if (finished) break;
             var list = await manager.GetCookiesAsync(target);
             foreach (var c in list)
             {
@@ -260,6 +274,11 @@ public sealed class WebLoginWindow : Window
                 attemptedNeteaseHeader = header;
                 var verified = await ValidateNeteaseAsync(header);
                 if (finished) return;
+                if (NeteaseSessionChanged)
+                {
+                    CloseWithResult(new(LoginOutcome.Failed, "网易云音乐登录状态已改变，请重新登录。"));
+                    return;
+                }
                 verifiedNeteaseSession = verified;
                 App.Services.SaveNeteaseSession(verified.CookieHeader, verified.Nickname, verified.UserId);
             }
@@ -270,8 +289,7 @@ public sealed class WebLoginWindow : Window
                 App.Services.SaveSessionCookies(netscape, isX);
             }
             if (finished) return;
-            Resolve(new(LoginOutcome.Success, platform == WebLoginPlatform.Netease ? "网易云音乐登录成功，可返回重试。" : null));
-            Close();
+            CloseWithResult(new(LoginOutcome.Success, platform == WebLoginPlatform.Netease ? "网易云音乐登录成功，可返回重试。" : null));
         }
         catch (Exception ex)
         {
@@ -288,30 +306,41 @@ public sealed class WebLoginWindow : Window
         neteaseValidation = validation;
         try
         {
-            // Keep candidate credentials isolated until the account API confirms the session.
-            using var candidate = new NeteaseClient(network: () => App.Services.Settings.EffectiveNetwork);
-            candidate.RestoreSession(header);
-            var account = await candidate.FetchAccountAsync(validation.Token);
+            var candidate = await App.Services.Netease.VerifyCookieHeaderAsync(header, validation.Token);
             validation.Token.ThrowIfCancellationRequested();
-            if (account is not { UserId: > 0 })
+            if (candidate is not { } validated || validated.Account.UserId <= 0)
                 throw new BiliException("网易云音乐登录验证失败，请在网页中重新登录。", BiliErrorKind.NeteaseSession);
-            return new VerifiedNeteaseSession(header, candidate.ExportCookieHeader(), account.Nickname, account.UserId);
+            return new VerifiedNeteaseSession(header, validated.CookieHeader, validated.Account.Nickname, validated.Account.UserId);
         }
         finally { neteaseValidation = null; }
     }
 
-    private void Resolve(LoginResult result)
+    private void CloseWithResult(LoginResult result)
+    {
+        if (finished) return;
+        Finish(result);
+        try { Close(); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException) { }
+    }
+
+    private void Finish(LoginResult result)
     {
         if (finished) return;
         finished = true;
+        if (ReferenceEquals(ActiveWindows.GetValueOrDefault(platform), this)) ActiveWindows.Remove(platform);
         tcs.TrySetResult(result);
+        try { pollTimer?.Stop(); } catch (System.Runtime.InteropServices.COMException) { }
+        pollTimer = null;
+        try { neteaseValidation?.Cancel(); } catch (AggregateException) { }
+        try { webView.Close(); } catch { }
+        _ = CleanupProfileAsync(tempProfileDir);
     }
 
     private static async Task CleanupProfileAsync(string dir)
     {
         for (var i = 0; i < 6; i++)
         {
-            await Task.Delay(400);
+            await Task.Delay(400).ConfigureAwait(false);
             try
             {
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);

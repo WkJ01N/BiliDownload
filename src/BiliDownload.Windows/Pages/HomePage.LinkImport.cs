@@ -13,7 +13,7 @@ public sealed partial class HomePage
     private string? importedBatchInput;
     private bool readingLinkFile;
 
-    private async Task ImportLinkFilesAsync(IReadOnlyList<StorageFile> files)
+    private async Task ImportLinkFilesAsync(IReadOnlyList<string> paths)
     {
         if (!CanImportLinkFiles())
         {
@@ -24,18 +24,20 @@ public sealed partial class HomePage
         UpdateImportedLinkControls();
         try
         {
-            if (files.Count == 0)
+            StorageFile? picked = null;
+            if (paths.Count == 0)
             {
                 var picker = new FileOpenPicker();
                 picker.FileTypeFilter.Add(".txt");
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-                var file = await picker.PickSingleFileAsync();
-                if (file is null) return;
-                files = [file];
+                picked = await picker.PickSingleFileAsync();
+                if (picked is null) return;
+                paths = [picked.Path];
             }
             var links = new List<string>();
-            foreach (var file in files)
+            foreach (var path in paths)
             {
+                var file = picked ?? await StorageFile.GetFileFromPathAsync(path);
                 await using var input = await file.OpenStreamForReadAsync();
                 links.AddRange(await PortableLinkImport.ReadAsync(input));
                 if (!IsLoaded || App.Main.IsExiting) return;

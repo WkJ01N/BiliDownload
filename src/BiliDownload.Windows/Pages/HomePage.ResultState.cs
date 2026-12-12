@@ -8,24 +8,25 @@ namespace BiliDownload_Windows.Pages;
 public sealed partial class HomePage
 {
     private sealed record LinkResults(
-        string? Key, string? QualityReference, bool ClipboardMode, bool LastParseFailed,
+        string? Key, string? VideoQualityReference, string? NeteaseQualityReference, bool ClipboardMode, bool LastParseFailed,
         MediaItem[] Items, ResultRow[] Rows, HashSet<string> Selection, PlaylistCursor[] Pages,
         IReadOnlyDictionary<string, IReadOnlyList<MediaVariant>> Estimates,
         IReadOnlyDictionary<string, IReadOnlyList<AudioTrack>> Tracks,
         IReadOnlyDictionary<string, string> TrackIds, IReadOnlyDictionary<string, string> Names, string[] GifExports,
-        int Mode, int Export, int Rate, object? QualityOptions, object? Quality, double ScrollOffset);
+        int Mode, int Export, int Rate, object? QualityOptions, object? Quality,
+        object? NeteaseQualityOptions, object? NeteaseQuality, double ScrollOffset);
 
     private LinkResults? savedLinkResults;
     private bool showingCollections;
     private bool closingResults;
 
-    private LinkResults CaptureLinkResults() => new(activeParsedKey, qualityReference, clipboardMode, lastParseFailed,
+    private LinkResults CaptureLinkResults() => new(activeParsedKey, videoQualityReference, neteaseQualityReference, clipboardMode, lastParseFailed,
         resolvedItems, Results.Items.OfType<ResultRow>().ToArray(),
         Results.SelectedItems.OfType<ResultRow>().Select(row => row.Id).ToHashSet(), pages.ToArray(),
         new Dictionary<string, IReadOnlyList<MediaVariant>>(estimates), new Dictionary<string, IReadOnlyList<AudioTrack>>(audioTracks),
         new Dictionary<string, string>(trackIds), new Dictionary<string, string>(names), gifExports.ToArray(),
         ModeBox.SelectedIndex, ExportBox.SelectedIndex, RateBox.SelectedIndex, QualityBox.ItemsSource, QualityBox.SelectedItem,
-        GetHomeScrollViewer()?.VerticalOffset ?? 0);
+        NeteaseQualityBox.ItemsSource, NeteaseQualityBox.SelectedItem, GetHomeScrollViewer()?.VerticalOffset ?? 0);
 
     private void RestoreLinkResults(LinkResults state)
     {
@@ -33,7 +34,8 @@ public sealed partial class HomePage
         try
         {
             activeParsedKey = state.Key;
-            qualityReference = state.QualityReference;
+            videoQualityReference = state.VideoQualityReference;
+            neteaseQualityReference = state.NeteaseQualityReference;
             clipboardMode = state.ClipboardMode;
             lastParseFailed = state.LastParseFailed;
             resolvedItems = state.Items;
@@ -46,9 +48,10 @@ public sealed partial class HomePage
             ModeBox.SelectedIndex = state.Mode;
             ExportBox.SelectedIndex = state.Export;
             RateBox.SelectedIndex = state.Rate;
-            QualityBox.Header = resolvedItems.FirstOrDefault(item => item.Id == state.QualityReference)?.Netease != null ? "音质上限" : "画质上限";
             QualityBox.ItemsSource = state.QualityOptions;
             QualityBox.SelectedItem = state.Quality;
+            NeteaseQualityBox.ItemsSource = state.NeteaseQualityOptions;
+            NeteaseQualityBox.SelectedItem = state.NeteaseQuality;
             Results.ItemsSource = state.Rows;
             foreach (var row in state.Rows.Where(row => state.Selection.Contains(row.Id))) Results.SelectedItems.Add(row);
             MoreButton.Visibility = pages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -77,6 +80,7 @@ public sealed partial class HomePage
 
     private void RevealResultActions(string title)
     {
+        ResetResultClose();
         ResultTitle.Text = title;
         ResultTitle.Visibility = Visibility.Visible;
         UiMotion.SetVisibilityAnimated(EmptyGuide, false, offsetY: 4);
@@ -84,12 +88,30 @@ public sealed partial class HomePage
         UpdateDismissResultsAction();
     }
 
-    private void CancelResultClose()
+    private void ResetResultClose()
     {
         if (!closingResults) return;
         closingResults = false;
-        UiMotion.SetVisibilityAnimated(ResultActions, true);
-        if (Results.ItemsPanelRoot is { } panel) UiMotion.SetVisibilityAnimated(panel, true, offsetY: 4);
+        if (Results.ItemsPanelRoot is { } panel) UiMotion.AnimateReveal(panel, durationMs: 0);
+    }
+
+    // Navigation and a new parse can interrupt the storyboard before its completion callback.
+    private void FinishResultClose()
+    {
+        if (!closingResults) return;
+        ResetResultClose();
+        if (searchMode && expandedSearchCollection != null)
+        {
+            SearchBack_Click(this, null!);
+        }
+        else
+        {
+            if (searchMode) ClearSearchResults();
+            else ClearDownloadResults();
+            if (pageInactive) UiMotion.AnimateReveal(EmptyGuide, durationMs: 0);
+            else UiMotion.SetVisibilityAnimated(EmptyGuide, true, offsetY: 6);
+        }
+        RefreshQuickActions();
     }
 
     private void UpdateDismissResultsAction()
@@ -111,26 +133,11 @@ public sealed partial class HomePage
             return;
         }
 
-        closingResults = true;
         CancelPending();
+        closingResults = true;
+        RefreshQuickActions();
         var panel = Results.ItemsPanelRoot;
         if (panel != null) UiMotion.AnimateHide(panel, toOffsetY: 6, durationMs: 140);
-        UiMotion.AnimateHide(ResultActions, toOffsetY: 6, durationMs: 170, onHidden: () =>
-        {
-            if (!closingResults) return;
-            closingResults = false;
-            if (searchMode && expandedSearchCollection != null)
-            {
-                SearchBack_Click(this, null!);
-            }
-            else
-            {
-                if (searchMode) ClearSearchResults();
-                else ClearDownloadResults();
-                UiMotion.SetVisibilityAnimated(EmptyGuide, true, offsetY: 6);
-            }
-            if (panel != null) UiMotion.AnimateReveal(panel, durationMs: 0);
-            RefreshQuickActions();
-        });
+        UiMotion.AnimateHide(ResultActions, toOffsetY: 6, durationMs: 170, onHidden: FinishResultClose);
     }
 }

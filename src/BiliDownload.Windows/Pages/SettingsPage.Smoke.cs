@@ -29,6 +29,8 @@ public sealed partial class SettingsPage
                 "Comfortable" => DensityBtnComfortable,
                 _ => DensityBtnStandard,
             });
+            CheckSegmentBounds(ThemeRow, ThemeSegment);
+            CheckSegmentBounds(DensityRow, DensitySegment);
 
             ShowSettingDescriptionsSwitch.IsOn = false;
             var descriptions = settingDescriptions.SelectMany(group => group).ToArray();
@@ -38,6 +40,14 @@ public sealed partial class SettingsPage
             ShowSettingDescriptionsSwitch.IsOn = true;
             if (descriptions.Any(element => element.Visibility != Visibility.Visible) || !App.Services.Settings.ShowSettingDescriptions)
                 throw new InvalidOperationException("Showing setting descriptions did not restore the panels or preferences.");
+
+            var proxy = new NetworkSettings(ProxyMode.Custom, " SOCKS5://LOCALHOST:1080/ ", "1.2.3.4");
+            var legacy = PortableBackup.Create(original with { Network = proxy, ShowHomeQuickFab = false }, [],
+                includeUiPreferences: false).ApplyTo(original with { ShowHomeQuickFab = true });
+            var preview = NetworkSummary(legacy.EffectiveNetwork, original.EffectiveNetwork);
+            if (!legacy.ShowHomeQuickFab || !preview.Contains("自定义代理") ||
+                !preview.Contains("socks5://localhost:1080") || !preview.Contains("1.2.3.4"))
+                throw new InvalidOperationException("The legacy backup changed UI preferences or lost the normalized proxy preview.");
 
             var backup = PortableBackup.Create(original with
             {
@@ -58,6 +68,8 @@ public sealed partial class SettingsPage
 
             SelectTab(3);
             App.Services.SaveSettings(imported with { MonitorClipboard = !MonitorSwitch.IsOn });
+            if (MonitorSwitch.IsOn != App.Services.Settings.MonitorClipboard)
+                throw new InvalidOperationException("The clipboard toggle did not follow a settings change outside the page.");
             var beforeSave = App.Services.Settings;
             NamingTemplate.Text = "{title}-{id}";
             Save_Click(this, new RoutedEventArgs());
@@ -72,6 +84,14 @@ public sealed partial class SettingsPage
         }
 
         return "Settings checks passed: scroll reset, pill alignment, descriptions, portable sync, and scoped storage save.";
+    }
+
+    private static void CheckSegmentBounds(Grid row, Border segment)
+    {
+        var origin = segment.TransformToVisual(row).TransformPoint(default);
+        if (origin.X < 0 || origin.X + segment.ActualWidth > row.ActualWidth + 1 ||
+            (row.ActualWidth < 500 && Grid.GetRow(segment) != 1))
+            throw new InvalidOperationException($"Settings segment did not fit its row: {segment.Name}.");
     }
 
     private static void CheckPill(Border pill, Button selected)

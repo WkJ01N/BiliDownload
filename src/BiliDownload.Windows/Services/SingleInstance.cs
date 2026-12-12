@@ -13,15 +13,25 @@ public sealed class SingleInstance : IDisposable
     private readonly Mutex mutex;
     private readonly string name;
     private readonly CancellationTokenSource stop = new();
+    private Task? listener;
+    private bool disposed;
     public bool IsPrimary { get; }
     public SingleInstance(string directory)
     {
-        var identity = WindowsIdentity.GetCurrent().User!.Value + "|" + Path.GetFullPath(directory).ToUpperInvariant();
+        using var user = WindowsIdentity.GetCurrent();
+        var identity = user.User!.Value + "|" + Path.GetFullPath(directory).ToUpperInvariant();
         name = "BiliDownload-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..24];
         mutex = new(false, "Global\\" + name);
         try { IsPrimary = mutex.WaitOne(0); } catch (AbandonedMutexException) { IsPrimary = true; }
     }
-    public void Listen(Action<ActivationRequest> receive) => _ = Task.Run(async () => {
+    public void Listen(Action<ActivationRequest> receive)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        listener ??= Task.Run(() => ListenAsync(receive));
+    }
+
+    private async Task ListenAsync(Action<ActivationRequest> receive)
+    {
         while (!stop.IsCancellationRequested)
         {
             try
@@ -37,15 +47,15 @@ public sealed class SingleInstance : IDisposable
                     if (read == 0 || bytes[count] == '\n') break;
                     count += read;
                 }
-                if (count < bytes.Length && JsonSerializer.Deserialize<ActivationRequest>(bytes.AsSpan(0, count)) is { } request &&
+                if (!stop.IsCancellationRequested && count < bytes.Length && JsonSerializer.Deserialize<ActivationRequest>(bytes.AsSpan(0, count)) is { } request &&
                     (request.Action is "open" or "exit" || request.Action == "notification" && request.Id.HasValue)) receive(request);
                 await server.WriteAsync(new byte[] { 1 }, timeout.Token);
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or JsonException) {
-                if (!stop.IsCancellationRequested) await Task.Delay(50);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or JsonException) {
+                if (!stop.IsCancellationRequested) await Task.Delay(50, stop.Token);
             }
         }
-    });
+    }
     public async Task ForwardAsync(ActivationRequest request)
     {
         await using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -54,5 +64,19 @@ public sealed class SingleInstance : IDisposable
         await client.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request) + "\n"), timeout.Token);
         await client.ReadExactlyAsync(new byte[1], timeout.Token);
     }
-    public void Dispose() { stop.Cancel(); if (IsPrimary) mutex.ReleaseMutex(); mutex.Dispose(); }
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        stop.Cancel();
+        // Close the pipe before handing ownership to the next instance. Release the mutex on its owning thread.
+        try { listener?.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally
+        {
+            stop.Dispose();
+            if (IsPrimary) mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
+    }
 }

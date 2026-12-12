@@ -7,6 +7,7 @@ public sealed class ClipboardWatcher : IDisposable
     private readonly nint window;
     private readonly SubclassProc callback;
     private readonly Action changed;
+    private bool disposed;
     public ClipboardWatcher(nint window, Action changed)
     {
         this.window = window; this.changed = changed; callback = WindowProc;
@@ -17,10 +18,16 @@ public sealed class ClipboardWatcher : IDisposable
     }
     private nint WindowProc(nint hwnd, uint message, nuint wparam, nint lparam, nuint id, nuint data)
     {
-        if (message == 0x031D) changed();
+        if (!disposed && message == 0x031D) changed();
         return DefSubclassProc(hwnd, message, wparam, lparam);
     }
-    public void Dispose() { RemoveClipboardFormatListener(window); RemoveWindowSubclass(window, callback, 1); }
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        RemoveClipboardFormatListener(window);
+        RemoveWindowSubclass(window, callback, 1);
+    }
     private delegate nint SubclassProc(nint hwnd, uint message, nuint wparam, nint lparam, nuint id, nuint data);
     [DllImport("comctl32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowSubclass(nint hwnd, SubclassProc proc, nuint id, nuint data);
     [DllImport("comctl32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool RemoveWindowSubclass(nint hwnd, SubclassProc proc, nuint id);

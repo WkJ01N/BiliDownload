@@ -26,7 +26,6 @@ public sealed partial class QueuePage : Page
     private bool changingSelection;
     private bool displayedSelectionMode;
     private bool applyingBatch;
-    private int refreshQueued;
     private CancellationTokenSource? noticeCts;
     private CancellationTokenSource? fileCheckLifetime;
     private bool checkingFiles;
@@ -43,6 +42,7 @@ public sealed partial class QueuePage : Page
             Transfer = state == DownloadState.Downloading ? new DownloadTelemetry(4.2 * 1024 * 1024, TimeSpan.FromSeconds(12)) : null
         };
         pageTasks = [task];
+        UpdateSpeed(QueueSummary.From(pageTasks));
         ApplyVisibleRows();
         UpdateBatchActions();
     }
@@ -66,24 +66,18 @@ public sealed partial class QueuePage : Page
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         Loaded += (_, _) =>
         {
-            App.Services.Queue.Changed += Refresh;
             Refresh();
             if (!completed) return;
-            fileCheckLifetime = new();
             App.Main.Activated += CompletedWindow_Activated;
-            ScheduleFileCheck(soon: true);
+            if (App.Main.IsForeground) StartFileChecks();
         };
         Unloaded += (_, _) =>
         {
             DetachQueueScrollViewer();
-            App.Services.Queue.Changed -= Refresh;
             noticeCts?.Cancel();
             searchDelay.Stop();
             App.Main.Activated -= CompletedWindow_Activated;
-            fileCheckTimer.Stop();
-            fileCheckLifetime?.Cancel();
-            fileCheckLifetime?.Dispose();
-            fileCheckLifetime = null;
+            StopFileChecks();
         };
         ActualThemeChanged += (_, _) => RefreshTheme();
     }
@@ -102,21 +96,43 @@ public sealed partial class QueuePage : Page
         PauseAllMenuItem.Visibility = ResumeAllMenuItem.Visibility = RetryFailedMenuItem.Visibility = ClearCanceledMenuItem.Visibility =
             completed ? Visibility.Collapsed : Visibility.Visible;
         ClearCompletedMenuItem.Visibility = completed ? Visibility.Visible : Visibility.Collapsed;
-        Refresh();
     }
 
     private void Refresh()
     {
-        if (Interlocked.Exchange(ref refreshQueued, 1) != 0) return;
-        if (!DispatcherQueue.TryEnqueue(RefreshRows)) Interlocked.Exchange(ref refreshQueued, 0);
+        if (!IsLoaded || smoke) return;
+        var snapshot = App.Services.Queue.Snapshot();
+        RefreshRows(snapshot, QueueSummary.From(snapshot), force: true);
     }
 
-    private void RefreshRows()
+    private void Header_SizeChanged(object sender, SizeChangedEventArgs args)
     {
-        Interlocked.Exchange(ref refreshQueued, 0);
+        var stack = PageTitle.ActualWidth + StatsStrip.ActualWidth + 12 > QueueHeader.ActualWidth;
+        if (stack == (Grid.GetRow(StatsStrip) == 1)) return;
+        Grid.SetRow(StatsStrip, stack ? 1 : 0);
+        StatsStrip.HorizontalAlignment = stack ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        QueueHeader.RowSpacing = stack ? 8 : 0;
+    }
+
+    private void UpdateSpeed(QueueSummary summary)
+    {
+        var speed = !completed && summary.BytesPerSecond > 0
+            ? DownloadTelemetry.Format(new(summary.BytesPerSecond, null)) : null;
+        if (speed != null && TotalSpeedText.Text != speed)
+        {
+            TotalSpeedText.Text = speed;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TotalSpeedText, $"总下载速度 {speed}");
+        }
+        UiMotion.SetVisibilityAnimated(SpeedBadge, speed != null, offsetY: 0, revealMs: 150, hideMs: 120);
+    }
+
+    // MainWindow supplies the same throttled snapshot used by the navigation badges and taskbar.
+    internal void RefreshRows(IReadOnlyList<DownloadTaskData> snapshot, QueueSummary summary, bool force = false)
+    {
         if (smoke) return;
-        pageTasks = App.Services.Queue.Snapshot()
-            .Where(task => completed == (task.State == DownloadState.Completed)).ToArray();
+        UpdateSpeed(summary);
+        if (!force && TryUpdateProgress(snapshot)) return;
+        pageTasks = snapshot.Where(task => completed == (task.State == DownloadState.Completed)).ToArray();
         var ids = pageTasks.Select(task => task.Id).ToHashSet();
         foreach (var id in knownRows.Keys.Where(id => !ids.Contains(id)).ToArray())
         {
@@ -130,6 +146,25 @@ public sealed partial class QueuePage : Page
         UpdateBatchActions();
     }
 
+    // Progress samples leave filter membership and every ordering except ProgressDesc intact.
+    private bool TryUpdateProgress(IReadOnlyList<DownloadTaskData> snapshot)
+    {
+        var index = 0;
+        foreach (var task in snapshot)
+        {
+            if (completed != (task.State == DownloadState.Completed)) continue;
+            if (index >= pageTasks.Length) return false;
+            var previous = pageTasks[index++];
+            if (ReferenceEquals(previous, task)) continue;
+            if (criteria.SortOrder == QueueSortOrder.ProgressDesc && previous.Progress != task.Progress) return false;
+            if ((previous with { Progress = task.Progress, Transfer = task.Transfer, Message = task.Message }) != task)
+                return false;
+            pageTasks[index - 1] = task;
+            if (knownRows.TryGetValue(task.Id, out var row)) row.Update(task);
+        }
+        return index == pageTasks.Length;
+    }
+
     private void TaskSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         searchDelay.Stop();
@@ -139,9 +174,26 @@ public sealed partial class QueuePage : Page
     private void CompletedWindow_Activated(object sender, WindowActivatedEventArgs e)
     {
         if (e.WindowActivationState == WindowActivationState.Deactivated)
-            fileCheckTimer.Stop();
+            StopFileChecks();
         else
-            ScheduleFileCheck(soon: true);
+            StartFileChecks();
+    }
+
+    private void StartFileChecks()
+    {
+        fileCheckLifetime ??= new();
+        ScheduleFileCheck(soon: true);
+    }
+
+    private void StopFileChecks()
+    {
+        fileCheckTimer.Stop();
+        fileCheckRequested = false;
+        // Invalidate the lifetime before cancellation can resume a check's finally block.
+        var lifetime = fileCheckLifetime;
+        fileCheckLifetime = null;
+        lifetime?.Cancel();
+        lifetime?.Dispose();
     }
 
     private void TaskContainer_Changing(ListViewBase sender, ContainerContentChangingEventArgs e)
@@ -541,7 +593,7 @@ public sealed partial class QueuePage : Page
             }
         }
 
-        var panel = new StackPanel { Spacing = 14, MinWidth = 380 };
+        var panel = new StackPanel { Spacing = 14 };
 
         // Video preview header card
         var headerGrid = new Grid { ColumnSpacing = 12 };
@@ -643,6 +695,7 @@ public sealed partial class QueuePage : Page
                 var btn = new Button
                 {
                     Content = modeItems[i].Label,
+                    MinWidth = 0,
                     Style = Application.Current.Resources["SaltSegmentButtonStyle"] as Style,
                 };
                 Grid.SetColumn(btn, i);
@@ -663,10 +716,14 @@ public sealed partial class QueuePage : Page
             panel.Children.Add(modeSegBorder);
         }
 
-        var loadingRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed };
+        var loadingRow = new Grid { ColumnSpacing = 8, Visibility = Visibility.Collapsed };
+        loadingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        loadingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var spinner = new ProgressRing { Width = 18, Height = 18, IsActive = false };
+        var loadingLabel = new TextBlock { Text = "正在获取可用画质 / 音轨…", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(loadingLabel, 1);
         loadingRow.Children.Add(spinner);
-        loadingRow.Children.Add(new TextBlock { Text = "正在获取可用画质 / 音轨…", VerticalAlignment = VerticalAlignment.Center });
+        loadingRow.Children.Add(loadingLabel);
         panel.Children.Add(loadingRow);
 
         var qualityBox = new ComboBox { Header = "选择画质", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
@@ -696,6 +753,8 @@ public sealed partial class QueuePage : Page
             {
                 Content = $"{bitrateRates[i]} kb/s",
                 Tag = bitrateRates[i],
+                MinWidth = 0,
+                Padding = new Thickness(4, 6, 4, 6),
                 Style = Application.Current.Resources["SaltSegmentButtonStyle"] as Style,
             };
             Grid.SetColumn(btn, i);
@@ -751,8 +810,7 @@ public sealed partial class QueuePage : Page
         IReadOnlyList<MediaVariant>? cachedVariants = null;
         IReadOnlyList<AudioTrack>? cachedTracks = null;
         IReadOnlyList<MediaVariant>? cachedNeteaseVariants = null;
-        using var cts = new CancellationTokenSource();
-        var requestSeq = 0;
+        CancellationTokenSource? modeRequest = null;
 
         string CurrentKey() => modeItems.Count == 0 ? "direct" : modeItems[Math.Clamp(selectedModeIdx, 0, modeItems.Count - 1)].Key;
         int CurrentMp3Rate() => selectedMp3Rate;
@@ -792,72 +850,68 @@ public sealed partial class QueuePage : Page
             }
         }
 
+        void SetLoading(bool loading)
+        {
+            spinner.IsActive = loading;
+            UiMotion.SetVisibilityAnimated(loadingRow, loading, offsetY: 4, revealMs: 160, hideMs: 0);
+        }
+
+        void StopModeRequest()
+        {
+            var previous = modeRequest;
+            modeRequest = null;
+            previous?.Cancel();
+            SetLoading(false);
+        }
+
         async Task RefreshModeAsync(bool initialOpen = false)
         {
-            var seq = ++requestSeq;
+            StopModeRequest();
+            using var request = new CancellationTokenSource();
+            modeRequest = request;
+            var ct = request.Token;
             var key = CurrentKey();
-            qualityBox.Visibility = Visibility.Collapsed;
-            trackBox.Visibility = Visibility.Collapsed;
-            UiMotion.SetVisibilityAnimated(bitrateHost, key == "mp3", offsetY: -4, revealMs: 190, hideMs: 120);
+            UiMotion.AnimateHide(qualityBox, durationMs: 0);
+            UiMotion.AnimateHide(trackBox, durationMs: 0);
+            UiMotion.AnimateHide(infoText, durationMs: 0);
+            UiMotion.SetVisibilityAnimated(bitrateHost, key == "mp3", offsetY: -4, revealMs: 190, hideMs: 0);
             if (key == "mp3") UpdateBitrateSeg(animate: false);
             dialog.IsPrimaryButtonEnabled = false;
             infoText.Text = "";
 
-            if (initialOpen && !UiMotion.IsSmokeTest)
+            try
             {
-                await Task.Delay(80);
-                if (seq != requestSeq || cts.IsCancellationRequested) return;
-            }
-
-            if (key == "video")
-            {
-                if (cachedVariants == null)
+                if (initialOpen && !UiMotion.IsSmokeTest)
                 {
-                    spinner.IsActive = true;
-                    UiMotion.SetVisibilityAnimated(loadingRow, true, offsetY: 4, revealMs: 160);
-                    try
+                    await Task.Delay(80, ct);
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                if (key == "video")
+                {
+                    if (cachedVariants == null)
                     {
-                        var loaded = await App.Services.Media.GetVariantsAsync(item, cts.Token);
-                        if (seq != requestSeq) return;
+                        SetLoading(true);
+                        var loaded = await App.Services.Media.GetVariantsAsync(item, ct);
+                        ct.ThrowIfCancellationRequested();
                         cachedVariants = loaded;
                         qualityBox.Items.Clear();
                         foreach (var v in cachedVariants) qualityBox.Items.Add(v.DisplayLabel);
                         var best = cachedVariants.Where(v => v.FormatId != null ? v.Height <= 1080 : v.Quality <= 80).MaxBy(v => v.Quality) ?? cachedVariants.FirstOrDefault();
                         qualityBox.SelectedIndex = best != null ? cachedVariants.ToList().IndexOf(best) : (cachedVariants.Count > 0 ? 0 : -1);
                     }
-                    catch (OperationCanceledException) { return; }
-                    catch (Exception ex)
+                    if (cachedVariants.Count > 0) UiMotion.AnimateReveal(qualityBox, fromOffsetY: 6, durationMs: 200);
+                    else
                     {
-                        if (seq != requestSeq) return;
-                        infoText.Text = ex is BiliException ? ex.Message : "无法获取画质，可点击「在解析页打开」。";
+                        infoText.Text = "没有可用视频画质，可切换到音频。";
                         UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
-                        return;
-                    }
-                    finally
-                    {
-                        if (seq == requestSeq)
-                        {
-                            spinner.IsActive = false;
-                            loadingRow.Visibility = Visibility.Collapsed;
-                        }
                     }
                 }
-                if (seq != requestSeq) return;
-                if (cachedVariants.Count > 0) UiMotion.AnimateReveal(qualityBox, fromOffsetY: 6, durationMs: 200);
-                else
+                else if (key is "audio" or "mp3")
                 {
-                    infoText.Text = "没有可用视频画质，可切换到音频。";
-                    UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
-                }
-            }
-            else if (key is "audio" or "mp3")
-            {
-                if (cachedTracks == null)
-                {
-                    spinner.IsActive = true;
-                    UiMotion.SetVisibilityAnimated(loadingRow, true, offsetY: 4, revealMs: 160);
-                    try
+                    if (cachedTracks == null)
                     {
+                        SetLoading(true);
                         IReadOnlyList<AudioTrack> loaded;
                         if (item.Netease != null)
                         {
@@ -866,9 +920,9 @@ public sealed partial class QueuePage : Page
                         }
                         else
                         {
-                            loaded = await App.Services.Media.AudioAsync(item, cts.Token);
+                            loaded = await App.Services.Media.AudioAsync(item, ct);
                         }
-                        if (seq != requestSeq) return;
+                        ct.ThrowIfCancellationRequested();
                         cachedTracks = loaded;
                         trackBox.Items.Clear();
                         if (item.Netease != null && cachedNeteaseVariants != null)
@@ -885,32 +939,32 @@ public sealed partial class QueuePage : Page
                             if (cachedTracks.Count > 0) trackBox.SelectedIndex = 0;
                         }
                     }
-                    catch (OperationCanceledException) { return; }
-                    catch (Exception ex)
+                    if (cachedTracks.Count > 1) UiMotion.AnimateReveal(trackBox, fromOffsetY: 6, durationMs: 200);
+                    if (cachedTracks.Count == 0)
                     {
-                        if (seq != requestSeq) return;
-                        infoText.Text = ex is BiliException ? ex.Message : "无法获取音轨，可点击「在解析页打开」。";
+                        infoText.Text = "当前没有可用音轨。";
                         UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
-                        return;
-                    }
-                    finally
-                    {
-                        if (seq == requestSeq)
-                        {
-                            spinner.IsActive = false;
-                            loadingRow.Visibility = Visibility.Collapsed;
-                        }
                     }
                 }
-                if (seq != requestSeq) return;
-                if (cachedTracks.Count > 1) UiMotion.AnimateReveal(trackBox, fromOffsetY: 6, durationMs: 200);
-                if (cachedTracks.Count == 0)
+                UpdateSummary();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested) return;
+                infoText.Text = ex is BiliException ? ex.Message : key == "video"
+                    ? "无法获取画质，可点击「在解析页打开」。" : "无法获取音轨，可点击「在解析页打开」。";
+                UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
+                dialog.IsPrimaryButtonEnabled = false;
+            }
+            finally
+            {
+                if (modeRequest == request)
                 {
-                    infoText.Text = "当前没有可用音轨。";
-                    UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
+                    modeRequest = null;
+                    SetLoading(false);
                 }
             }
-            UpdateSummary();
         }
 
         for (var i = 0; i < modeButtons.Count; i++)
@@ -945,8 +999,9 @@ public sealed partial class QueuePage : Page
             await RefreshModeAsync(initialOpen: true);
         };
 
-        var result = await DialogCoordinator.ShowAsync(dialog);
-        cts.Cancel();
+        ContentDialogResult result;
+        try { result = await DialogCoordinator.ShowAsync(dialog); }
+        finally { StopModeRequest(); }
 
         if (result == ContentDialogResult.Secondary)
         {

@@ -25,7 +25,7 @@ public sealed partial class HomePage
     {
         if (enabled == searchMode || preparingDownloads) return;
 
-        CancelResultClose();
+        FinishResultClose();
         if (enabled) savedLinkResults = CaptureLinkResults();
         CancelPending();
         parsing = estimating = paging = null;
@@ -280,9 +280,10 @@ public sealed partial class HomePage
 
     private void ClearDownloadResults()
     {
-        CancelResultClose();
+        ResetResultClose();
         estimating?.Cancel();
-        activeParsedKey = qualityReference = null;
+        needsEstimate = false;
+        activeParsedKey = null;
         resolvedItems = [];
         estimates.Clear();
         audioTracks.Clear();
@@ -294,7 +295,8 @@ public sealed partial class HomePage
         try
         {
             SetResultList(false);
-            Results.ItemsSource = QualityBox.ItemsSource = null;
+            Results.ItemsSource = null;
+            ClearQualityOptions();
             UiMotion.AnimateHide(ResultActions, durationMs: 0);
             ResultTitle.Visibility = SizeSummary.Visibility = MoreButton.Visibility = Visibility.Collapsed;
             DownloadButton.IsEnabled = false;

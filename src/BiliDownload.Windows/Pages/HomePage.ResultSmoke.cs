@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -108,11 +109,12 @@ public sealed partial class HomePage
         if (Results.Items.Count != 0 || ResultActions.Visibility != Visibility.Collapsed || EmptyGuide.Visibility != Visibility.Visible)
             throw new InvalidOperationException("The second dismissal did not return to the initial guide.");
 
+        VerifyMixedQualitySmoke();
         ShowResultSmokeState();
         await RealizeCardAsync(0);
         await Task.Delay(120);
         await CheckCardAsync(0, enabled: true, selected: true, "修改文件名", "动图格式：原始 MP4");
-        return "Result cards passed selection and inset, commands, cover reuse, pinned title, mode restoration, dismissal, list virtualization, and FAB states.";
+        return "Result cards passed selection and inset, commands, cover reuse, pinned title, mode restoration, mixed quality limits, download snapshots, dismissal, list virtualization, and FAB states.";
 
         void CheckQuickAction(string expected)
         {
@@ -150,6 +152,9 @@ public sealed partial class HomePage
             var visualTree = Descendants(item).ToArray();
             if (visualTree.Any(element => element.GetType().Name == "ListViewItemPresenter"))
                 throw new InvalidOperationException("The native selection presenter reappeared in a result card.");
+            var focusRing = visualTree.OfType<Border>().Single(border => border.Name == "ResultFocusRing");
+            if (focusRing.BorderThickness.Left != 2 || focusRing.BorderBrush == null)
+                throw new InvalidOperationException("Result focus ring is missing or too thin.");
             var card = visualTree.OfType<Border>().Single(border => border.Name == "ResultCard");
             var indicator = visualTree.OfType<Border>().Single(border => border.Name == "SelectionIndicator");
             var glyph = visualTree.OfType<FontIcon>().Single(icon => icon.Name == "SelectionGlyph");
@@ -193,6 +198,62 @@ public sealed partial class HomePage
         }
 
         static double Left(UIElement element, UIElement relativeTo) => element.TransformToVisual(relativeTo).TransformPoint(new Point()).X;
+    }
+
+    private void VerifyMixedQualitySmoke()
+    {
+        var video = new MediaItem("video", "视频", "", "", MediaKind.Video, 1, "", 1, 0, 1, "");
+        var song = new MediaItem("song", "歌曲", "", "", MediaKind.Video, 0, "", 0, 0, 1, "", Music: true,
+            Netease: new("123", "", "", "", 60000, 999000, 0));
+        resolvedItems = [video, song];
+        estimates[video.Id] = [new(64, "720p", 720, "H.264"), new(80, "1080p", 1080, "H.264")];
+        var rows = resolvedItems.Select(item => new ResultRow(item, NameFor(item))).ToArray();
+        Results.ItemsSource = rows;
+        RevealResultActions("混合选择");
+        Results.SelectedItems.Add(rows[0]);
+        if (QualityBox.Visibility != Visibility.Visible || NeteaseQualityBox.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Video selection displayed the wrong quality controls.");
+        Results.SelectedItems.Add(rows[1]);
+        var videoRequest = CaptureDownloadRequest(video);
+        var songRequest = CaptureDownloadRequest(song);
+        if (videoRequest.VideoLimit?.Quality != 80 || songRequest.Audio?.NeteaseCode != 320 ||
+            rows[1].AudioChoice != "音质：极高" || NeteaseQualityBox.Visibility != Visibility.Visible ||
+            QualityBox.Visibility != Visibility.Visible || !DownloadButton.IsEnabled)
+            throw new InvalidOperationException("Video quality interfered with the NetEase bitrate.");
+
+        NeteaseQualityBox.SelectedIndex = 0;
+        QualityBox.SelectedIndex = 0;
+        ExportBox.SelectedIndex = 1;
+        if (NeteaseCode(song) != 128 || videoRequest.VideoLimit?.Quality != 80 ||
+            songRequest.Audio is not { NeteaseCode: 320, Mp3Kbps: 0 })
+            throw new InvalidOperationException("Changing quality or format mutated an existing download request.");
+        SetSearchMode(true);
+        SetSearchMode(false);
+        if (NeteaseCode(song) != 128 || QualityBox.SelectedItem is not MediaVariant { Quality: 64 })
+            throw new InvalidOperationException("Search mode did not restore both quality limits.");
+        Results.SelectedItems.Remove(rows[0]);
+        if (QualityBox.Visibility != Visibility.Collapsed || NeteaseQualityBox.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("A song-only selection kept video quality visible.");
+        // A change while the page is away must be estimated when its cached instance returns.
+        SuspendHome();
+        DownloadButton.IsEnabled = false;
+        NeteaseQualityBox.SelectedIndex = 1;
+        ResumeEstimation();
+        if (!DownloadButton.IsEnabled || NeteaseCode(song) != 192)
+            throw new InvalidOperationException("Returning to the home page did not resume estimation.");
+
+        SelectNone_Click(this, null!);
+        var smoke = UiMotion.IsSmokeTest;
+        try
+        {
+            UiMotion.IsSmokeTest = false;
+            SelectNone_Click(this, null!);
+            SuspendHome();
+            ResumeEstimation();
+        }
+        finally { UiMotion.IsSmokeTest = smoke; }
+        if (closingResults || Results.Items.Count != 0 || ResultActions.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("An interrupted dismissal left the results locked.");
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)

@@ -7,25 +7,34 @@ namespace BiliDownload_Windows.Services;
 public sealed class NotificationService : IDisposable
 {
     private bool registered;
+    private Action<Guid>? onActivate;
+    private AppNotificationManager? manager;
     public bool IsRegistered => registered;
     public string Status { get; private set; } = "系统通知尚未初始化";
     public void Register(Action<Guid> activate)
     {
+        if (registered) return;
         try
         {
             if (!AppNotificationManager.IsSupported()) { Status = "系统通知不支持管理员方式运行，请以普通权限启动应用。"; return; }
             NotificationProtocol.Register();
-            AppNotificationManager.Default.NotificationInvoked += (_, e) => {
-                if (e.Arguments.TryGetValue("request", out var value) && Guid.TryParse(value, out var id)) activate(id);
-            };
-            AppNotificationManager.Default.Register();
+            manager = AppNotificationManager.Default;
+            onActivate = activate;
+            manager.NotificationInvoked += OnNotificationInvoked;
+            manager.Register();
             registered = true; RefreshStatus();
         }
         catch (Exception ex) {
+            Dispose();
             if (App.IsAutomationTest) File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "qa-notification-error.txt"), ex.ToString());
             Status = "系统通知注册失败，请以普通权限启动应用；仍可从托盘打开并粘贴链接。";
         }
     }
+    private void OnNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs e)
+    {
+        if (e.Arguments.TryGetValue("request", out var value) && Guid.TryParse(value, out var id)) onActivate?.Invoke(id);
+    }
+
     public void RefreshStatus()
     {
         if (!registered) return;
@@ -59,5 +68,16 @@ public sealed class NotificationService : IDisposable
             AppNotificationManager.Default.UnregisterAll();
         } catch (Exception) { /* Uninstall must remain available when notifications are disabled. */ }
     }
-    public void Dispose() { if (registered) { try { AppNotificationManager.Default.Unregister(); } catch (Exception) { } registered = false; } }
+    public void Dispose()
+    {
+        onActivate = null;
+        if (manager == null) return;
+        try { manager.NotificationInvoked -= OnNotificationInvoked; } catch (Exception) { }
+        if (registered)
+        {
+            try { manager.Unregister(); } catch (Exception) { }
+            registered = false;
+        }
+        manager = null;
+    }
 }

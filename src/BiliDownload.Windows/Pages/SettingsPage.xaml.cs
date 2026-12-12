@@ -11,6 +11,8 @@ public sealed partial class SettingsPage : Page
 {
     private CancellationTokenSource? componentDownload;
     private CancellationTokenSource? noticeCts;
+    private CancellationTokenSource? pageLifetime;
+    private CancellationTokenSource? biliValidation;
     private CancellationTokenSource? neteaseValidation;
     private CancellationTokenSource? danmakuCapabilityCheck;
     private string selectedAccent = "Pink";
@@ -34,7 +36,7 @@ public sealed partial class SettingsPage : Page
         settingsPanels = [PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents];
         settingDescriptions = settingsPanels.Select(panel => FindSettingDescriptions(panel).ToArray()).ToArray();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.2"}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.3"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
         {
             "name" => "默认名称",
@@ -81,21 +83,32 @@ public sealed partial class SettingsPage : Page
         ActualThemeChanged += (_, _) => RefreshTheme();
         Unloaded += (_, _) =>
         {
+            pageLifetime?.Cancel();
+            pageLifetime?.Dispose();
+            pageLifetime = null;
             ShortcutSettings.CancelCapture();
             componentDownload?.Cancel();
             noticeCts?.Cancel();
-            neteaseValidation?.Cancel();
             danmakuCapabilityCheck?.Cancel();
         };
         Loaded += async (_, _) =>
         {
+            pageLifetime = new();
+            var token = pageLifetime.Token;
+            AccountLoginButton.IsEnabled = true;
+            NeteaseLoginButton.IsEnabled = NeteaseMoreButton.IsEnabled = true;
+            SyncClipboardSettings();
+            RefreshNeteaseAccount();
+            RefreshYoutubeAccount();
             RefreshTheme();
             UpdateCategoryTabs(animate: false);
             if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
-            await RefreshAccountAsync();
-            await ValidateNeteaseAsync();
+            await Task.WhenAll(RefreshAccountAsync(token), ValidateNeteaseAsync(token));
         };
     }
+
+    private bool IsActivePage(CancellationToken token) =>
+        !token.IsCancellationRequested && IsLoaded && XamlRoot != null && !App.Main.IsExiting;
 
     private void UpdateAutoStartCaption(bool enabled, bool animate = true)
     {
@@ -167,6 +180,18 @@ public sealed partial class SettingsPage : Page
     public void SelectFullFfmpeg() => SelectComponent("ffmpeg-full");
     public void SelectYoutubeComponent() => SelectComponent("youtube");
 
+    internal void SyncClipboardSettings()
+    {
+        var wasSyncing = syncingControls;
+        syncingControls = true;
+        try
+        {
+            DetectSwitch.IsOn = App.Services.Settings.DetectOnActivate;
+            MonitorSwitch.IsOn = App.Services.Settings.MonitorClipboard;
+        }
+        finally { syncingControls = wasSyncing; }
+    }
+
     private void SelectComponent(string id)
     {
         SelectTab(4, animate: false);
@@ -184,6 +209,7 @@ public sealed partial class SettingsPage : Page
         }
         catch (Exception ex)
         {
+            SyncClipboardSettings();
             Show(ex is BiliException ? ex.Message : "设置保存失败，请检查本地目录权限。", InfoBarSeverity.Error);
         }
     }
@@ -471,6 +497,18 @@ public sealed partial class SettingsPage : Page
         PersistInstant(s => s with { AccentColor = selectedAccent });
     }
 
+    private void AppearanceRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var row = (Grid)sender;
+        var (label, segment) = row == ThemeRow ? (ThemeLabel, ThemeSegment) : (DensityLabel, DensitySegment);
+        var narrow = e.NewSize.Width < 500;
+        Grid.SetColumnSpan(label, narrow ? 2 : 1);
+        Grid.SetRow(segment, narrow ? 1 : 0);
+        Grid.SetColumn(segment, narrow ? 0 : 2);
+        Grid.SetColumnSpan(segment, narrow ? 3 : 1);
+        row.RowSpacing = narrow ? 12 : 0;
+    }
+
     private void ThemeSegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateThemeSegment(animate: false);
     private void DensitySegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateDensitySegment(animate: false);
 
@@ -555,7 +593,9 @@ public sealed partial class SettingsPage : Page
 
     private async Task StartWebLoginAsync(WebLoginPlatform platform)
     {
+        if (pageLifetime?.Token is not { } token) return;
         var result = await WebLoginWindow.ShowAsync(platform);
+        if (!IsActivePage(token)) return;
         RefreshYoutubeAccount();
         if (result.Outcome == LoginOutcome.Success)
             Show($"{(platform == WebLoginPlatform.X ? "X" : "YouTube")} 登录成功，可返回重试。", InfoBarSeverity.Success);
@@ -590,29 +630,30 @@ public sealed partial class SettingsPage : Page
     private void RefreshNeteaseAccount()
     {
         var saved = App.Services.HasNeteaseSession();
-        var nickname = App.Services.Netease.Nickname;
-        NeteaseStatus.Text = saved
+        var account = App.Services.Netease;
+        var nickname = account.Nickname;
+        NeteaseStatus.Text = saved && !account.IsLoggedIn ? "会话不可用，请重新登录" : saved
             ? string.IsNullOrWhiteSpace(nickname) ? "已登录" : $"已登录 · {nickname}"
             : "未登录 · 登录后可下载会员或无损音质";
         NeteaseLoginButton.Content = saved ? "重新登录" : "登录网易云音乐";
         NeteaseRemoveMenuItem.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async Task ValidateNeteaseAsync()
+    private async Task ValidateNeteaseAsync(CancellationToken token)
     {
-        if (XamlRoot == null || !NeteaseLoginButton.IsEnabled || !App.Services.HasNeteaseSession()) return;
+        if (!IsActivePage(token) || !NeteaseLoginButton.IsEnabled || !App.Services.Netease.IsLoggedIn) return;
         neteaseValidation?.Cancel();
-        using var validation = new CancellationTokenSource();
+        using var validation = CancellationTokenSource.CreateLinkedTokenSource(token);
         neteaseValidation = validation;
+        var generation = App.Services.Netease.SessionGeneration;
+        bool Current() => IsActivePage(validation.Token) && generation == App.Services.Netease.SessionGeneration;
         try
         {
             var account = await App.Services.ValidateNeteaseAsync(validation.Token);
-            validation.Token.ThrowIfCancellationRequested();
+            if (!Current()) return;
             if (account is { } value)
             {
                 NeteaseStatus.Text = $"已登录 · {value.Nickname}" + (value.IsVip ? " · VIP" : "");
-                if (App.Services.ReadNeteaseCookieHeader() is { Length: > 0 } cookie)
-                    App.Services.SaveNeteaseSession(cookie, value.Nickname, value.UserId);
             }
             else
             {
@@ -624,7 +665,7 @@ public sealed partial class SettingsPage : Page
         }
         catch (Exception)
         {
-            if (!validation.IsCancellationRequested) NeteaseStatus.Text = "暂时无法验证网易云音乐登录状态";
+            if (Current()) NeteaseStatus.Text = "暂时无法验证网易云音乐登录状态";
         }
         finally { if (ReferenceEquals(neteaseValidation, validation)) neteaseValidation = null; }
     }
@@ -634,49 +675,61 @@ public sealed partial class SettingsPage : Page
 
     private async Task ShowNeteaseLoginAsync(bool native)
     {
-        if (!NeteaseLoginButton.IsEnabled) return;
+        if (!NeteaseLoginButton.IsEnabled || pageLifetime?.Token is not { } token) return;
         neteaseValidation?.Cancel();
         NeteaseLoginButton.IsEnabled = false;
         NeteaseMoreButton.IsEnabled = false;
         try
         {
             var result = native ? await NeteaseLoginFlow.ShowAsync(XamlRoot) : await WebLoginWindow.ShowAsync(WebLoginPlatform.Netease);
+            if (!IsActivePage(token)) return;
             RefreshNeteaseAccount();
             if (result.Outcome == LoginOutcome.Success) Show(result.Message ?? "网易云音乐登录成功，可返回重试。", InfoBarSeverity.Success);
             else if (result.Outcome == LoginOutcome.Failed) Show(result.Message ?? "登录失败，请重试。", InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
-            Show(ex is BiliException ? ex.Message : "无法启动网易云音乐登录，请重试。", InfoBarSeverity.Warning);
+            if (IsActivePage(token)) Show(ex is BiliException ? ex.Message : "无法启动网易云音乐登录，请重试。", InfoBarSeverity.Warning);
         }
         finally
         {
-            NeteaseLoginButton.IsEnabled = true;
-            NeteaseMoreButton.IsEnabled = true;
+            if (IsActivePage(token)) NeteaseLoginButton.IsEnabled = NeteaseMoreButton.IsEnabled = true;
         }
     }
 
     private async void NeteaseImport_Click(object sender, RoutedEventArgs e)
     {
+        if (!NeteaseLoginButton.IsEnabled || pageLifetime?.Token is not { } token) return;
+        neteaseValidation?.Cancel();
+        var generation = App.Services.Netease.SessionGeneration;
+        NeteaseLoginButton.IsEnabled = NeteaseMoreButton.IsEnabled = false;
         try
         {
             var picker = new FileOpenPicker(); picker.FileTypeFilter.Add(".txt"); picker.FileTypeFilter.Add("*");
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
-            var file = await picker.PickSingleFileAsync(); if (file == null) return;
-            neteaseValidation?.Cancel();
-            App.Services.ImportNeteaseSession(file.Path);
+            var file = await picker.PickSingleFileAsync();
+            if (file == null || !IsActivePage(token)) return;
+            await App.Services.ImportNeteaseSessionAsync(file.Path, generation, token);
+            if (!IsActivePage(token)) return;
             RefreshNeteaseAccount();
-            Show("网易云会话已导入，正在验证登录状态…", InfoBarSeverity.Success);
-            await ValidateNeteaseAsync();
+            Show("网易云会话已验证并导入。", InfoBarSeverity.Success);
         }
-        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "无法导入网易云会话文件。", InfoBarSeverity.Error); }
+        catch (Exception ex)
+        {
+            if (IsActivePage(token))
+                Show(ex is BiliException ? ex.Message : "网易云会话验证或导入失败，原会话已保留。", InfoBarSeverity.Error);
+        }
+        finally
+        {
+            if (IsActivePage(token)) NeteaseLoginButton.IsEnabled = NeteaseMoreButton.IsEnabled = true;
+        }
     }
 
     private void NeteaseRemove_Click(object sender, RoutedEventArgs e)
     {
         neteaseValidation?.Cancel();
         try { App.Services.ClearNeteaseSession(); RefreshNeteaseAccount(); Show("网易云音乐会话已移除。", InfoBarSeverity.Success); }
-        catch (IOException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
     }
 
     public void SyncClosePreference()
@@ -798,27 +851,58 @@ public sealed partial class SettingsPage : Page
 
     private void UseBundled_Click(object sender, RoutedEventArgs e)
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe");
-        UseFfmpeg(File.Exists(bundled) ? bundled : "ffmpeg"); ComponentMessage.Text = "工具配置已更新。";
+        try
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe");
+            UseFfmpeg(File.Exists(bundled) ? bundled : "ffmpeg");
+            ComponentMessage.Text = "工具配置已更新。";
+        }
+        catch (Exception ex)
+        {
+            ComponentMessage.Text = ex is BiliException ? ex.Message : "无法保存工具配置，请检查目录权限。";
+        }
     }
 
-    private async Task RefreshAccountAsync()
+    private async Task RefreshAccountAsync(CancellationToken token)
     {
-        try { var data = await App.Services.Bili.ApiAsync("https://api.bilibili.com/x/web-interface/nav"); var loggedIn = data.Num("isLogin") != 0; AccountStatus.Text = loggedIn ? data.Str("uname") : "未登录"; AccountLoginButton.Visibility = loggedIn ? Visibility.Collapsed : Visibility.Visible; AccountLogoutButton.Visibility = loggedIn ? Visibility.Visible : Visibility.Collapsed; }
-        catch (BiliException ex) { AccountStatus.Text = ex.Kind == BiliErrorKind.RequestRestricted ? "请求受限，暂时无法验证登录状态" : "未登录或登录已过期"; }
-        catch (Exception) { AccountStatus.Text = "暂时无法验证登录状态，请检查网络"; }
+        if (!IsActivePage(token)) return;
+        biliValidation?.Cancel();
+        using var validation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        biliValidation = validation;
+        var generation = App.Services.Bili.SessionGeneration;
+        bool Current() => IsActivePage(validation.Token) && generation == App.Services.Bili.SessionGeneration;
+        try
+        {
+            var data = await App.Services.Bili.ApiAsync("https://api.bilibili.com/x/web-interface/nav", validation.Token);
+            if (!Current()) return;
+            var loggedIn = data.Num("isLogin") != 0;
+            AccountStatus.Text = loggedIn ? data.Str("uname") : "未登录";
+            AccountLoginButton.Visibility = loggedIn ? Visibility.Collapsed : Visibility.Visible;
+            AccountLogoutButton.Visibility = loggedIn ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (BiliException ex)
+        {
+            if (Current()) AccountStatus.Text = ex.Kind == BiliErrorKind.RequestRestricted ? "请求受限，暂时无法验证登录状态" : "未登录或登录已过期";
+        }
+        catch (Exception)
+        {
+            if (Current()) AccountStatus.Text = "暂时无法验证登录状态，请检查网络";
+        }
+        finally { if (ReferenceEquals(biliValidation, validation)) biliValidation = null; }
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)
     {
+        if (pageLifetime?.Token is not { } token) return;
         ((Button)sender).IsEnabled = false;
         try
         {
             var result = await BiliDownload_Windows.Services.LoginFlow.ShowAsync(XamlRoot);
-            if (result.Outcome == LoginOutcome.Success) await RefreshAccountAsync();
+            if (!IsActivePage(token)) return;
+            if (result.Outcome == LoginOutcome.Success) await RefreshAccountAsync(token);
             else if (result.Outcome == LoginOutcome.Failed) Show(result.Message ?? "登录失败，请重试。", InfoBarSeverity.Warning);
         }
-        finally { ((Button)sender).IsEnabled = true; }
+        finally { if (IsActivePage(token)) ((Button)sender).IsEnabled = true; }
     }
 
     private async void Directory_Click(object sender, RoutedEventArgs e)
@@ -839,8 +923,19 @@ public sealed partial class SettingsPage : Page
 
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
-        try { App.Services.Logout(); await RefreshAccountAsync(); Show("已删除本机登录信息。", InfoBarSeverity.Success); }
-        catch (Exception) { Show("删除登录信息失败，请检查本地目录权限。", InfoBarSeverity.Error); }
+        if (pageLifetime?.Token is not { } token) return;
+        try
+        {
+            App.Services.Logout();
+            var generation = App.Services.Bili.SessionGeneration;
+            await RefreshAccountAsync(token);
+            if (IsActivePage(token) && generation == App.Services.Bili.SessionGeneration)
+                Show("已删除本机登录信息。", InfoBarSeverity.Success);
+        }
+        catch (Exception)
+        {
+            if (IsActivePage(token)) Show("删除登录信息失败，请检查本地目录权限。", InfoBarSeverity.Error);
+        }
     }
 
     private void SaveFfmpeg_Click(object sender, RoutedEventArgs e)

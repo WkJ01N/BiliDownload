@@ -28,7 +28,9 @@ internal static class LocalAudioTagDialog
 
     internal static async Task<bool> ShowAsync(XamlRoot root, StorageFile file)
     {
-        var tags = await LocalAudioToolbox.ReadTagsAsync(file.Path);
+        var path = file.Path;
+        var tags = await LocalAudioToolbox.ReadTagsAsync(path);
+        var snapshot = tags.Snapshot ?? throw new BiliException("无法确认音频文件状态，请重新打开后再编辑。");
         var title = new TextBox { Header = "标题", Text = tags.Title };
         var artist = new TextBox { Header = "歌手", Text = tags.Artist };
         var album = new TextBox { Header = "专辑", Text = tags.Album };
@@ -56,7 +58,7 @@ internal static class LocalAudioTagDialog
         editor.Children.Add(coverControls);
         editor.Children.Add(fields);
         var filename = new TextBlock { Text = file.Name, TextTrimming = TextTrimming.CharacterEllipsis };
-        ToolTipService.SetToolTip(filename, file.Path);
+        ToolTipService.SetToolTip(filename, path);
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(filename);
         panel.Children.Add(editor);
@@ -144,7 +146,7 @@ internal static class LocalAudioTagDialog
             ShowStatus("正在保存…");
             try
             {
-                await LocalAudioToolbox.SaveTagsAsync(file.Path, title.Text, artist.Text, album.Text, coverPath);
+                await LocalAudioToolbox.SaveTagsAsync(path, title.Text, artist.Text, album.Text, coverPath, snapshot: snapshot);
                 args.Cancel = false;
             }
             catch (Exception ex)

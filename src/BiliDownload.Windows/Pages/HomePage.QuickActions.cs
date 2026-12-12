@@ -18,6 +18,7 @@ public sealed partial class HomePage
     private ScrollViewer? homeScrollViewer;
     private UIElement? homeShortcutRoot;
     private KeyEventHandler? homeShortcutHandler;
+    private long? downloadEnabledToken;
     private double scrollDirectionOffset;
     private bool hideQuickFabForScroll;
     private bool quickActionInProgress;
@@ -29,6 +30,7 @@ public sealed partial class HomePage
         homeShortcutHandler = HomeShortcut_KeyDown;
         Loaded += (_, _) =>
         {
+            downloadEnabledToken ??= DownloadButton.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) => RefreshQuickActions());
             homeShortcutRoot = App.Main?.Content as UIElement;
             homeShortcutRoot?.AddHandler(UIElement.PreviewKeyDownEvent, homeShortcutHandler, handledEventsToo: true);
             AttachHomeScrollViewer();
@@ -36,6 +38,11 @@ public sealed partial class HomePage
         };
         Unloaded += (_, _) =>
         {
+            if (downloadEnabledToken is { } token)
+            {
+                DownloadButton.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, token);
+                downloadEnabledToken = null;
+            }
             homeShortcutRoot?.RemoveHandler(UIElement.PreviewKeyDownEvent, homeShortcutHandler);
             homeShortcutRoot = null;
             if (homeScrollViewer != null) homeScrollViewer.ViewChanged -= HomeScroll_ViewChanged;
@@ -44,7 +51,6 @@ public sealed partial class HomePage
         Results.Loaded += (_, _) => AttachHomeScrollViewer();
         Results.SelectionChanged += (_, _) => RefreshQuickActions();
         LinkInput.TextChanged += (_, _) => RefreshQuickActions();
-        DownloadButton.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) => RefreshQuickActions());
         RefreshQuickActions();
     }
 
@@ -219,6 +225,8 @@ public sealed partial class HomePage
     private async void HomeShortcut_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (!CanUseHomeCommands() || !DesktopShortcutInput.TryRead(e.Key, out var shortcut)) return;
+        if (shortcut is { Ctrl: true, Alt: false, Shift: false, Key: "C" or "V" or "X" or "A" or "Z" } &&
+            IsEditingText(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject)) return;
         var settings = App.Services.Settings;
 
         bool Matches(string? value) => DesktopShortcut.TryParse(value, out var binding) && binding == shortcut;
@@ -230,6 +238,16 @@ public sealed partial class HomePage
         e.Handled = true;
         if (!e.KeyStatus.WasKeyDown)
             await RunQuickActionAsync(paste ? QuickAction.Paste : parse ? QuickAction.Parse : QuickAction.Download, parseAfterPaste: paste);
+    }
+
+    private static bool IsEditingText(DependencyObject? focused)
+    {
+        for (var current = focused; current is UIElement; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is TextBox or NumberBox or PasswordBox or RichEditBox or AutoSuggestBox or ComboBox { IsEditable: true })
+                return true;
+        }
+        return false;
     }
 
     private static bool HasShortcutModifiers() => DesktopShortcutInput.HasModifiers;

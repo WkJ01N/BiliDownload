@@ -1,24 +1,19 @@
-using BiliDownload.Core;
 using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Storage;
 
 namespace BiliDownload_Windows.Controls;
 
 internal enum ToolboxAction { ImportLinks, UnlockAudio, ConvertAudio, EditTags }
 
-internal sealed record ToolboxSelection(ToolboxAction Action, IReadOnlyList<StorageFile> Files);
+internal sealed record ToolboxSelection(ToolboxAction Action, IReadOnlyList<string> Paths);
 
 public sealed partial class ToolboxDialog : UserControl
 {
-    private enum FileKind { LinkList, EncryptedAudio, Audio, Unsupported }
-
-    private sealed record DroppedFile(StorageFile File, FileKind Kind);
-
-    private const string DefaultDropHint = "将链接文件（.txt）或音频拖到这里";
-    private IReadOnlyList<DroppedFile> droppedFiles = [];
+    private const string DefaultDropHint = "拖入链接文件（.txt）、音频或文件夹";
+    private DroppedFiles droppedFiles = new();
+    private DropPreview? dragPreview;
     private Func<bool> canImport = () => true;
     private ToolboxSelection? selection;
     private int dropRevision;
@@ -29,9 +24,10 @@ public sealed partial class ToolboxDialog : UserControl
 
     public ToolboxDialog() => InitializeComponent();
 
-    internal static async Task<ToolboxSelection?> ShowAsync(XamlRoot root, Func<bool> canImport)
+    internal static async Task<ToolboxSelection?> ShowAsync(XamlRoot root, Func<bool> canImport, DroppedFiles? initial = null)
     {
-        var view = new ToolboxDialog { canImport = canImport };
+        var view = new ToolboxDialog { canImport = canImport, droppedFiles = initial ?? new() };
+        view.SetDropHighlight(false);
         view.RefreshButtons();
         var dialog = new ContentDialog
         {
@@ -50,66 +46,71 @@ public sealed partial class ToolboxDialog : UserControl
         finally
         {
             if (view.showing) IsOpen = view.showing = false;
+            view.dragPreview?.Dispose();
+            view.dragPreview = null;
             view.close = null;
         }
-    }
-
-    private static FileKind Classify(StorageFile file)
-    {
-        if (string.IsNullOrWhiteSpace(file.Path)) return FileKind.Unsupported;
-        var extension = Path.GetExtension(file.Path);
-        if (extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)) return FileKind.LinkList;
-        if (EncryptedAudio.SelectableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase) || QmcDecoder.IsQmcName(file.Path))
-            return FileKind.EncryptedAudio;
-        return LocalAudioToolbox.AudioExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
-            ? FileKind.Audio : FileKind.Unsupported;
     }
 
     private static bool AcceptsFiles(DragEventArgs args) => args.DataView.Contains(StandardDataFormats.StorageItems) &&
         (args.AllowedOperations & DataPackageOperation.Copy) != 0;
 
-    private void DropZone_DragOver(object sender, DragEventArgs args)
+    private async void DropZone_DragOver(object sender, DragEventArgs args)
     {
         args.Handled = true;
-        var accepted = showing && AcceptsFiles(args);
-        args.AcceptedOperation = accepted ? DataPackageOperation.Copy : DataPackageOperation.None;
-        SetDropHighlight(accepted);
+        if (!showing || !AcceptsFiles(args)) { args.AcceptedOperation = DataPackageOperation.None; return; }
+        args.AcceptedOperation = DataPackageOperation.Copy;
+        if (dragPreview != null)
+        {
+            if (dragPreview.Rejected) args.AcceptedOperation = DataPackageOperation.None;
+            return;
+        }
+
+        var preview = dragPreview = new DropPreview(allowText: false);
+        SetDropHighlight(true);
+        try
+        {
+            var content = await preview.StartAsync(args);
+            if (dragPreview == preview) DropHint.Text = content.Hint(inToolbox: true);
+        }
+        catch (Exception)
+        {
+            if (dragPreview == preview) DropHint.Text = "无法读取拖入的文件";
+        }
     }
 
     private void DropZone_DragLeave(object sender, DragEventArgs args)
     {
         args.Handled = true;
+        dragPreview?.Dispose();
+        dragPreview = null;
         SetDropHighlight(false);
     }
 
     private async void DropZone_Drop(object sender, DragEventArgs args)
     {
         args.Handled = true;
-        SetDropHighlight(false);
+        using var drop = dragPreview ?? new DropPreview(allowText: false);
+        dragPreview = null;
         if (!showing || !AcceptsFiles(args)) return;
+        args.AcceptedOperation = DataPackageOperation.Copy;
         var revision = ++dropRevision;
-        IReadOnlyList<DroppedFile> files;
-        var skipped = 0;
-        var deferral = args.GetDeferral();
-        try
-        {
-            var items = await args.DataView.GetStorageItemsAsync();
-            files = items.OfType<StorageFile>().Select(file => new DroppedFile(file, Classify(file)))
-                .Where(file => file.Kind != FileKind.Unsupported).ToArray();
-            skipped = items.Count - files.Count;
-            args.AcceptedOperation = files.Count > 0 ? DataPackageOperation.Copy : DataPackageOperation.None;
-        }
+        DroppedFiles files;
+        try { files = (await drop.ReadAsync(args)).Files; }
         catch (Exception)
         {
-            if (showing && dropRevision == revision) ShowDropNotice("无法读取拖入的文件，请重试或通过工具选择文件。");
+            if (showing && dropRevision == revision)
+            {
+                SetDropHighlight(false);
+                ShowDropNotice("无法读取拖入的文件，请重试或通过工具选择文件。");
+            }
             return;
         }
-        finally { deferral.Complete(); }
-
         if (!showing || dropRevision != revision || selection != null) return;
         if (files.Count == 0)
         {
-            ShowDropNotice("请拖入 .txt 链接文件或受支持的音频文件。");
+            SetDropHighlight(false);
+            ShowDropNotice(files.Summary);
             return;
         }
 
@@ -117,45 +118,31 @@ public sealed partial class ToolboxDialog : UserControl
         SetDropHighlight(false);
         RefreshButtons();
         DropNotice.IsOpen = false;
-        if (files.All(file => file.Kind == FileKind.LinkList))
+        if (!files.NeedsChoice && files.Links.Count > 0)
         {
-            if (canImport()) Choose(ToolboxAction.ImportLinks);
-            else ShowDropNotice("当前解析完成后可导入链接文件。");
+            Choose(ToolboxAction.ImportLinks);
         }
-        else if (files.All(file => file.Kind == FileKind.EncryptedAudio))
+        else if (!files.NeedsChoice && files.Encrypted.Count > 0)
         {
             Choose(ToolboxAction.UnlockAudio);
         }
-        if (selection == null && skipped > 0 && !DropNotice.IsOpen)
-            ShowDropNotice($"已跳过 {skipped} 个不支持的项目。");
+        if (selection == null && files.Skipped > 0 && !DropNotice.IsOpen)
+            ShowDropNotice($"已跳过 {files.Skipped} 个不支持或无法读取的项目。");
     }
 
     private void SetDropHighlight(bool dragging)
     {
         VisualStateManager.GoToState(this, dragging || droppedFiles.Count > 0 ? "DropHighlighted" : "DropIdle", false);
-        if (dragging) DropHint.Text = "松开以添加文件";
-        else if (droppedFiles.Count == 0) DropHint.Text = DefaultDropHint;
-        else UpdateSelectionHint();
-    }
-
-    private void UpdateSelectionHint()
-    {
-        if (droppedFiles.All(file => file.Kind == FileKind.Audio))
-            DropHint.Text = droppedFiles.Count == 1 ? droppedFiles[0].File.Name : $"已选择 {droppedFiles.Count} 个音频文件，可批量转换格式";
-        else if (droppedFiles.All(file => file.Kind == FileKind.LinkList))
-            DropHint.Text = $"已选择 {droppedFiles.Count} 个链接文件";
-        else
-            DropHint.Text = $"已选择 {droppedFiles.Count} 个文件，请选择对应的工具";
+        DropHint.Text = dragging ? "正在识别文件…" : droppedFiles.Count == 0 ? DefaultDropHint : droppedFiles.Summary;
     }
 
     private void RefreshButtons()
     {
         var picking = droppedFiles.Count == 0;
-        ImportButton.IsEnabled = canImport() && (picking || droppedFiles.Any(file => file.Kind == FileKind.LinkList));
-        UnlockButton.IsEnabled = picking || droppedFiles.Any(file => file.Kind == FileKind.EncryptedAudio);
-        var audioCount = droppedFiles.Count(file => file.Kind == FileKind.Audio);
-        ConvertButton.IsEnabled = picking || audioCount > 0;
-        TagsButton.IsEnabled = picking || audioCount == 1;
+        ImportButton.IsEnabled = canImport() && (picking || droppedFiles.Links.Count > 0);
+        UnlockButton.IsEnabled = picking || droppedFiles.Encrypted.Count > 0;
+        ConvertButton.IsEnabled = picking || droppedFiles.Audio.Count > 0;
+        TagsButton.IsEnabled = picking || droppedFiles.Audio.Count == 1;
     }
 
     private void Tool_Click(object sender, RoutedEventArgs args)
@@ -171,15 +158,14 @@ public sealed partial class ToolboxDialog : UserControl
             ShowDropNotice("当前解析完成后可导入链接文件。");
             return;
         }
-        var kind = action switch
+        var paths = action switch
         {
-            ToolboxAction.ImportLinks => FileKind.LinkList,
-            ToolboxAction.UnlockAudio => FileKind.EncryptedAudio,
-            _ => FileKind.Audio
+            ToolboxAction.ImportLinks => droppedFiles.Links,
+            ToolboxAction.UnlockAudio => droppedFiles.Encrypted,
+            _ => droppedFiles.Audio
         };
-        var files = droppedFiles.Where(file => file.Kind == kind).Select(file => file.File).ToArray();
-        if (droppedFiles.Count > 0 && (files.Length == 0 || action == ToolboxAction.EditTags && files.Length != 1)) return;
-        selection = new(action, files);
+        if (droppedFiles.Count > 0 && (paths.Count == 0 || action == ToolboxAction.EditTags && paths.Count != 1)) return;
+        selection = new(action, paths);
         close?.Invoke();
     }
 

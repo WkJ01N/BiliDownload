@@ -21,7 +21,7 @@
       <StackPanel IsHitTestVisible="False" VerticalAlignment="Center" Spacing="8">
         <FontIcon Glyph="&#xE74B;" FontSize="20" HorizontalAlignment="Center"
                   Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-        <TextBlock x:Name="DropHint" Text="将链接文件（.txt）或音频拖到这里" TextAlignment="Center"
+        <TextBlock x:Name="DropHint" TextAlignment="Center"
                    TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
     </Border>

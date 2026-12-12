@@ -146,7 +146,7 @@
                                   HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                   VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                 <Border x:Name="ResultFocusRing" Grid.ColumnSpan="2" Margin="-9" CornerRadius="9" Opacity="0"
-                        IsHitTestVisible="False" BorderThickness="1" BorderBrush="{ThemeResource FocusStrokeColorInnerBrush}"/>
+                        IsHitTestVisible="False" BorderThickness="2" BorderBrush="{ThemeResource SaltAccentSoftForegroundBrush}"/>
               </Grid>
             </Border>
           </ControlTemplate>
@@ -441,8 +441,10 @@
                     <ComboBoxItem Content="192 kb/s"/>
                     <ComboBoxItem Content="128 kb/s"/>
                   </ComboBox>
-                  <ComboBox x:Name="QualityBox" Header="画质上限" MinWidth="188" MaxWidth="320"
+                  <ComboBox x:Name="QualityBox" Header="视频画质上限" MinWidth="188" MaxWidth="320" Visibility="Collapsed"
                             DisplayMemberPath="DisplayLabel" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
+                  <ComboBox x:Name="NeteaseQualityBox" Header="网易云音质上限" Width="130" Visibility="Collapsed"
+                            DisplayMemberPath="Label" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
                 </controls:SaltWrapPanel>
 
                 <Grid ColumnSpacing="14">
