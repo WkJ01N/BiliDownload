@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BiliDownload 配置与清单 v1",
+  "title": "BiliDownload 配置与清单 v1 / v2",
+  "description": "v1 是跨端共享格式，不包含 settings.ui。v2 必须包含完整的四项界面偏好。",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "settings", "links"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "type": "integer", "enum": [1, 2] },
     "settings": {
       "type": "object",
       "additionalProperties": false,
@@ -16,7 +17,8 @@
         "listDensity": { "enum": ["Compact", "Standard", "Comfortable"] },
         "fileNameTemplate": { "type": "string", "minLength": 1, "maxLength": 256 },
         "network": { "$ref": "#/$defs/network" },
-        "downloads": { "$ref": "#/$defs/downloads" }
+        "downloads": { "$ref": "#/$defs/downloads" },
+        "ui": { "$ref": "#/$defs/ui" }
       }
     },
     "links": {
@@ -29,7 +31,24 @@
       }
     }
   },
+  "if": { "properties": { "schemaVersion": { "const": 2 } } },
+  "then": { "properties": { "settings": { "required": ["ui"] } } },
+  "else": { "properties": { "settings": { "properties": { "ui": false } } } },
   "$defs": {
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "autoJumpToQueueOnDownload", "autoJumpToCompletedOnFinish",
+        "showSettingDescriptions", "showHomeQuickFab"
+      ],
+      "properties": {
+        "autoJumpToQueueOnDownload": { "type": "boolean" },
+        "autoJumpToCompletedOnFinish": { "type": "boolean" },
+        "showSettingDescriptions": { "type": "boolean" },
+        "showHomeQuickFab": { "type": "boolean" }
+      }
+    },
     "network": {
       "type": "object",
       "additionalProperties": false,

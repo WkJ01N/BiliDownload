@@ -4,26 +4,58 @@ stdin carries one request. stdout only carries public metadata, progress, or
 a classified error. Signed media URLs and account cookies stay in the process.
 """
 import io
-import ipaddress
 import json
 import math
 import os
 import re
 import sys
 import time
+from contextlib import redirect_stderr
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
+def _protocol_stream():
+    # Keep the host pipe private. Warnings, native writes and child processes must
+    # never put untrusted text on either the JSON channel or the diagnostic pipe.
+    output = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8",
+                       errors="backslashreplace", newline="\n")
+    with open(os.devnull, "wb") as sink:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+                os.dup2(sink.fileno(), stream.fileno())
+    return output
+
+
+_OUTPUT = _protocol_stream() if __name__ == "__main__" else None
+
+# The isolated Windows interpreter omits the installed script directory.
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.append(_SCRIPT_DIR)
+import xpost
+
+
+ERROR_CODES = xpost.X_ERRORS | {
+    "Engine", "Live", "Membership", "NoAudio", "PlatformLogin", "PlatformRestricted",
+    "PlatformUnavailable", "Protected", "ReplayProcessing", "VerifyAccount",
+}
+
+
+def public_error(code):
+    return code if type(code) is str and code in ERROR_CODES else "Engine"
+
+
 class EngineError(Exception):
-    pass
+    def __init__(self, code):
+        super().__init__(public_error(code))
 
 
 VIDEO = re.compile(r"[\w-]{11}", re.ASCII)
 PLAYLIST = re.compile(r"[\w-]{2,128}", re.ASCII)
 PAGE_SIZE = 40
 RATE_CONTROL_FILE = ".bilidownload-rate"
-PROXY_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 PLATFORMS = ("soundcloud", "douyin", "xiaohongshu")
 SHORT_HOSTS = {"soundcloud": "on.soundcloud.com", "douyin": "v.douyin.com", "xiaohongshu": "xhslink.com"}
 SHARE_CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -123,7 +155,10 @@ def transfer_control(request, work, report):
 
 
 def emit(**data):
-    print(json.dumps(data, ensure_ascii=True, allow_nan=False), flush=True)
+    if "error" in data:
+        data = {"error": public_error(data["error"])}
+    # Library callers may supply a non-UTF-8 text stream. JSON escapes are lossless there.
+    print(json.dumps(data, ensure_ascii=_OUTPUT is None, allow_nan=False), file=_OUTPUT or sys.stdout, flush=True)
 
 
 class QuietLogger:
@@ -280,6 +315,14 @@ def checkpoint(info, fmt):
 
 
 def fetch_tracks(ydl, info, choices, request, work, report, tags=None):
+    try:
+        return _fetch_tracks(ydl, info, choices, request, work, report, tags)
+    except OSError:
+        # Filesystem exceptions include both full paths when an atomic rename fails.
+        raise EngineError("Network") from None
+
+
+def _fetch_tracks(ydl, info, choices, request, work, report, tags):
     audio_only = request.get("mode") == "audio"
     if audio_only:
         selected = next((c for c in choices if c[0]["format"] == request.get("format")
@@ -421,31 +464,10 @@ def fetch_subtitles(ydl, info):
 
 
 def proxy_option(request):
-    value = request.get("proxy")
-    if value is None or value == "":
-        return value
-    if not isinstance(value, str) or any(not 32 < ord(char) < 127 or char in "@%?#\\" for char in value):
-        raise EngineError("InvalidProxy")
     try:
-        uri = urlsplit(value)
-        host = uri.hostname
-        if uri.scheme not in ("http", "socks5", "socks5h") or not host or uri.path not in ("", "/"):
-            raise ValueError
-        if uri.netloc.startswith("["):
-            ipaddress.IPv6Address(host)
-            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", uri.netloc):
-                raise ValueError
-        elif len(host) > 253 or not all(PROXY_HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
-            raise ValueError
-        if uri.netloc.endswith(":") or uri.port == 0:
-            raise ValueError
-    except ValueError:
+        return xpost.normalize_proxy(request.get("proxy"))
+    except xpost.XError:
         raise EngineError("InvalidProxy") from None
-    port = uri.port if uri.port is not None else (80 if uri.scheme == "http" else 1080)
-    endpoint = f"[{host}]" if ":" in host else host
-    # Always resolve destination hostnames through the SOCKS5 proxy to avoid local DNS poisoning.
-    scheme = "socks5h" if uri.scheme in ("socks5", "socks5h") else uri.scheme
-    return f"{scheme}://{endpoint}:{port}"
 
 
 def platform_url(platform, value, from_share=False):
@@ -555,7 +577,7 @@ def platform_entry(info, platform, public):
 
 def platform_error(exc):
     if isinstance(exc, EngineError):
-        return str(exc)
+        return public_error(str(exc))
     cause = getattr(exc, "cause", None) or exc
     status = getattr(cause, "status", None) or getattr(cause, "code", None)
     message = str(exc).lower()
@@ -617,41 +639,25 @@ def execute_platform(request, work, proxy):
 
 
 def execute(request, qjs, work, state=None):
-    proxy = proxy_option(request)
-    if not proxy or not proxy.startswith("http://"):
-        return execute_request(request, qjs, work, state, proxy)
-    # urllib also checks both lowercase and uppercase bypass env vars on POSIX.
-    previous_lower = os.environ.get("no_proxy")
-    previous_upper = os.environ.get("NO_PROXY")
-    os.environ["no_proxy"] = "localhost.invalid"
-    os.environ["NO_PROXY"] = "localhost.invalid"
     try:
-        return execute_request(request, qjs, work, state, proxy)
-    finally:
-        if previous_lower is None:
-            os.environ.pop("no_proxy", None)
-        else:
-            os.environ["no_proxy"] = previous_lower
-        if previous_upper is None:
-            os.environ.pop("NO_PROXY", None)
-        else:
-            os.environ["NO_PROXY"] = previous_upper
+        proxy = proxy_option(request)
+        if request.get("platform") == "x":
+            # The X entry point shares its environment across the lookup and CDN requests.
+            transfer = transfer_control(request, work, emit) if request.get("op") == "fetch" else None
+            return xpost.execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit, transfer, proxy=proxy)
+        with xpost.proxy_environment(proxy), open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
+            return execute_request(request, qjs, work, state, proxy)
+    except (EngineError, xpost.XError) as error:
+        code = public_error(str(error))
+    except (Exception, SystemExit):
+        code = "Engine"
+    # Do not retain the original exception (which may include cookies or paths).
+    raise EngineError(code) from None
 
 
 def execute_request(request, qjs, work, state, proxy):
     if request.get("platform") in PLATFORMS:
         return execute_platform(request, work, proxy)
-    if request.get("platform") == "x":
-        # Isolated Windows Python omits the installed script directory from sys.path.
-        script_dir = str(Path(__file__).resolve().parent)
-        if script_dir not in sys.path:
-            sys.path.append(script_dir)
-        from xpost import XError, execute_x
-        try:
-            transfer = transfer_control(request, work, emit) if request.get("op") == "fetch" else None
-            return execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit, transfer, proxy=proxy)
-        except XError as error:
-            raise EngineError(str(error)) from None
     operation = request["op"]
     identifier = request["id"]
     listing = operation == "playlist"
@@ -740,9 +746,7 @@ def run_worker(qjs):
             emit(result=execute(request, qjs, Path.cwd(), worker_state))
         except EngineError as error:
             emit(error=str(error))
-        except Exception:
-            if os.environ.get("BILIDOWNLOAD_TEST_DIAGNOSTICS") == "1":
-                __import__("traceback").print_exc()
+        except (Exception, SystemExit):
             emit(error="Engine")
 
 
@@ -757,7 +761,5 @@ if __name__ == "__main__":
             emit(result=execute(request, sys.argv[2], Path.cwd()))
     except EngineError as error:
         emit(error=str(error))
-    except Exception:
-        if os.environ.get("BILIDOWNLOAD_TEST_DIAGNOSTICS") == "1":
-            __import__("traceback").print_exc()
+    except (Exception, SystemExit):
         emit(error="Engine")

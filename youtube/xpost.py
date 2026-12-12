@@ -1,18 +1,30 @@
 """X post lookup using the packaged Twitter extractor's first-party transport."""
 import hashlib
 import io
+import ipaddress
+import os
 import re
 import time
+from contextlib import contextmanager, redirect_stderr
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
-from urllib.error import URLError
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies, proxy_bypass
 
 
+X_ERRORS = frozenset({
+    "InvalidLink", "InvalidProxy", "SessionRequired", "SessionExpired", "Forbidden", "Deleted",
+    "Unavailable", "Restricted", "Network", "TrackChanged", "NoFormat",
+})
+
+
 class XError(Exception):
-    pass
+    def __init__(self, code):
+        super().__init__(code if type(code) is str and code in X_ERRORS else "Unavailable")
 
 
 POST_ID = re.compile(r"[1-9][0-9]{0,19}")
@@ -20,8 +32,12 @@ PHOTO_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
 
 def cdn(url, host):
+    if host not in ("pbs.twimg.com", "video.twimg.com") or not isinstance(url, str):
+        return False
+    if re.search(r"[\x00-\x20\x7f\\]", url):
+        return False
     try:
-        parts = urlsplit(url or "")
+        parts = urlsplit(url)
         return parts.scheme == "https" and parts.netloc.lower() in (host, host + ":443") and bool(parts.path)
     except ValueError:
         return False
@@ -29,7 +45,8 @@ def cdn(url, host):
 
 def x_error(error, signed):
     if isinstance(error, XError):
-        return str(error)
+        code = str(error)
+        return code if code in X_ERRORS else "Unavailable"
     cause = getattr(error, "cause", None) or error
     code = getattr(cause, "status", None) or getattr(cause, "code", None)
     if code == 429:
@@ -191,13 +208,103 @@ class CdnRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not cdn(newurl, self.host):
             raise XError("Network")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        # Never copy Cookie, Authorization, Referer or proxy credentials to a new hop.
+        return Request(newurl, headers={"Accept-Encoding": "identity"})
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Close redirects without buffering an unbounded response body. Check Location
+        # before urljoin can silently normalize control characters in a malformed URL.
+        fp.close()
+        location = headers.get("Location", "")
+        hops = getattr(req, "_cdn_hops", 0)
+        if hops >= 5 or not location or re.search(r"[\x00-\x20\x7f\\]", location):
+            raise XError("Network")
+        try:
+            target = urljoin(req.full_url, location)
+        except ValueError:
+            raise XError("Network") from None
+        redirect = self.redirect_request(req, fp, code, msg, headers, target)
+        redirect._cdn_hops = hops + 1
+        return self.parent.open(redirect, timeout=req.timeout)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+PROXY_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+PROXY_KEYS = ("https", "http", "all")
+_PROXY_LOCK = RLock()
+
+
+def normalize_proxy(value):
+    """Shared with bridge.py. None selects the system, an empty string forces direct access."""
+    if value is None or value == "":
+        return value
+    if not isinstance(value, str) or len(value) > 512 or any(
+            not 32 < ord(char) < 127 or char in "@%?#\\" for char in value):
+        raise XError("InvalidProxy")
+    try:
+        uri = urlsplit(value)
+        host = uri.hostname
+        if uri.scheme not in ("http", "socks5", "socks5h") or not host or uri.path not in ("", "/"):
+            raise ValueError
+        if uri.netloc.startswith("["):
+            ipaddress.IPv6Address(host)
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", uri.netloc):
+                raise ValueError
+        elif len(host) > 253 or not all(PROXY_HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
+            raise ValueError
+        elif re.fullmatch(r"[0-9.]+", host):
+            ipaddress.IPv4Address(host)
+        if uri.netloc.endswith(":") or uri.port == 0:
+            raise ValueError
+    except ValueError:
+        raise XError("InvalidProxy") from None
+    port = uri.port or (80 if uri.scheme == "http" else 1080)
+    endpoint = f"[{host}]" if ":" in host else host
+    scheme = "http" if uri.scheme == "http" else "socks5h"
+    return f"{scheme}://{endpoint}:{port}"
+
+
+@contextmanager
+def proxy_environment(proxy):
+    """Keep yt-dlp, urllib and child processes on the same route for one worker request."""
+    with _PROXY_LOCK:
+        if proxy is None:
+            system = getproxies()
+            routes = {key: normalize_proxy(system[key]) for key in PROXY_KEYS if system.get(key)}
+            if not routes:
+                yield
+                return
+            routes.setdefault("https", routes.get("http") or routes.get("all"))
+            routes.setdefault("http", routes.get("all"))
+            bypass = system.get("no")
+        else:
+            proxy = normalize_proxy(proxy)
+            routes = dict.fromkeys(PROXY_KEYS, proxy)
+            # A nonempty bypass list prevents urllib from falling back to the Windows registry.
+            bypass = "localhost.invalid" if proxy else "*"
+        keys = {key + "_proxy" for key in (*PROXY_KEYS, "no")}
+        previous = {key: value for key, value in os.environ.items() if key.lower() in keys}
+        try:
+            for key in previous:
+                del os.environ[key]
+            for name, value in {**routes, "no": bypass}.items():
+                if value:
+                    os.environ[name + "_proxy"] = os.environ[name.upper() + "_PROXY"] = value
+            yield
+        finally:
+            for key in list(os.environ):
+                if key.lower() in keys:
+                    del os.environ[key]
+            os.environ.update(previous)
 
 
 class CdnProxy(HTTPSHandler):
     def __init__(self, proxy):
         super().__init__()
-        self.proxy = proxy
+        self.proxy = normalize_proxy(proxy)
+        if not self.proxy:
+            raise XError("InvalidProxy")
 
     def https_open(self, request):
         endpoint = urlsplit(self.proxy)
@@ -205,61 +312,115 @@ class CdnProxy(HTTPSHandler):
             request.set_proxy(endpoint.netloc, "http")
             return super().https_open(request)
         from yt_dlp.networking._urllib import make_socks_conn_class
-        socks_url = "socks5h://" + self.proxy[9:] if endpoint.scheme == "socks5" else self.proxy
-        connection = make_socks_conn_class(HTTPSConnection, socks_url)
+        connection = make_socks_conn_class(HTTPSConnection, self.proxy)
         return self.do_open(connection, request, context=self._context)
 
 
 def cdn_opener(host, proxy):
     if proxy is None:
-        system_proxy = getproxies().get("https", "")
-        if system_proxy.startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")) and not proxy_bypass(host):
-            return build_opener(CdnRedirects(host), ProxyHandler({}), CdnProxy(system_proxy))
-        return build_opener(CdnRedirects(host))
-    if not proxy:
+        system = getproxies()
+        proxy = normalize_proxy(next((system[key] for key in PROXY_KEYS if system.get(key)), ""))
+        if proxy_bypass(host):
+            proxy = ""
+    if proxy == "":
         return build_opener(CdnRedirects(host), ProxyHandler({}))
     return build_opener(CdnRedirects(host), ProxyHandler({}), CdnProxy(proxy))
+
+
+class _ShortResponse(Exception):
+    pass
+
+
+def _copy_attachment(response, output, url, host, extension, report, transfer):
+    final_url = response.geturl() if hasattr(response, "geturl") else getattr(response, "url", url)
+    if not cdn(final_url, host) or getattr(response, "status", 200) != 200:
+        raise XError("Network")
+    headers = response.headers
+    mime = PHOTO_TYPES.get(extension[1:], "video/mp4")
+    if headers.get_content_type() not in (mime, "application/octet-stream"):
+        raise XError("Network")
+    # A full GET must have one unambiguous size for the original media, not a range.
+    lengths = headers.get_all("Content-Length", [])
+    if ("Content-Range" in headers or "Transfer-Encoding" in headers or
+            headers.get("Content-Encoding", "identity").lower() != "identity" or
+            len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip())):
+        raise XError("Network")
+    length = int(lengths[0])
+    if length == 0:
+        raise _ShortResponse()
+    if transfer:
+        transfer.remaining = length
+        transfer.flush(force=True)
+    size = 0
+    last = 0
+    prefix = b""
+    while block := response.read(transfer.read_size(64 * 1024) if transfer else 256 * 1024):
+        if size + len(block) > length:
+            raise XError("Network")
+        if size < 12:
+            prefix += block[:12 - size]
+            if len(prefix) == min(12, length) and not media_signature(prefix, extension):
+                raise XError("Network")
+        if transfer:
+            transfer.consume(len(block))
+        if output.write(block) != len(block):
+            raise XError("Network")
+        size += len(block)
+        if size < length and time.monotonic() - last >= .5:
+            report(progress=size / length)
+            last = time.monotonic()
+    if size != length:
+        raise _ShortResponse()
+    return size
+
+
+def _fetch_attachment(opener, url, host, extension, work, report, transfer):
+    for attempt in range(3):
+        if attempt:
+            time.sleep(.25 * attempt)
+        part = None
+        try:
+            # Each attempt owns its staging file, even if an older process is still exiting.
+            with NamedTemporaryFile(dir=work, prefix="x.track.", suffix=".part", delete=False) as output:
+                part = Path(output.name)
+                request = Request(url, headers={"Accept-Encoding": "identity"})
+                with opener.open(request, timeout=15) as response:
+                    size = _copy_attachment(response, output, url, host, extension, report, transfer)
+            if part.stat().st_size != size:
+                raise XError("Network")
+            part.replace(work / "x.track")
+            return size
+        except HTTPError as error:
+            error.close()
+            if error.code == 429:
+                raise XError("Restricted") from None
+            if error.code not in (408, 500, 502, 503, 504):
+                raise XError("Network") from None
+        except (_ShortResponse, HTTPException, URLError, ConnectionError, TimeoutError):
+            pass
+        finally:
+            if part is not None:
+                part.unlink(missing_ok=True)
+    raise XError("Network")
 
 
 def download(url, extension, work, report, transfer=None, proxy=None):
     host = "video.twimg.com" if extension == ".mp4" else "pbs.twimg.com"
     if not cdn(url, host):
         raise XError("Network")
-    # CDN requests are independent of the post lookup session, including on redirects.
-    opener = cdn_opener(host, proxy)
-    part = work / "x.track.part"
     try:
-        with opener.open(Request(url), timeout=15) as response:
-            if response.headers.get_content_type() not in (PHOTO_TYPES.get(extension[1:], "video/mp4"), "application/octet-stream"):
-                raise XError("Network")
-            length = int(response.headers.get("Content-Length") or 0)
-            size = 0
-            last = 0
-            if transfer:
-                transfer.remaining = length or None
-                transfer.flush(force=True)
-            with part.open("wb") as output:
-                while block := response.read(transfer.read_size(64 * 1024) if transfer else 256 * 1024):
-                    if not size and not media_signature(block, extension):
-                        raise XError("Network")
-                    if transfer:
-                        transfer.consume(len(block))
-                    output.write(block)
-                    size += len(block)
-                    if 0 < size < length and time.monotonic() - last >= .5:
-                        report(progress=min(size / length, 1))
-                        last = time.monotonic()
-        if not size or length and size != length:
-            raise XError("Network")
-        part.replace(work / "x.track")
-    except (OSError, HTTPException, ValueError) as error:
-        raise XError("Restricted" if getattr(error, "code", None) == 429 else "Network") from None
-    finally:
-        part.unlink(missing_ok=True)
-    if transfer:
-        transfer.flush(force=True)
-    report(progress=1.0)
-    return {"extension": extension, "bytes": size}
+        with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
+            opener = cdn_opener(host, proxy)
+            size = _fetch_attachment(opener, url, host, extension, work, report, transfer)
+        if transfer:
+            transfer.flush(force=True)
+        report(progress=1.0)
+        return {"extension": extension, "bytes": size}
+    except XError as error:
+        code = x_error(error, False)
+    except Exception:
+        code = "Network"
+    raise XError(code) from None
 
 
 def media_signature(block, extension):
@@ -273,6 +434,16 @@ def media_signature(block, extension):
 
 
 def execute_x(request, work, client_factory, logger, report, transfer=None, proxy=None):
+    try:
+        proxy = normalize_proxy(request.get("proxy") if proxy is None else proxy)
+        with proxy_environment(proxy), open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
+            return _execute_x(request, work, client_factory, logger, report, transfer, proxy)
+    except (Exception, SystemExit) as error:
+        kind = x_error(error, False)
+    raise XError(kind) from None
+
+
+def _execute_x(request, work, client_factory, logger, report, transfer, proxy):
     op, post_id = request.get("op"), request.get("id")
     if op not in ("inspect", "fetch") or not isinstance(post_id, str) or not POST_ID.fullmatch(post_id):
         raise XError("InvalidLink")
