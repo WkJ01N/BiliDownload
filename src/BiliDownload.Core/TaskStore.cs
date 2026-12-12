@@ -19,9 +19,24 @@ public sealed class TaskStore
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
     public IReadOnlyList<DownloadTaskData> Load()
     {
-        using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT data FROM tasks";
+        using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT id, data FROM tasks";
         using var reader = cmd.ExecuteReader(); var list = new List<DownloadTaskData>();
-        while (reader.Read()) if (JsonSerializer.Deserialize<DownloadTaskData>(reader.GetString(0)) is { } item) list.Add(item);
+        while (reader.Read())
+        {
+            try
+            {
+                if (reader.GetValue(0) is string key && Guid.TryParse(key, out var id) &&
+                    reader.GetValue(1) is string json && JsonSerializer.Deserialize<DownloadTaskData>(json) is
+                        { Item.Id: not null, Directory: not null, AudioOutput: not { Track: null } } item &&
+                    item.Id == id && Enum.IsDefined(item.State) && double.IsFinite(item.Progress))
+                    list.Add(item);
+            }
+            catch (JsonException)
+            {
+                // Leave the damaged row intact for recovery. Other downloads are independent.
+                System.Diagnostics.Trace.TraceWarning("Skipping invalid JSON in the download database.");
+            }
+        }
         return list;
     }
     public Task SaveAsync(DownloadTaskData item) => SaveBatchAsync([item]);

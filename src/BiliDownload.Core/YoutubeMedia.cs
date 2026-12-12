@@ -77,24 +77,43 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             payload["taskSpeedLimitKbPerSecond"] = limit;
             await File.WriteAllTextAsync(rateFile, limit.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
         }
+        var requestJson = payload.ToJsonString();
         using var process = Process.Start(start) ?? throw (external != null ? BridgeFailure("Engine") :
             new BiliException("YouTube 组件无法启动。", BiliErrorKind.YoutubeComponent));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (work == null) deadline.CancelAfter(TimeSpan.FromMinutes(2));
-        using var registration = deadline.Token.Register(() => { try { process.Kill(true); } catch (InvalidOperationException) { } });
         using var rateUpdates = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var watch = rateFile != null ? WatchRateAsync(rateFile, limit, transfer!, rateUpdates.Token) : Task.CompletedTask;
         try
         {
-            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-            await process.StandardInput.WriteLineAsync(payload.ToJsonString().AsMemory(), deadline.Token);
+            return await ExchangeAsync(process, requestJson, BridgeFailure, deadline.Token, progress, transfer);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new BiliException((external is { } source ? ExternalMediaLink.Label(source) : x ? "X" : "YouTube") + " 响应超时，请稍后重试。");
+        }
+        finally
+        {
+            rateUpdates.Cancel();
+            await watch;
+        }
+    }
+
+    internal static async Task<JsonElement> ExchangeAsync(Process process, string request, Func<string?, BiliException> failureFor,
+        CancellationToken ct, Action<double>? progress, DownloadTransfer? transfer)
+    {
+        using var registration = ct.Register(() => MediaDownloader.KillProcess(process));
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            await process.StandardInput.WriteLineAsync(request.AsMemory(), ct);
             process.StandardInput.Close();
             JsonElement? result = null;
-            while (await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
+            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
             {
                 using var doc = JsonDocument.Parse(line);
                 var data = doc.RootElement;
-                if (data.TryGetProperty("error", out var failure)) throw BridgeFailure(failure.GetString());
+                if (data.TryGetProperty("error", out var failure)) throw failureFor(failure.GetString());
                 if (data.TryGetProperty("progress", out var fraction)) progress?.Invoke(Math.Clamp(fraction.GetDouble(), 0, 1));
                 if (transfer != null && data.TryGetProperty("transferBytes", out var bytes) && bytes.TryGetInt64(out var count))
                 {
@@ -104,19 +123,20 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
                 }
                 if (data.TryGetProperty("result", out var value)) result = value.Clone();
             }
-            await process.WaitForExitAsync(deadline.Token); await errors;
-            deadline.Token.ThrowIfCancellationRequested();
-            return result ?? throw BridgeFailure("Engine");
+            await process.WaitForExitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            return result ?? throw failureFor("Engine");
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (IOException) when (ct.IsCancellationRequested)
         {
-            throw new BiliException((external is { } source ? ExternalMediaLink.Label(source) : x ? "X" : "YouTube") + " 响应超时，请稍后重试。");
+            // Killing the bridge may close its pipe while the request is being written.
+            throw new OperationCanceledException(ct);
         }
         finally
         {
-            try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { }
-            rateUpdates.Cancel();
-            await watch;
+            MediaDownloader.KillProcess(process);
+            // The next attempt uses the same directory. Killing is asynchronous even on Windows.
+            await Task.WhenAll(process.WaitForExitAsync(), errors);
         }
     }
 
@@ -147,7 +167,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "Deleted" => new("此 X 帖子已删除。"),
         "Network" => new("无法连接 X，请检查网络后重试。"),
         "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
-        "TrackChanged" => new("帖子附件已变更，请重新解析。"),
+        "TrackChanged" => new("帖子附件已变更，请重新解析。", BiliErrorKind.TrackChanged),
         "NoFormat" => new("此附件没有可下载的格式。"),
         "Engine" => new("请在设置中安装或更新 YouTube / X 下载组件。", BiliErrorKind.XComponent),
         _ => new("此 X 帖子暂时不可用。")
@@ -343,14 +363,15 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
         return ExternalRequest(link, op, audio, format, height, mixed, ExternalId(item, link));
     }
 
-    private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music = false) => runBridge(new { op = "inspect", id, music, mode = music ? "audio" : "video" }, ct);
+    private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music, bool? audio = null) =>
+        runBridge(new { op = "inspect", id, music, mode = (audio ?? music) ? "audio" : "video" }, ct);
     public async Task<IReadOnlyList<AudioTrack>> AudioAsync(MediaItem item, CancellationToken ct = default) =>
         item.Netease != null ? [] :
         item.X is {} x ? x.HasAudio && x.Kind == "video" && x.Variants?.OrderBy(v => v.Height).FirstOrDefault() is {} source
             ? [new AudioTrack(source.FormatId!, "AAC", 0, "", 0, x.Duration, true, source.EstimatedBytes, null, Container:"mp4")] : [] :
         item.ExternalPlatform != null ? AudioMedia.YoutubeTracks(await runBridge(ExternalRequest(item, "inspect", true), ct)) :
         item.YoutubeId == null ? (await bili.AudioAsync(item, ct)).Select(pair => pair.Track).ToArray() :
-        AudioMedia.YoutubeTracks(await runBridge(new { op = "inspect", id = item.YoutubeId, music = item.Music, mode = "audio" }, ct));
+        AudioMedia.YoutubeTracks(await Inspect(item.YoutubeId, ct, item.Music, audio: true));
     public async Task<DownloadPlan> AudioPlanAsync(MediaItem item, AudioOutput output, CancellationToken ct)
     {
         if (item.Netease != null) throw new InvalidOperationException("网易云音乐使用音频直链下载。");
@@ -366,7 +387,7 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
         item.Netease != null ? NeteaseQuality.Variants(item) :
         item.ExternalPlatform == BridgePlatform.SoundCloud ? [] :
         item.ExternalPlatform != null ? Variants(await runBridge(ExternalRequest(item, "inspect"), ct)) :
-        item.X is {} x ? x.Variants ?? [] : item.YoutubeId != null ? Variants(await Inspect(item.YoutubeId, ct)) : await bili.GetVariantsAsync(item, ct);
+        item.X is {} x ? x.Variants ?? [] : item.YoutubeId != null ? Variants(await Inspect(item.YoutubeId, ct, item.Music, audio: false)) : await bili.GetVariantsAsync(item, ct);
     public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
         item.Netease != null ? throw new InvalidOperationException("网易云音乐使用音频直链下载。") :
         !item.UsesBridge ? bili.GetPlanAsync(item, quality, ct) : throw new InvalidOperationException("该平台使用媒体下载组件获取视频。");
@@ -418,7 +439,7 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
             return new([Path.Combine(work, "audio.track")], null, 0, audio.Track.Id);
         }
         var videoRequest = external ? ExternalRequest(task.Item, "fetch", format: task.FormatId, height: task.Quality) :
-            new { op = "fetch", id = task.Item.YoutubeId, height = task.Quality, format = task.FormatId };
+            new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, height = task.Quality, format = task.FormatId };
         var result = await runBridge(videoRequest, ct, work, progress, transfer);
         return new([Path.Combine(work, "video.track")], result.GetProperty("audio").GetBoolean() ? Path.Combine(work, "audio.track") : null,
             (int)result.Num("height"), result.Str("format"));

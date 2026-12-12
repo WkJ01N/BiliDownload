@@ -113,6 +113,59 @@ public class FileNamingTests {
         } finally { Directory.Delete(dir, true); }
     }
     [Fact]
+    public void LongNamesLeaveRoomForBothNumberedConflictsAndTheLongestExtension()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-budget-");
+        try
+        {
+            var directory = Path.Combine(root.FullName, new string('d', 209 - root.FullName.Length));
+            Directory.CreateDirectory(directory);
+            var stem = string.Concat(Enumerable.Repeat("乐😀", 50));
+            const string extra = ".zh-Hans.srt";
+            var budget = 259 - directory.Length - 1 - extra.Length;
+            string Clip(int length) => char.IsHighSurrogate(stem[length - 1]) ? stem[..(length - 1)] : stem[..length];
+            for (var i = 0; i < 99; i++)
+            {
+                var suffix = i == 0 ? "" : $" ({i})";
+                var name = Clip(budget - suffix.Length) + suffix + (i % 2 == 0 ? extra : ".mp4");
+                File.WriteAllText(Path.Combine(directory, name), "existing");
+            }
+            var staging = Path.Combine(root.FullName, "staging.tmp");
+            File.WriteAllText(staging, "data");
+            var relative = Path.GetRelativePath(Environment.CurrentDirectory, directory) + Path.DirectorySeparatorChar;
+            var path = Path.GetFullPath(FileNaming.MoveUnique(staging, relative, stem + ".mp4", [extra, ".ass"]));
+            Assert.Equal(Clip(budget - 5) + " (99).mp4", Path.GetFileName(path));
+            Assert.DoesNotContain("�", path);
+            Assert.True(Path.ChangeExtension(path, extra).Length < 260);
+            Assert.Equal("data", File.ReadAllText(path));
+            Assert.Equal(100, Directory.GetFiles(directory).Length);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void ClippingProtectsReservedNamesAndRejectsDirectoriesWithNoUsableStem()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-budget-");
+        try
+        {
+            var directory = Path.Combine(root.FullName, new string('d', 250 - root.FullName.Length - 1));
+            Directory.CreateDirectory(directory);
+            var staging = Path.Combine(root.FullName, "staging.tmp");
+            File.WriteAllText(staging, "data");
+            var path = FileNaming.MoveUnique(staging, directory, "CONcert.flac", [".lrc"]);
+            Assert.Equal("_CO.flac", Path.GetFileName(path));
+            Assert.Equal(259, path.Length);
+            File.WriteAllText(staging, "new");
+            var error = Assert.Throws<BiliException>(() =>
+                FileNaming.MoveUnique(staging, directory, "file.mp4", [".long.srt"]));
+            Assert.Contains("路径过长", error.Message);
+            Assert.Equal("new", File.ReadAllText(staging));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void MoveUniqueSkipsDirectoriesAndExistingSidecars()
     {
         var directory = Directory.CreateTempSubdirectory("bili-file-names-");

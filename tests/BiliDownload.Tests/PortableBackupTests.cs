@@ -93,6 +93,38 @@ public sealed class PortableBackupTests
     }
 
     [Fact]
+    public async Task DefaultExportUpgradesV1AndExplicitV1PreservesReceivingDevicePreferences()
+    {
+        var local = new AppSettings("source", AutoJumpToQueueOnDownload: true, ShowHomeQuickFab: false);
+        var legacy = await ReadBackupAsync(Fixture.Replace("\"Ass\"", "\"BurnMp4\""));
+        var source = legacy.ApplyTo(local);
+        var tasks = legacy.PendingLinks.Select(link => new DownloadTaskData(Guid.NewGuid(), Item(link), 80, "local"))
+            .Concat(legacy.CompletedLinks.Select(link => new DownloadTaskData(Guid.NewGuid(), Item(link), 80, "local",
+                State: DownloadState.Completed))).ToArray();
+
+        using var v2 = new MemoryStream();
+        await PortableBackup.Create(source, tasks).WriteAsync(v2);
+        using var explicitV2 = new MemoryStream();
+        await PortableBackup.Create(source, tasks, includeUiPreferences: true).WriteAsync(explicitV2);
+        Assert.Equal(explicitV2.ToArray(), v2.ToArray());
+        using var json = JsonDocument.Parse(v2.ToArray());
+        Assert.Equal(2, json.RootElement.GetProperty("schemaVersion").GetInt32());
+        v2.Position = 0;
+        var transferred = await PortableBackup.ReadAsync(v2);
+        var target = new AppSettings("target", AutoJumpToCompletedOnFinish: true, ShowSettingDescriptions: false);
+        Assert.Equal(source with { DownloadDirectory = "target" }, transferred.ApplyTo(target));
+
+        using var v1 = new MemoryStream();
+        await PortableBackup.Create(transferred.ApplyTo(target), tasks, includeUiPreferences: false).WriteAsync(v1);
+        v1.Position = 0;
+        var restored = await PortableBackup.ReadAsync(v1);
+        Assert.Equal(legacy.ApplyTo(target), restored.ApplyTo(target));
+        Assert.Equal(legacy.PendingLinks, restored.PendingLinks);
+        Assert.Equal(legacy.CompletedLinks, restored.CompletedLinks);
+        Assert.Equal(BiliDanmakuFormat.BurnMp4, restored.ApplyTo(target).BiliDanmaku);
+    }
+
+    [Fact]
     public async Task OptionalUiBackupTransfersBooleansWithoutExportingDesktopShortcuts()
     {
         var source = new AppSettings("source", AutoJumpToQueueOnDownload: true, AutoJumpToCompletedOnFinish: true,
@@ -126,7 +158,58 @@ public sealed class PortableBackupTests
     }
 
     [Fact]
-    public async Task DanmakuModesMatchVersionOneSchemaAndRoundTripByName()
+    public async Task AllUiPreferencesRoundTripIndependentlyOnlyInVersionTwo()
+    {
+        for (var flags = 0; flags < 16; flags++)
+        {
+            var source = new AppSettings("source",
+                AutoJumpToQueueOnDownload: (flags & 1) != 0, AutoJumpToCompletedOnFinish: (flags & 2) != 0,
+                ShowSettingDescriptions: (flags & 4) != 0, ShowHomeQuickFab: (flags & 8) != 0);
+            var target = new AppSettings("target",
+                AutoJumpToQueueOnDownload: !source.AutoJumpToQueueOnDownload,
+                AutoJumpToCompletedOnFinish: !source.AutoJumpToCompletedOnFinish,
+                ShowSettingDescriptions: !source.ShowSettingDescriptions, ShowHomeQuickFab: !source.ShowHomeQuickFab);
+            foreach (var includeUi in new[] { false, true })
+            {
+                var backup = PortableBackup.Create(source, [], includeUiPreferences: includeUi);
+                using var stream = new MemoryStream();
+                await backup.WriteAsync(stream);
+                using var json = JsonDocument.Parse(stream.ToArray());
+                Assert.Equal(includeUi ? 2 : 1, json.RootElement.GetProperty("schemaVersion").GetInt32());
+                Assert.Equal(includeUi, json.RootElement.GetProperty("settings").TryGetProperty("ui", out var ui));
+                if (includeUi)
+                {
+                    Assert.Equal(source.AutoJumpToQueueOnDownload, ui.GetProperty("autoJumpToQueueOnDownload").GetBoolean());
+                    Assert.Equal(source.AutoJumpToCompletedOnFinish, ui.GetProperty("autoJumpToCompletedOnFinish").GetBoolean());
+                    Assert.Equal(source.ShowSettingDescriptions, ui.GetProperty("showSettingDescriptions").GetBoolean());
+                    Assert.Equal(source.ShowHomeQuickFab, ui.GetProperty("showHomeQuickFab").GetBoolean());
+                }
+                stream.Position = 0;
+                var restored = (await PortableBackup.ReadAsync(stream)).ApplyTo(target);
+                var expected = includeUi ? source : target;
+                Assert.Equal(expected with { DownloadDirectory = "target", Network = source.EffectiveNetwork }, restored);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("autoJumpToQueueOnDownload")]
+    [InlineData("autoJumpToCompletedOnFinish")]
+    [InlineData("showSettingDescriptions")]
+    [InlineData("showHomeQuickFab")]
+    public async Task IncompleteVersionTwoPreferencesAreRejected(string missing)
+    {
+        using var stream = new MemoryStream();
+        await PortableBackup.Create(new("source"), [], includeUiPreferences: true).WriteAsync(stream);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(stream.ToArray())!;
+        Assert.True(json["settings"]!["ui"]!.AsObject().Remove(missing));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadBackupAsync(json.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DanmakuModesMatchBothSchemasAndRoundTripByName(bool includeUi)
     {
         using var schema = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "portable-backup.schema.json")));
         var modes = schema.RootElement.GetProperty("$defs").GetProperty("downloads").GetProperty("properties")
@@ -137,10 +220,10 @@ public sealed class PortableBackupTests
         {
             var settings = new AppSettings("downloads", BiliDanmaku: mode);
             using var stream = new MemoryStream();
-            await PortableBackup.Create(settings, []).WriteAsync(stream);
+            await PortableBackup.Create(settings, [], includeUiPreferences: includeUi).WriteAsync(stream);
             stream.Position = 0;
             using var exported = await JsonDocument.ParseAsync(stream);
-            Assert.Equal(1, exported.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(includeUi ? 2 : 1, exported.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal(mode.ToString(), exported.RootElement.GetProperty("settings").GetProperty("downloads").GetProperty("biliDanmaku").GetString());
             stream.Position = 0;
             Assert.Equal(mode, (await PortableBackup.ReadAsync(stream)).ApplyTo(new("other")).BiliDanmaku);
@@ -172,7 +255,7 @@ public sealed class PortableBackupTests
         Assert.DoesNotContain(secret, json, StringComparison.Ordinal);
         using var parsed = JsonDocument.Parse(json);
         var properties = parsed.RootElement.GetProperty("settings").EnumerateObject().Select(property => property.Name);
-        Assert.Equal(["theme", "accentColor", "listDensity", "fileNameTemplate", "network", "downloads"], properties);
+        Assert.Equal(["theme", "accentColor", "listDensity", "fileNameTemplate", "network", "downloads", "ui"], properties);
         Assert.Equal(["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], backup.PendingLinks);
         Assert.Equal(["https://x.com/i/status/123/photo/2"], backup.CompletedLinks);
         Assert.Equal(new NetworkSettings(ProxyMode.System, "", "114.114.114.114"), backup.ApplyTo(settings).Network);

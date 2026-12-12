@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 using BiliDownload.Core;
 using Xunit;
@@ -271,6 +273,136 @@ public sealed class BiliMediaDownloadTests : IDisposable
         await DownloadAsync(downloader);
 
         Assert.Equal("ABCDEF", await File.ReadAllTextAsync(PartPath));
+    }
+
+    [Fact]
+    public async Task UnknownRangeTotalNeedsAValidatedContinuationEvenWhenContentLengthMatches()
+    {
+        var calls = 0;
+        var progress = new List<double>();
+        using var downloader = new MediaDownloader(new Handler(request =>
+        {
+            if (++calls == 1) return OpenRange("ABC", 0);
+            Assert.DoesNotContain(1d, progress);
+            Assert.Equal(3, request.Headers.Range!.Ranges.Single().From);
+            Assert.Equal("\"stable\"", request.Headers.IfRange?.EntityTag?.Tag);
+            return Partial("DEF", 3, 6);
+        }));
+
+        await downloader.DownloadPartAsync(new("v", "https://cdn.example/video", []), PartPath, progress.Add, default,
+            estimatedBytes: 3);
+        Assert.Equal(2, calls);
+        Assert.Equal("ABCDEF", await File.ReadAllTextAsync(PartPath));
+        Assert.Equal(1d, progress.Last());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnconfirmedRangesCannotCompleteAndRetryIsBounded(bool validator)
+    {
+        var calls = 0;
+        var progress = new List<double>();
+        using var downloader = new MediaDownloader(new Handler(request =>
+        {
+            var offset = (int)(request.Headers.Range?.Ranges.Single().From ?? 0);
+            Assert.Equal(calls++, offset);
+            var response = OpenRange("A", offset);
+            if (!validator) response.Headers.ETag = null;
+            return response;
+        }));
+
+        var error = await Assert.ThrowsAsync<MediaTransferException>(() => downloader.DownloadPartAsync(
+            new("v", "https://cdn.example/video", []), PartPath, progress.Add, default));
+        Assert.Contains("总长度", error.Message);
+        Assert.DoesNotContain(1d, progress);
+        Assert.Equal(validator ? 4 : 1, calls);
+        Assert.Equal(validator, File.Exists(PartPath));
+    }
+
+    [Fact]
+    public async Task UnknownLengthCanUseMatchingKnownCheckpointButNotAChangedValidator()
+    {
+        await ExistingCheckpointAsync();
+        using var downloader = new MediaDownloader(new Handler(request =>
+        {
+            Assert.Equal(3, request.Headers.Range!.Ranges.Single().From);
+            var response = OpenRange(request.RequestUri!.Host == "cdn.example" ? "BAD" : "DEF", 3);
+            if (request.RequestUri.Host == "cdn.example") response.Headers.ETag = new("\"changed\"");
+            return response;
+        }));
+        await DownloadAsync(downloader);
+        Assert.Equal("ABCDEF", await File.ReadAllTextAsync(PartPath));
+    }
+
+    [Fact]
+    public async Task UnverifiableRangeFallsBackToCompleteChunkedResponse()
+    {
+        var calls = 0;
+        using var downloader = new MediaDownloader(new Handler(request =>
+        {
+            if (++calls == 1)
+            {
+                var partial = OpenRange("BAD", 0);
+                partial.Headers.ETag = null;
+                return partial;
+            }
+            Assert.Equal("backup.example", request.RequestUri!.Host);
+            Assert.Null(request.Headers.Range);
+            var complete = Ok("GOOD");
+            complete.Content.Headers.ContentLength = null;
+            complete.Headers.TransferEncodingChunked = true;
+            return complete;
+        }));
+        await DownloadAsync(downloader);
+        Assert.Equal("GOOD", await File.ReadAllTextAsync(PartPath));
+    }
+
+    private static HttpResponseMessage OpenRange(string body, int offset)
+    {
+        var response = Partial(body, offset, offset + body.Length);
+        response.Content.Headers.ContentRange = new ContentRangeHeaderValue(offset, offset + body.Length - 1);
+        return response;
+    }
+
+    [Theory]
+    [InlineData("dns", "DNS")]
+    [InlineData("socketDns", "域名解析失败")]
+    [InlineData("tls", "TLS 握手失败")]
+    [InlineData("auth", "TLS 握手失败")]
+    [InlineData("timeout", "响应超时")]
+    [InlineData("socketTimeout", "响应超时")]
+    [InlineData("canceled", "响应超时")]
+    [InlineData("read", "读取超时")]
+    [InlineData("eof", "提前结束")]
+    [InlineData("httpEof", "提前结束")]
+    [InlineData("short", "提前结束")]
+    public async Task ReportsTransportStageWithoutExposingDiagnostics(string failure, string expected)
+    {
+        const string privateValue = "secret-signed-url";
+        using var downloader = new MediaDownloader(new Handler(_ =>
+        {
+            var shortBody = Ok("ABC");
+            shortBody.Content.Headers.ContentLength = 6;
+            return failure switch
+            {
+                "dns" => throw new HttpRequestException(HttpRequestError.NameResolutionError, privateValue),
+                "socketDns" => throw new HttpRequestException(privateValue, new SocketException((int)SocketError.HostNotFound)),
+                "tls" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, privateValue),
+                "auth" => throw new IOException(privateValue, new AuthenticationException()),
+                "timeout" => throw new TimeoutException(privateValue),
+                "socketTimeout" => throw new HttpRequestException(privateValue, new SocketException((int)SocketError.TimedOut)),
+                "canceled" => throw new TaskCanceledException(privateValue),
+                "read" => new(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) },
+                "eof" => throw new IOException(privateValue, new EndOfStreamException()),
+                "httpEof" => throw new HttpIOException(HttpRequestError.ResponseEnded, privateValue),
+                _ => shortBody
+            };
+        }), null, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(50));
+        var error = await Assert.ThrowsAsync<MediaTransferException>(() => downloader.DownloadPartAsync(
+            new("v", "https://cdn.example/video", []), PartPath, _ => { }, default));
+        Assert.Contains(expected, error.Message);
+        Assert.DoesNotContain(privateValue, error.Message);
     }
 
     [Fact]

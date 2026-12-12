@@ -1239,7 +1239,8 @@ public sealed class NeteaseTests
         bool saveLyrics, bool embedLyrics, bool failLyrics, bool groupCollections, bool nameFromTemplate)
     {
         var root = Path.Combine(Path.GetTempPath(), "netease-queue-" + Guid.NewGuid().ToString("N"));
-        var downloadRoot = Path.Combine(root, "out");
+        // Exercise both the real-extension tag staging file and the .lrc in a deep collection.
+        var downloadRoot = Path.Combine(root, nameFromTemplate ? new string('d', 224 - root.Length) : "out");
         var outputDir = groupCollections ? Path.Combine(downloadRoot, "歌单_现场_录音") : downloadRoot;
         Directory.CreateDirectory(root);
         try
@@ -1269,7 +1270,8 @@ public sealed class NeteaseTests
             });
             using var bili = new BiliClient(new StubHandler());
             var router = new MediaRouter(bili, new YoutubeEngine(() => null, "bridge.py", () => null), () => false);
-            await using var queue = new DownloadQueue(router, new TaskStore(root), Path.Combine(root, "cache"),
+            var store = new TaskStore(root);
+            await using var queue = new DownloadQueue(router, store, Path.Combine(root, "cache"),
                 () => Path.Combine(root, "missing-ffmpeg.exe"), stubNetease,
                 () => new AppSettings(downloadRoot, SaveNeteaseLyrics: saveLyrics, EmbedNeteaseLyrics: embedLyrics,
                     AutoCollectionDirectory: groupCollections));
@@ -1288,9 +1290,21 @@ public sealed class NeteaseTests
             }
             Assert.NotNull(task);
             Assert.Equal(DownloadState.Completed, task!.State);
+            Assert.Equal(999, task.Quality);
+            Assert.Equal("ne:186016-exhigh", task.AudioOutput?.Track.Id);
+            Assert.Equal(0, await queue.EnqueueAsync([item], 999, downloadRoot, audio: flacOutput));
+            Assert.Equal(0, await queue.EnqueueAsync([item with { Id = "other-playlist:186016" }], 999, downloadRoot));
+            var lyricStatus = failLyrics ? DownloadExtraStatus.Failed : DownloadExtraStatus.Saved;
+            var expected = saveLyrics || embedLyrics ? new DownloadExtraResults(
+                LyricsFile: saveLyrics ? lyricStatus : DownloadExtraStatus.NotRequested,
+                EmbeddedLyrics: embedLyrics ? lyricStatus : DownloadExtraStatus.NotRequested) : null;
+            Assert.Equal(expected, task.Extras);
+            Assert.Equal(expected, Assert.Single(store.Load()).Extras);
+            if (failLyrics) Assert.Contains("附加内容保存失败", task.Message);
             Assert.NotNull(task.FilePath);
             Assert.Equal(outputDir, task.Directory);
             Assert.Equal(outputDir, Path.GetDirectoryName(task.FilePath));
+            Assert.All(Directory.GetFiles(outputDir), path => Assert.True(path.Length < 260));
             Assert.EndsWith(".mp3", task.FilePath!, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(task.FilePath));
             Assert.Equal(saveLyrics || embedLyrics ? 1 : 0, Volatile.Read(ref lyricRequests));
@@ -1308,6 +1322,42 @@ public sealed class NeteaseTests
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             if (Directory.Exists(root)) try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData(0, DownloadState.Completed)]
+    [InlineData(192, DownloadState.Completed)]
+    [InlineData(320, DownloadState.Paused)]
+    public async Task RestoredDowngradeDeduplicatesBySongRequestedQualityAndEncoder(int rate, DownloadState state)
+    {
+        var root = Directory.CreateTempSubdirectory("bili-identity-");
+        try
+        {
+            var song = SongItem();
+            var store = new TaskStore(root.FullName);
+            var actual = new AudioOutput(NeteaseQuality.TrackFor(song, 128), rate);
+            var requested = new AudioOutput(NeteaseQuality.TrackFor(song, 999), rate);
+            await store.SaveAsync(new(Guid.NewGuid(), song, 999, root.FullName, State: state, AudioOutput: actual));
+            using var bili = new BiliClient(new StubHandler());
+            await using var queue = new DownloadQueue(bili, store, Path.Combine(root.FullName, "work"), () => "");
+            var alias = song with { Id = "alternate-id", PlaylistId = "ne:playlist:12" };
+            Assert.Equal(0, await queue.EnqueueAsync([alias], 999, root.FullName, audio: requested));
+            Assert.Equal(1, await queue.EnqueueAsync([song], 128, root.FullName, audio: actual));
+            Assert.Equal(1, await queue.EnqueueAsync([song], 999, root.FullName,
+                audio: requested with { Mp3Kbps = rate == 0 ? 320 : 0 }));
+            if (rate != 0)
+                Assert.Equal(1, await queue.EnqueueAsync([song], 999, root.FullName,
+                    audio: requested with { Mp3Kbps = 128 }));
+            var other = song with { Netease = song.Netease! with { SongId = "42" } };
+            Assert.Equal(1, await queue.EnqueueAsync([other], 999, root.FullName, audio: requested));
+            Assert.Equal(state == DownloadState.Completed ? 1 : 0,
+                await queue.EnqueueAsync([alias], 999, root.FullName, audio: requested, allowCompletedDuplicate: true));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(true);
         }
     }
 

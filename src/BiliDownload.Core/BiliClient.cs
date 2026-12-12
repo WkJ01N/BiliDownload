@@ -10,10 +10,34 @@ public sealed partial class BiliClient : IMediaService, IDisposable
 
     public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
     public CookieContainer Cookies { get; } = new();
-    public SessionState SessionState { get; private set; } = SessionState.Guest;
-    public void RestoreSession() => SessionState = SessionState.Saved;
-    public void ConfirmLogin() => SessionState = SessionState.Authenticated;
-    public void ClearSession() => SessionState = SessionState.Guest;
+    private readonly object sessionSync = new();
+    private SessionState sessionState = SessionState.Guest;
+    private long sessionGeneration;
+    public SessionState SessionState { get { lock (sessionSync) return sessionState; } }
+    public long SessionGeneration { get { lock (sessionSync) return sessionGeneration; } }
+    public void RestoreSession() => ReplaceSession(SessionState.Saved);
+    public void ConfirmLogin() => ReplaceSession(SessionState.Authenticated);
+    public void ClearSession() => ReplaceSession(SessionState.Guest);
+
+    private void ReplaceSession(SessionState state)
+    {
+        lock (sessionSync)
+        {
+            // A different account can have the same state as the previous one.
+            sessionGeneration++;
+            sessionState = state;
+        }
+    }
+
+    private void ApplySessionResponse(long generation, SessionState state, bool preserveGuest = false)
+    {
+        lock (sessionSync)
+        {
+            if (generation != sessionGeneration || preserveGuest && sessionState == SessionState.Guest) return;
+            sessionState = state;
+        }
+    }
+
     private readonly HttpClient http;
     private readonly HttpClient danmakuHttp;
     public BiliClient(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
@@ -44,12 +68,13 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             request.Headers.Referrer = referer;
             request.Headers.TryAddWithoutValidation("Origin", referer.GetLeftPart(UriPartial.Authority));
         }
+        var generation = SessionGeneration;
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
             var status = (int)response.StatusCode;
             var kind = status == 412 ? BiliErrorKind.RequestRestricted : status == 401 ? BiliErrorKind.LoginRequired : BiliErrorKind.Unknown;
-            if (kind == BiliErrorKind.LoginRequired) SessionState = SessionState.Expired;
+            if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
             throw new BiliException(kind == BiliErrorKind.Unknown ? $"B 站请求失败（HTTP {status}），请稍后重试。" : AuthRecovery.Message(kind, SessionState), kind, status);
         }
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
@@ -57,13 +82,16 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         var code = root.Num("code");
         if (code == -403) signingKeys = null;
         if (url.StartsWith("https://api.bilibili.com/x/web-interface/nav", StringComparison.Ordinal) && root.TryGetProperty("data", out var account) && account.ValueKind == JsonValueKind.Object)
-            SessionState = account.Num("isLogin") != 0 ? SessionState.Authenticated : SessionState == SessionState.Guest ? SessionState.Guest : SessionState.Expired;
+        {
+            var loggedIn = account.Num("isLogin") != 0;
+            ApplySessionResponse(generation, loggedIn ? SessionState.Authenticated : SessionState.Expired, preserveGuest: !loggedIn);
+        }
         var anonymousNav = url.StartsWith("https://api.bilibili.com/x/web-interface/nav", StringComparison.Ordinal) &&
             code == -101 && root.TryGetProperty("data", out var navData) && navData.ValueKind == JsonValueKind.Object && navData.TryGetProperty("wbi_img", out _);
         if (code != 0 && !anonymousNav)
         {
             var kind = code == -101 ? BiliErrorKind.LoginRequired : code is -412 or -352 or -509 ? BiliErrorKind.RequestRestricted : BiliErrorKind.Unknown;
-            if (kind == BiliErrorKind.LoginRequired) SessionState = SessionState.Expired;
+            if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
             throw new BiliException(code switch
             {
                 -101 => AuthRecovery.Message(kind, SessionState),
@@ -85,6 +113,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         {
             var uri = await ExpandAsync(original, ct);
             var path = uri.AbsolutePath;
+            var course = path.Contains("/cheese/", StringComparison.OrdinalIgnoreCase);
             MediaCatalog catalog;
             var video = VideoPath().Match(path);
             if (video.Success)
@@ -100,11 +129,11 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 for (var skipped = 0; skipped < 2 && catalog.Items.Count == 0 && catalog.More is { } next; skipped++)
                     catalog = await PageAsync(next, ct);
             }
-            else if (path.Contains("/bangumi/", StringComparison.OrdinalIgnoreCase) || path.Contains("/cheese/", StringComparison.OrdinalIgnoreCase))
+            else if (course || path.Contains("/bangumi/", StringComparison.OrdinalIgnoreCase))
             {
                 var match = EpisodePath().Match(path);
                 if (!match.Success) throw new BiliException("请使用包含 ep、ss 或 md 编号的剧集或课程链接。");
-                var kind = path.Contains("/cheese/") ? MediaKind.Course : MediaKind.Bangumi;
+                var kind = course ? MediaKind.Course : MediaKind.Bangumi;
                 var prefix = match.Groups[1].Value.ToLowerInvariant(); var id = match.Groups[2].Value;
                 if (prefix == "md")
                 {
@@ -162,10 +191,11 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 if (uri.Scheme == "http") uri = new UriBuilder(uri) { Scheme = "https", Port = -1 }.Uri;
                 using var hop = CancellationTokenSource.CreateLinkedTokenSource(budget.Token); hop.CancelAfter(TimeSpan.FromSeconds(4));
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                var generation = SessionGeneration;
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, hop.Token);
                 if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Unauthorized) {
                     var kind = response.StatusCode == HttpStatusCode.PreconditionFailed ? BiliErrorKind.RequestRestricted : BiliErrorKind.LoginRequired;
-                    if (kind == BiliErrorKind.LoginRequired) SessionState = SessionState.Expired;
+                    if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
                     throw new BiliException(AuthRecovery.Message(kind, SessionState), kind, (int)response.StatusCode);
                 }
                 if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location)
@@ -273,7 +303,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                     using var document = JsonDocument.Parse(bytes);
                     if (VideoSubtitles.ToSrt(document.RootElement) is { } srt) return srt;
                 }
-                catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException) { }
+                catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException or InvalidDataException) { }
             }
             return null;
         }

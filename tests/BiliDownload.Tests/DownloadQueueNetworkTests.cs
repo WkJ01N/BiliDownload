@@ -38,6 +38,29 @@ public sealed class DownloadQueueNetworkTests
     });
 
     [Fact]
+    public Task UnknownPartialLengthNeverReachesPublicationOrCompletion() => InTempDirectoryAsync(async root =>
+    {
+        var media = new PlanMedia();
+        var handler = new MediaHandler(_ =>
+        {
+            var content = new ByteArrayContent(VideoBytes);
+            content.Headers.ContentRange = new(0, VideoBytes.Length - 1);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content };
+        });
+        var store = new TaskStore(Path.Combine(root, "data"));
+        await using var queue = CreateQueue(root, store, media, handler);
+        var completed = 0;
+        queue.TaskCompleted += _ => Interlocked.Increment(ref completed);
+        var task = await DownloadAsync(queue, root);
+        Assert.Equal(DownloadState.Failed, task.State);
+        Assert.Contains("总长度", task.Message);
+        Assert.Null(task.FilePath);
+        Assert.Equal(0, Volatile.Read(ref completed));
+        Assert.Empty(Directory.EnumerateFiles(task.Directory));
+        Assert.Equal(task, Assert.Single(store.Load()));
+    });
+
+    [Fact]
     public Task PlayUrlTimeoutAndIOExceptionRetryAndNotifyAfterCompletionIsSaved() => InTempDirectoryAsync(async root =>
     {
         var media = new PlanMedia(request => request switch

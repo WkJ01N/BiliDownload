@@ -40,11 +40,12 @@ public sealed class PortableBackup
         CompletedLinks = Array.AsReadOnly(document.Links.Completed);
     }
 
+    /// <summary>Creates a cross-platform v2 backup including the four shared UI preferences.</summary>
     public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks) =>
-        Create(settings, tasks, includeUiPreferences: false);
+        Create(settings, tasks, includeUiPreferences: true);
 
     /// <summary>
-    /// Includes the UI preferences in a version 2 backup when requested. Older clients read the shared version 1 format.
+    /// Pass false to export v1 for older clients. Importing v1 leaves local UI preferences untouched.
     /// </summary>
     public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks, bool includeUiPreferences)
     {
@@ -62,8 +63,7 @@ public sealed class PortableBackup
                 Enum.IsDefined(settings.BiliDanmaku) ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled),
                 AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
                 AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond)),
-            includeUiPreferences ? new(settings.AutoJumpToQueueOnDownload, settings.AutoJumpToCompletedOnFinish,
-                settings.ShowSettingDescriptions, settings.ShowHomeQuickFab) : null);
+            includeUiPreferences ? UiPreferences.From(settings) : null);
 
         var pending = new List<string>();
         var completed = new List<string>();
@@ -79,7 +79,7 @@ public sealed class PortableBackup
             }
             else if (pending.Count < MaxLinksPerGroup && pendingSeen.Add(source)) pending.Add(source);
         }
-        var version = includeUiPreferences ? UiPreferencesSchemaVersion : SharedSchemaVersion;
+        var version = preferences.Ui == null ? SharedSchemaVersion : UiPreferencesSchemaVersion;
         return new(new(version, preferences, new(pending.ToArray(), completed.ToArray())), network);
     }
 
@@ -130,7 +130,7 @@ public sealed class PortableBackup
     {
         var settings = document.Settings;
         var downloads = settings.Downloads;
-        return current with
+        var restored = current with
         {
             Theme = settings.Theme,
             AccentColor = settings.AccentColor,
@@ -145,12 +145,9 @@ public sealed class PortableBackup
             DownloadVideoSubtitles = downloads.DownloadVideoSubtitles,
             BiliDanmaku = Enum.Parse<BiliDanmakuFormat>(downloads.BiliDanmaku),
             ConcurrentDownloads = downloads.ConcurrentDownloads,
-            TaskSpeedLimitKbPerSecond = downloads.TaskSpeedLimitKbPerSecond,
-            AutoJumpToQueueOnDownload = settings.Ui?.AutoJumpToQueueOnDownload ?? current.AutoJumpToQueueOnDownload,
-            AutoJumpToCompletedOnFinish = settings.Ui?.AutoJumpToCompletedOnFinish ?? current.AutoJumpToCompletedOnFinish,
-            ShowSettingDescriptions = settings.Ui?.ShowSettingDescriptions ?? current.ShowSettingDescriptions,
-            ShowHomeQuickFab = settings.Ui?.ShowHomeQuickFab ?? current.ShowHomeQuickFab
+            TaskSpeedLimitKbPerSecond = downloads.TaskSpeedLimitKbPerSecond
         };
+        return settings.Ui?.ApplyTo(restored) ?? restored;
     }
 
     private static bool IsTemplateValid(string? template)
@@ -194,6 +191,19 @@ public sealed class PortableBackup
         bool SaveNeteaseLyrics, bool EmbedNeteaseLyrics, bool DownloadVideoSubtitles, string BiliDanmaku,
         int ConcurrentDownloads, int TaskSpeedLimitKbPerSecond);
     private sealed record UiPreferences(bool AutoJumpToQueueOnDownload, bool AutoJumpToCompletedOnFinish,
-        bool ShowSettingDescriptions, bool ShowHomeQuickFab);
+        bool ShowSettingDescriptions, bool ShowHomeQuickFab)
+    {
+        public static UiPreferences From(AppSettings settings) => new(
+            settings.AutoJumpToQueueOnDownload, settings.AutoJumpToCompletedOnFinish,
+            settings.ShowSettingDescriptions, settings.ShowHomeQuickFab);
+
+        public AppSettings ApplyTo(AppSettings settings) => settings with
+        {
+            AutoJumpToQueueOnDownload = AutoJumpToQueueOnDownload,
+            AutoJumpToCompletedOnFinish = AutoJumpToCompletedOnFinish,
+            ShowSettingDescriptions = ShowSettingDescriptions,
+            ShowHomeQuickFab = ShowHomeQuickFab
+        };
+    }
     private sealed record LinkGroups(string[] Pending, string[] Completed);
 }

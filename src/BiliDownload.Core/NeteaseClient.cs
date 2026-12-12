@@ -79,14 +79,23 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private readonly Func<NetworkSettings>? _network;
     private readonly Dictionary<string, SongInfo> _cache = new(StringComparer.Ordinal);
     private readonly object _cacheLock = new();
-    private string? _nickname;
-    private long _userId;
+    private sealed record Session(long Generation, CookieContainer Cookies, SessionState State = SessionState.Guest,
+        string? Nickname = null, long UserId = 0)
+    {
+        public string Header => Cookies.GetCookieHeader(new Uri(MusicUrl)).Trim();
+        public string Csrf => WeapiCrypto.CsrfToken(Header);
+        public bool IsLoggedIn => State is SessionState.Saved or SessionState.Authenticated;
+    }
 
-    public CookieContainer Cookies { get; private set; } = new();
-    public SessionState SessionState { get; private set; } = SessionState.Guest;
-    public string? Nickname => _nickname;
-    public long UserId => _userId;
-    public bool IsLoggedIn => SessionState is SessionState.Saved or SessionState.Authenticated;
+    private readonly object _sessionLock = new();
+    private volatile Session _session = new(0, new());
+
+    public long SessionGeneration => _session.Generation;
+    public CookieContainer Cookies => _session.Cookies;
+    public SessionState SessionState => _session.State;
+    public string? Nickname => _session.Nickname;
+    public long UserId => _session.UserId;
+    public bool IsLoggedIn => _session.IsLoggedIn;
 
     public NeteaseClient(HttpMessageHandler? handler = null, Func<NetworkSettings>? network = null)
     {
@@ -113,53 +122,66 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     public void RestoreSession(string cookieHeader, string? nickname = null)
     {
         var filtered = NeteaseSession.FromCookieHeader(cookieHeader);
-        Cookies = new CookieContainer();
-        ApplyCookieHeader(filtered);
-        _nickname = string.IsNullOrWhiteSpace(nickname) ? null : nickname.Trim();
-        _userId = 0;
-        SessionState = NeteaseSession.HasAuthCookie(filtered) ? SessionState.Saved : SessionState.Guest;
+        var cookies = ParseCookies(filtered);
+        var state = NeteaseSession.HasAuthCookie(filtered) ? SessionState.Saved : SessionState.Guest;
+        lock (_sessionLock)
+            _session = new(SessionGeneration + 1, cookies, state, string.IsNullOrWhiteSpace(nickname) ? null : nickname.Trim());
     }
 
-    public string ExportCookieHeader() => Cookies.GetCookieHeader(new Uri(MusicUrl)).Trim();
+    public string ExportCookieHeader() => _session.Header;
 
     public void ClearSession()
     {
-        Cookies = new CookieContainer();
-        _nickname = null;
-        _userId = 0;
-        SessionState = SessionState.Guest;
+        lock (_sessionLock) _session = new(SessionGeneration + 1, new());
     }
 
-    /// <summary>校验一段 Cookie 请求头是否可用；成功则采用该会话，失败恢复原会话。</summary>
+    /// <summary>在线验证候选会话并返回服务器更新后的 Cookie，始终保留当前登录。</summary>
+    public async Task<(NeteaseAccount Account, string CookieHeader)?> VerifyCookieHeaderAsync(
+        string cookieHeader, CancellationToken ct = default)
+    {
+        var candidate = new Session(SessionGeneration, ParseCookies(NeteaseSession.FromCookieHeader(cookieHeader)));
+        var account = await RequestAccountAsync(candidate, ct);
+        return account == null ? null : (account, candidate.Header);
+    }
+
+    /// <summary>仅在验证通过且期间没有切换账号时采用候选会话。</summary>
     public async Task<NeteaseAccount?> ValidateCookieHeaderAsync(string cookieHeader, CancellationToken ct = default)
     {
-        var backup = ExportCookieHeader();
-        var backupNickname = _nickname;
-        var backupUserId = _userId;
-        var backupState = SessionState;
-        RestoreSession(cookieHeader, backupNickname);
-        try
+        var generation = SessionGeneration;
+        if (await VerifyCookieHeaderAsync(cookieHeader, ct) is not { } verified) return null;
+        var cookies = ParseCookies(verified.CookieHeader);
+        lock (_sessionLock)
         {
-            var account = await FetchAccountAsync(ct);
-            if (account != null) return account;
+            ct.ThrowIfCancellationRequested();
+            EnsureCurrent(generation);
+            _session = new(generation + 1, cookies, SessionState.Authenticated, verified.Account.Nickname, verified.Account.UserId);
         }
-        catch
-        {
-            if (backup.Length > 0) RestoreSession(backup, backupNickname); else ClearSession();
-            _userId = backupUserId;
-            SessionState = backupState;
-            throw;
-        }
-        if (backup.Length > 0) RestoreSession(backup, backupNickname); else ClearSession();
-        _userId = backupUserId;
-        SessionState = backupState;
-        return null;
+        return verified.Account;
     }
 
     public async Task<NeteaseAccount?> FetchAccountAsync(CancellationToken ct = default)
     {
-        var data = new Dictionary<string, string> { ["csrf_token"] = Csrf };
-        using var doc = await PostWeapiAsync(AccountUrl, data, ct);
+        var session = _session;
+        var account = await RequestAccountAsync(session, ct);
+        lock (_sessionLock)
+        {
+            EnsureCurrent(session.Generation);
+            _session = account != null
+                ? session with { State = SessionState.Authenticated, Nickname = account.Nickname, UserId = account.UserId }
+                : session with { State = NeteaseSession.HasAuthCookie(session.Header) ? SessionState.Expired : SessionState.Guest };
+        }
+        return account;
+    }
+
+    private void EnsureCurrent(long generation)
+    {
+        if (SessionGeneration != generation) throw new BiliException("网易云音乐登录状态已改变，请重试。");
+    }
+
+    private async Task<NeteaseAccount?> RequestAccountAsync(Session session, CancellationToken ct)
+    {
+        var data = new Dictionary<string, string> { ["csrf_token"] = session.Csrf };
+        using var doc = await PostWeapiAsync(AccountUrl, data, session, ct);
         var root = doc.RootElement;
         if (root.TryGetProperty("account", out var account) && account.ValueKind == JsonValueKind.Object &&
             account.TryGetProperty("id", out var idNode) && idNode.ValueKind == JsonValueKind.Number)
@@ -171,12 +193,8 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             if (userId <= 0) userId = (long)account.Num("id");
             var vip = (int)profile.Num("vipType");
             if (vip == 0) vip = (int)account.Num("vipType");
-            _nickname = string.IsNullOrWhiteSpace(nickname) ? "网易云用户" : nickname.Trim();
-            _userId = userId;
-            SessionState = SessionState.Authenticated;
-            return new NeteaseAccount(_nickname, _userId, vip);
+            return new NeteaseAccount(string.IsNullOrWhiteSpace(nickname) ? "网易云用户" : nickname.Trim(), userId, vip);
         }
-        SessionState = NeteaseSession.HasAuthCookie(ExportCookieHeader()) ? SessionState.Expired : SessionState.Guest;
         return null;
     }
 
@@ -184,7 +202,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     public async Task<NeteaseQr> CreateQrLoginAsync(CancellationToken ct = default)
     {
-        using var doc = await PostWeapiAsync(QrKeyUrl, QrLoginPayload(null), ct);
+        using var doc = await PostWeapiAsync(QrKeyUrl, QrLoginPayload(null), _session, ct);
         var root = doc.RootElement;
         if (QrRequiresWebLogin(root))
             throw new BiliException(QrWebLoginMessage, BiliErrorKind.NeteaseWebLoginRequired, apiCode: root.Num("code"));
@@ -197,7 +215,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     public async Task<NeteaseQrPoll> PollQrLoginAsync(string key, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("二维码 key 不能为空。", nameof(key));
-        using var doc = await PostWeapiAsync(QrLoginUrl, QrLoginPayload(key), ct);
+        var session = _session;
+        using var doc = await PostWeapiAsync(QrLoginUrl, QrLoginPayload(key), session, ct);
+        EnsureCurrent(session.Generation);
         var root = doc.RootElement;
         if (QrRequiresWebLogin(root)) return new NeteaseQrPoll(NeteaseQrState.WebLoginRequired, QrWebLoginMessage);
         var code = (int)root.Num("code");
@@ -206,7 +226,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             800 => new NeteaseQrPoll(NeteaseQrState.Expired, "二维码已过期，请重新获取。"),
             801 => new NeteaseQrPoll(NeteaseQrState.Waiting, "请使用网易云音乐 App 扫码登录。"),
             802 => new NeteaseQrPoll(NeteaseQrState.Scanned, "已扫码，请在手机上确认登录。"),
-            803 => ConfirmedPoll(root),
+            803 => ConfirmedPoll(root, session),
             _ => new NeteaseQrPoll(NeteaseQrState.Failed,
                 root.Str("message", root.Str("msg", "登录失败，请重试。")))
         };
@@ -224,9 +244,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         return root.Num("code") == 8821 || PromptsForOtherLogin(root.Str("message")) || PromptsForOtherLogin(root.Str("msg"));
     }
 
-    private NeteaseQrPoll ConfirmedPoll(JsonElement root)
+    private static NeteaseQrPoll ConfirmedPoll(JsonElement root, Session session)
     {
-        var merged = NeteaseSession.Merge(ExportCookieHeader(), root.Str("cookie"));
+        var merged = NeteaseSession.Merge(session.Header, root.Str("cookie"));
         var nickname = root.Str("nickname");
         var userId = root.Num("userId");
         return new NeteaseQrPoll(NeteaseQrState.Confirmed, "登录成功。", merged,
@@ -238,13 +258,13 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     public async Task<string> ExpandShortLinkAsync(string url, CancellationToken ct = default)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return url;
-        using var request = NewRequest(HttpMethod.Get, uri.AbsoluteUri);
+        var session = _session;
+        using var request = NewRequest(HttpMethod.Get, uri.AbsoluteUri, session);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(RequestTimeout);
         try
         {
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            CaptureCookies(response);
+            using var response = await SendAsync(_http, request, session, cts.Token);
             var status = (int)response.StatusCode;
             if (status is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
                 return location.IsAbsoluteUri ? location.AbsoluteUri : new Uri(uri, location).AbsoluteUri;
@@ -374,7 +394,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             ["type"] = ((int)kind).ToString(CultureInfo.InvariantCulture),
             ["offset"] = offset.ToString(CultureInfo.InvariantCulture),
             ["limit"] = limit.ToString(CultureInfo.InvariantCulture)
-        }, ct);
+        }, _session, ct);
         var root = document.RootElement;
         if (root.Num("code") != 200)
             throw new BiliException("网易云搜索失败，请稍后重试。", BiliErrorKind.RequestRestricted);
@@ -454,16 +474,17 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     private async Task<(string Title, IReadOnlyList<SongInfo> Songs)> FetchPlaylistAsync(string id, CancellationToken ct)
     {
+        var session = _session;
         JsonDocument doc;
         try
         {
             doc = await PostFormJsonAsync(PlaylistDetailUrl,
-                new Dictionary<string, string> { ["id"] = id, ["n"] = "100000", ["s"] = "8" }, ct);
+                new Dictionary<string, string> { ["id"] = id, ["n"] = "100000", ["s"] = "8" }, session, ct);
         }
-        catch (BiliException)
+        catch (BiliException ex) when (ex.Kind != BiliErrorKind.NeteaseSession)
         {
             doc = await PostWeapiAsync(PlaylistDetailWeapiUrl,
-                new Dictionary<string, string> { ["id"] = id, ["n"] = "100000", ["s"] = "8", ["csrf_token"] = Csrf }, ct);
+                new Dictionary<string, string> { ["id"] = id, ["n"] = "100000", ["s"] = "8", ["csrf_token"] = session.Csrf }, session, ct);
         }
         using (doc)
         {
@@ -496,8 +517,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     private async Task<(string Title, IReadOnlyList<SongInfo> Songs)> FetchAlbumAsync(string id, CancellationToken ct)
     {
+        var session = _session;
         using var doc = await PostWeapiAsync(AlbumDetailUrl + id,
-            new Dictionary<string, string> { ["csrf_token"] = Csrf }, ct);
+            new Dictionary<string, string> { ["csrf_token"] = session.Csrf }, session, ct);
         var root = doc.RootElement;
         var album = root.TryGetProperty("album", out var node) && node.ValueKind == JsonValueKind.Object ? node : root;
         var title = album.Str("name");
@@ -510,7 +532,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     private async Task<(string Title, IReadOnlyList<SongInfo> Songs)> FetchArtistAsync(string id, CancellationToken ct)
     {
-        using var doc = await GetJsonAsync(ArtistTopUrl + id, ct);
+        using var doc = await GetJsonAsync(ArtistTopUrl + id, _session, ct);
         var root = doc.RootElement;
         var title = root.TryGetProperty("artist", out var artistNode) && artistNode.ValueKind == JsonValueKind.Object
             ? artistNode.Str("name")
@@ -535,8 +557,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             }
             var batch = ids.Skip(offset).Take(500).Select(id => new { id }).ToArray();
             var json = JsonSerializer.Serialize(batch);
+            var session = _session;
             using var doc = await PostWeapiAsync(SongDetailUrl,
-                new Dictionary<string, string> { ["c"] = json, ["csrf_token"] = Csrf }, ct);
+                new Dictionary<string, string> { ["c"] = json, ["csrf_token"] = session.Csrf }, session, ct);
             var root = doc.RootElement;
             if (root.TryGetProperty("songs", out var songs) && songs.ValueKind == JsonValueKind.Array)
                 foreach (var item in songs.EnumerateArray())
@@ -670,7 +693,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     {
         if (string.IsNullOrEmpty(songId) || songId.Any(value => value is < '0' or > '9')) return null;
 
-        using var document = await GetJsonAsync(MusicUrl + "/api/song/lyric?id=" + songId + "&lv=1&tv=-1", ct);
+        using var document = await GetJsonAsync(MusicUrl + "/api/song/lyric?id=" + songId + "&lv=1&tv=-1", _session, ct);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return null;
         var code = root.Num("code");
@@ -697,15 +720,16 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         UrlResult? result = null;
         var attempted = requested;
         var sawTrial = false;
+        var session = _session;
         BiliException? firstError = null;
         foreach (var level in candidates)
         {
             UrlResult? attempt;
             try
             {
-                attempt = await TryFetchUrlAsync(song, level, ct);
+                attempt = await TryFetchUrlAsync(song, level, session, ct);
             }
-            catch (BiliException ex)
+            catch (BiliException ex) when (ex.Kind != BiliErrorKind.NeteaseSession)
             {
                 firstError ??= ex;
                 continue;
@@ -727,7 +751,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         {
             if (sawTrial)
                 throw new BiliException("网易云会员专享，当前仅可试听，请登录有会员的账号或选择更低音质。", BiliErrorKind.NeteaseVip);
-            if (!IsLoggedIn)
+            if (!session.IsLoggedIn)
                 throw new BiliException("该歌曲需要登录网易云音乐账号，请登录后重试。", BiliErrorKind.NeteaseSession);
             throw song.Fee switch
             {
@@ -747,7 +771,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         var url = result.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "https://" + result.Url[7..] : result.Url;
         var source = new DownloadSource(song.SongId, actualLevel,
             extension, result.Br, result.Size, result.Md5);
-        await DownloadAsync(url, path, source, progress, ct, transfer);
+        await DownloadAsync(url, path, source, progress, session, ct, transfer);
         path = await DecodeEncryptedAsync(path, ct);
         var fileInfo = new FileInfo(path);
         var bytes = fileInfo.Length;
@@ -779,41 +803,41 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     private sealed record UrlResult(string Url, long Size, int Br, string Type, string Level, int Code, bool Trial, string Md5);
 
-    private async Task<UrlResult?> TryFetchUrlAsync(NeteaseSong song, NeteaseQualityLevel level, CancellationToken ct)
+    private async Task<UrlResult?> TryFetchUrlAsync(NeteaseSong song, NeteaseQualityLevel level, Session session, CancellationToken ct)
     {
         var errors = new List<BiliException>();
         UrlResult? last = null;
-        if (IsLoggedIn)
+        if (session.IsLoggedIn)
         {
             try
             {
                 var header = $"{{\"os\":\"pc\",\"appver\":\"\",\"osver\":\"\",\"deviceId\":\"{RandomHex(8)}\",\"requestId\":\"{RandomHex(8)}\"}}";
                 var json = $"{{\"ids\":\"[{song.SongId}]\",\"level\":\"{level.Level}\",\"encodeType\":\"{level.EncodeType}\",\"header\":{header}}}";
-                using var doc = await PostEapiAsync("/eapi/song/enhance/player/url/v1", json, ct);
+                using var doc = await PostEapiAsync("/eapi/song/enhance/player/url/v1", json, session, ct);
                 var eapiResult = ParseUrlResponse(doc.RootElement);
                 if (!string.IsNullOrEmpty(eapiResult?.Url) && !eapiResult.Trial) return eapiResult;
                 last = eapiResult ?? last;
             }
-            catch (BiliException ex) { errors.Add(ex); }
+            catch (BiliException ex) when (ex.Kind != BiliErrorKind.NeteaseSession) { errors.Add(ex); }
         }
         try
         {
             var json = $"{{\"ids\":\"[{song.SongId}]\",\"br\":{level.Bitrate * 1000}}}";
-            using var doc = await PostWeapiAsync(PlayerUrlWeapi, json, ct);
+            using var doc = await PostWeapiAsync(PlayerUrlWeapi, json, session, ct);
             var weapiResult = ParseUrlResponse(doc.RootElement);
             if (!string.IsNullOrEmpty(weapiResult?.Url) && !weapiResult.Trial) return weapiResult;
             last = weapiResult ?? last;
         }
-        catch (BiliException ex) { errors.Add(ex); }
+        catch (BiliException ex) when (ex.Kind != BiliErrorKind.NeteaseSession) { errors.Add(ex); }
         try
         {
             var url = $"{PlayerUrlPlain}?ids=%5B{song.SongId}%5D&level={level.Level}&encodeType={level.EncodeType}";
-            using var doc = await GetJsonAsync(url, ct);
+            using var doc = await GetJsonAsync(url, session, ct);
             var plainResult = ParseUrlResponse(doc.RootElement);
             if (!string.IsNullOrEmpty(plainResult?.Url) && !plainResult.Trial) return plainResult;
             last = plainResult ?? last;
         }
-        catch (BiliException ex) { errors.Add(ex); }
+        catch (BiliException ex) when (ex.Kind != BiliErrorKind.NeteaseSession) { errors.Add(ex); }
         if (last != null) return last;
         if (errors.Count > 0) throw errors[0];
         return null;
@@ -850,7 +874,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     private enum DownloadPartResult { Complete, Continue, Reset }
 
     private async Task DownloadAsync(string url, string path, DownloadSource source,
-        Action<double>? progress, CancellationToken ct, DownloadTransfer? transfer)
+        Action<double>? progress, Session session, CancellationToken ct, DownloadTransfer? transfer)
     {
         var partial = path + ".part";
         var metadata = partial + ".json";
@@ -861,7 +885,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             {
                 while (true)
                 {
-                    var part = await DownloadPartAsync(url, partial, metadata, source, progress, ct, transfer);
+                    var part = await DownloadPartAsync(url, partial, metadata, source, progress, session, ct, transfer);
                     if (part == DownloadPartResult.Complete) break;
                     if (part == DownloadPartResult.Continue) continue;
                     File.Delete(metadata);
@@ -893,7 +917,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     }
 
     private async Task<DownloadPartResult> DownloadPartAsync(string url, string partial, string metadata, DownloadSource key,
-        Action<double>? progress, CancellationToken ct, DownloadTransfer? transfer)
+        Action<double>? progress, Session session, CancellationToken ct, DownloadTransfer? transfer)
     {
         DownloadCheckpoint? checkpoint = null;
         var offset = 0L;
@@ -918,7 +942,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(DownloadTimeout);
-        using var response = await OpenMediaAsync(url, offset, checkpoint, deadline.Token);
+        using var response = await OpenMediaAsync(url, offset, checkpoint, session, deadline.Token);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && offset > 0)
             return DownloadPartResult.Reset;
         response.EnsureSuccessStatusCode();
@@ -1009,11 +1033,12 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         catch (IOException ex) { throw new HttpRequestException("音频下载意外中断。", ex); }
     }
 
-    private async Task<HttpResponseMessage> OpenMediaAsync(string url, long offset, DownloadCheckpoint? checkpoint, CancellationToken ct)
+    private async Task<HttpResponseMessage> OpenMediaAsync(string url, long offset, DownloadCheckpoint? checkpoint,
+        Session session, CancellationToken ct)
     {
         for (var hop = 0; hop < 5; hop++)
         {
-            using var request = NewRequest(HttpMethod.Get, url);
+            using var request = NewRequest(HttpMethod.Get, url, session);
             request.Headers.AcceptEncoding.ParseAdd("identity");
             if (offset > 0)
             {
@@ -1023,12 +1048,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 else if (checkpoint?.Modified is { } modified)
                     request.Headers.IfRange = new RangeConditionHeaderValue(modified);
             }
-            var response = await _mediaHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            var response = await SendAsync(_mediaHttp, request, session, ct);
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } location)
-            {
-                if (NeteaseSession.IsNeteaseDomain(request.RequestUri!.Host)) CaptureCookies(response);
                 return response;
-            }
             response.Dispose();
             var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
             if (next.Scheme is not ("http" or "https"))
@@ -1069,9 +1091,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     // ---------- HTTP 基础设施 ----------
 
-    private string Csrf => WeapiCrypto.CsrfToken(ExportCookieHeader());
-
-    private HttpRequestMessage NewRequest(HttpMethod method, string url, IReadOnlyDictionary<string, string>? form = null)
+    private HttpRequestMessage NewRequest(HttpMethod method, string url, Session session, IReadOnlyDictionary<string, string>? form = null)
     {
         var uri = new Uri(url);
         var request = new HttpRequestMessage(method, uri);
@@ -1087,7 +1107,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         }
         if (NeteaseSession.IsNeteaseDomain(uri.Host))
         {
-            var cookie = Cookies.GetCookieHeader(uri);
+            var cookie = session.Cookies.GetCookieHeader(uri);
             request.Headers.TryAddWithoutValidation("Cookie",
                 string.IsNullOrEmpty(cookie) ? "__remember_me=true; NMTID=" + RandomHex(16) : cookie);
         }
@@ -1095,22 +1115,24 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         return request;
     }
 
-    private void ApplyCookieHeader(string cookieHeader)
+    private static CookieContainer ParseCookies(string cookieHeader)
     {
+        var cookies = new CookieContainer();
         foreach (var part in cookieHeader.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var split = part.IndexOf('=');
             if (split <= 0) continue;
-            TryAddCookie(part[..split].Trim(), part[(split + 1)..].Trim());
+            TryAddCookie(cookies, part[..split].Trim(), part[(split + 1)..].Trim());
         }
+        return cookies;
     }
 
-    private void TryAddCookie(string name, string value)
+    private static void TryAddCookie(CookieContainer cookies, string name, string value)
     {
         if (name.Length == 0 || value.Length == 0) return;
         try
         {
-            Cookies.Add(new Cookie(name, value) { Domain = CookieDomain, Path = "/" });
+            cookies.Add(new Cookie(name, value) { Domain = CookieDomain, Path = "/" });
         }
         catch (CookieException)
         {
@@ -1118,7 +1140,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         }
     }
 
-    private void CaptureCookies(HttpResponseMessage response)
+    private static void CaptureCookies(HttpResponseMessage response, CookieContainer cookies)
     {
         if (!response.Headers.TryGetValues("Set-Cookie", out var values)) return;
         foreach (var header in values)
@@ -1126,18 +1148,42 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             var pair = header.Split(';', 2)[0].Trim();
             var split = pair.IndexOf('=');
             if (split <= 0) continue;
-            TryAddCookie(pair[..split].Trim(), pair[(split + 1)..].Trim());
+            TryAddCookie(cookies, pair[..split].Trim(), pair[(split + 1)..].Trim());
         }
     }
 
-    private async Task<string> SendTextAsync(HttpRequestMessage request, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, Session session, CancellationToken ct)
+    {
+        static BiliException Unauthorized() => new("网易云音乐登录已过期，请重新登录后重试。", BiliErrorKind.NeteaseSession, 401);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw Unauthorized();
+        }
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            throw Unauthorized();
+        }
+        // The request owns its cookie destination even if the active session changes during capture.
+        if (session.Generation == SessionGeneration && NeteaseSession.IsNeteaseDomain(request.RequestUri!.Host))
+            CaptureCookies(response, session.Cookies);
+        return response;
+    }
+
+    private async Task<string> SendTextAsync(HttpRequestMessage request, Session session, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(RequestTimeout);
         HttpResponseMessage response;
         try
         {
-            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            response = await SendAsync(_http, request, session, cts.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -1149,7 +1195,6 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         }
         using (response)
         {
-            CaptureCookies(response);
             var status = (int)response.StatusCode;
             if (status is 403 or 429 or 460 or 503)
                 throw new BiliException("网易云音乐请求受限，请稍后重试。", BiliErrorKind.RequestRestricted, status);
@@ -1164,35 +1209,21 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         }
     }
 
-    private async Task<JsonDocument> PostFormJsonAsync(string url, IReadOnlyDictionary<string, string> form,
-        CancellationToken ct)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                using var request = NewRequest(HttpMethod.Post, url, form);
-                return ParseJson(await SendTextAsync(request, ct));
-            }
-            catch (EmptyBodyException) when (attempt < 2)
-            {
-                await Task.Delay(600 * (attempt + 1), ct);
-            }
-            catch (EmptyBodyException)
-            {
-                throw new BiliException("网易云音乐返回了空响应，请稍后重试。", BiliErrorKind.RequestRestricted);
-            }
-        }
-    }
+    private Task<JsonDocument> PostFormJsonAsync(string url, IReadOnlyDictionary<string, string> form,
+        Session session, CancellationToken ct) => SendJsonAsync(HttpMethod.Post, url, form, session, ct);
 
-    private async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
+    private Task<JsonDocument> GetJsonAsync(string url, Session session, CancellationToken ct) =>
+        SendJsonAsync(HttpMethod.Get, url, null, session, ct);
+
+    private async Task<JsonDocument> SendJsonAsync(HttpMethod method, string url, IReadOnlyDictionary<string, string>? form,
+        Session session, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                using var request = NewRequest(HttpMethod.Get, url);
-                return ParseJson(await SendTextAsync(request, ct));
+                using var request = NewRequest(method, url, session, form);
+                return ParseJson(await SendTextAsync(request, session, ct));
             }
             catch (EmptyBodyException) when (attempt < 2)
             {
@@ -1217,26 +1248,26 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
         }
     }
 
-    private Task<JsonDocument> PostWeapiAsync(string url, IReadOnlyDictionary<string, string> data, CancellationToken ct) =>
-        PostWeapiAsync(url, JsonSerializer.Serialize(data), ct);
+    private Task<JsonDocument> PostWeapiAsync(string url, IReadOnlyDictionary<string, string> data, Session session, CancellationToken ct) =>
+        PostWeapiAsync(url, JsonSerializer.Serialize(data), session, ct);
 
-    private Task<JsonDocument> PostWeapiAsync(string url, string json, CancellationToken ct)
+    private Task<JsonDocument> PostWeapiAsync(string url, string json, Session session, CancellationToken ct)
     {
         var (parameters, encSecKey) = WeapiCrypto.Encrypt(json);
         return PostFormJsonAsync(url, new Dictionary<string, string>
         {
             ["params"] = parameters,
             ["encSecKey"] = encSecKey
-        }, ct);
+        }, session, ct);
     }
 
-    private Task<JsonDocument> PostEapiAsync(string eapiPath, string json, CancellationToken ct)
+    private Task<JsonDocument> PostEapiAsync(string eapiPath, string json, Session session, CancellationToken ct)
     {
         var apiPath = eapiPath.StartsWith("/eapi/", StringComparison.Ordinal) ? "/api/" + eapiPath[6..] : eapiPath;
         return PostFormJsonAsync(EapiUrl + eapiPath, new Dictionary<string, string>
         {
             ["params"] = EapiCrypto.Encrypt(apiPath, json)
-        }, ct);
+        }, session, ct);
     }
 
     private static string RandomHex(int bytes) => Convert.ToHexString(RandomNumberGenerator.GetBytes(bytes)).ToLowerInvariant();

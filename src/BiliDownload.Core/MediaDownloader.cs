@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text.Json;
 
 namespace BiliDownload.Core;
@@ -10,6 +11,8 @@ public sealed class MediaDownloader : IDisposable
 {
     private const string MissingFfmpeg = "找不到 FFmpeg，请到“设置 → 组件管理”下载安装，或配置已有 ffmpeg.exe 的路径。";
     private const int MaxResumeRetries = 3;
+    private const string EarlyEnd = "视频源提前结束传输，媒体文件未下载完整。请重试。";
+    private const string UnknownTotal = "视频源未提供文件总长度，无法确认分段下载是否完整。请重试。";
     private readonly HttpClient http;
     private readonly TimeSpan headerTimeout;
     private readonly TimeSpan readTimeout;
@@ -131,18 +134,21 @@ public sealed class MediaDownloader : IDisposable
                 etag ??= previousTag;
                 lastModified ??= resume.Modified;
             }
+            // Without a validator this segment cannot be safely joined to a subsequent range.
+            if (total is null && etag is null && lastModified is null)
+                throw new MediaTransferException(UnknownTotal);
         }
 
         var next = new Checkpoint(key, etag, lastModified, total);
         var buffer = new byte[65536];
         var readSize = ReadSize(buffer.Length, transfer);
-        const string stalled = "视频源传输超时，连接中断。";
+        const string stalled = "视频源数据读取超时，请检查网络后重试。";
         await using var source = await ReceiveAsync(token => new ValueTask<Stream>(response.Content.ReadAsStreamAsync(token)),
             deadline, readTimeout, stalled, ct);
         ValueTask<int> ReadNextAsync() => ReceiveAsync(token => source.ReadAsync(buffer.AsMemory(0, readSize), token),
             deadline, readTimeout, stalled, ct);
         var count = await ReadNextAsync();
-        if (count == 0) throw new MediaTransferException("视频源没有返回媒体数据，连接中断。");
+        if (count == 0) throw new MediaTransferException(EarlyEnd);
         if (responseLength is { } expected && count > expected)
             throw new MediaTransferException("视频源返回的数据超出声明的长度。");
         ct.ThrowIfCancellationRequested();
@@ -176,8 +182,14 @@ public sealed class MediaDownloader : IDisposable
             progress(total is > 0 ? (double)received / total.Value : 0);
             count = await ReadNextAsync();
         } while (count > 0);
-        if (responseLength.HasValue && received - offset != responseLength.Value || total.HasValue && received != total.Value)
-            throw new MediaTransferException("视频源传输中断，已收到的数据不完整。");
+        if (responseLength.HasValue && received - offset != responseLength.Value)
+            throw new MediaTransferException(EarlyEnd);
+        // A 206 Content-Length only counts this range. Resume with If-Range until a total
+        // is known, or let the bounded retry loop switch sources. A complete 200 may be chunked.
+        if (response.StatusCode == HttpStatusCode.PartialContent && total is null)
+            throw new MediaTransferException(UnknownTotal);
+        if (total.HasValue && received != total.Value)
+            throw new MediaTransferException(EarlyEnd);
         ct.ThrowIfCancellationRequested();
         progress(1);
     }
@@ -219,22 +231,37 @@ public sealed class MediaDownloader : IDisposable
         ct.ThrowIfCancellationRequested();
         deadline.CancelAfter(timeout);
         try { return await receive(deadline.Token); }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
-        {
-            throw new MediaTransferException(timeoutMessage, ex);
-        }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or
+            AuthenticationException or TimeoutException or OperationCanceledException)
         {
             ct.ThrowIfCancellationRequested();
-            if (ex.StatusCode is { } status) throw HttpError(status);
-            throw new MediaTransferException("视频源连接中断，请检查网络后重试。", ex);
-        }
-        catch (Exception ex) when (ex is IOException or SocketException)
-        {
-            ct.ThrowIfCancellationRequested();
-            throw new MediaTransferException("视频源连接中断，请检查网络后重试。", ex);
+            if (ex is HttpRequestException { StatusCode: { } status }) throw HttpError(status);
+            throw new MediaTransferException(TransferMessage(ex, timeoutMessage), ex);
         }
         finally { deadline.CancelAfter(Timeout.InfiniteTimeSpan); }
+    }
+
+    private static string TransferMessage(Exception error, string timeoutMessage)
+    {
+        // HttpClient wraps transport errors differently before headers and during body reads.
+        for (Exception? cause = error; cause != null; cause = cause.InnerException)
+        {
+            var reason = cause switch
+            {
+                HttpRequestException request => request.HttpRequestError,
+                HttpIOException read => read.HttpRequestError,
+                _ => HttpRequestError.Unknown
+            };
+            if (reason == HttpRequestError.NameResolutionError ||
+                cause is SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain or SocketError.NoRecovery })
+                return "视频源域名解析失败，请检查网络或 DNS 设置。";
+            if (reason == HttpRequestError.SecureConnectionError || cause is AuthenticationException)
+                return "视频源 TLS 握手失败，请检查系统时间和网络设置。";
+            if (reason == HttpRequestError.ResponseEnded || cause is EndOfStreamException) return EarlyEnd;
+            if (cause is TimeoutException or OperationCanceledException or SocketException { SocketErrorCode: SocketError.TimedOut })
+                return timeoutMessage;
+        }
+        return "视频源连接中断，请检查网络后重试。";
     }
 
     private static Exception HttpError(HttpStatusCode status) => status == HttpStatusCode.PreconditionFailed

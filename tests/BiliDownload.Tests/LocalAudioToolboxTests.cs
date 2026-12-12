@@ -67,6 +67,85 @@ public sealed class LocalAudioToolboxTests
         Assert.Null(LocalAudioToolbox.ParseReplayGain(diagnostics));
 
     [Fact]
+    public async Task ReplayGainReopensSavedTagsAndChecksBothValues()
+    {
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = Path.Combine(work.FullName, "volume.mp3");
+            var frame = new byte[417];
+            new byte[] { 0xff, 0xfb, 0x90, 0x00 }.CopyTo(frame, 0);
+            await File.WriteAllBytesAsync(audio, [.. frame, .. frame]);
+            const string measurement = """{"input_i":"-21.25","input_tp":"-2.34"}""";
+            var expected = LocalAudioToolbox.ParseReplayGain(measurement)!;
+            Assert.False(LocalAudioToolbox.ReplayGainMatches(audio, expected));
+            var warning = await LocalAudioToolbox.ApplyReplayGainAsync(audio, _ => Task.FromResult(measurement), default);
+            Assert.Null(warning);
+            Assert.True(LocalAudioToolbox.ReplayGainMatches(audio, expected));
+            Assert.False(LocalAudioToolbox.ReplayGainMatches(audio, expected with { GainDecibels = -3.25 }));
+            Assert.False(LocalAudioToolbox.ReplayGainMatches(audio, expected with { Peak = 1.0 }));
+
+            // A positive 1e-10 peak becomes zero in the saved ID3 field. The original must survive.
+            var before = await File.ReadAllBytesAsync(audio);
+            const string tinyPeak = """{"input_i":-24,"input_tp":-200}""";
+            var rejected = await LocalAudioToolbox.ApplyReplayGainAsync(audio, _ => Task.FromResult(tinyPeak), default);
+            Assert.Contains("未能写入", rejected);
+            Assert.Equal(before, await File.ReadAllBytesAsync(audio));
+            Assert.Single(work.GetFiles());
+        }
+        finally { work.Delete(true); }
+    }
+
+    [Fact]
+    public async Task M4aReadbackChecksBothAppleFreeformFields()
+    {
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = Path.Combine(work.FullName, "volume.m4a");
+            // Minimal ftyp, moov/udta and mdat boxes for TagLib's metadata-only reader.
+            await File.WriteAllBytesAsync(audio, Convert.FromHexString(
+                "00000014667479704D344120000000004D344120000000106D6F6F7600000008756474610000000C6D64617400000000"));
+            const string measurement = """{"input_i":-14.75,"input_tp":-6.020599913}""";
+            var expected = LocalAudioToolbox.ParseReplayGain(measurement)!;
+            Assert.Null(await LocalAudioToolbox.ApplyReplayGainAsync(audio, _ => Task.FromResult(measurement), default));
+            Assert.True(LocalAudioToolbox.ReplayGainMatches(audio, expected));
+            using (var file = TagLib.File.Create(audio, TagLib.ReadStyle.None))
+            {
+                var apple = Assert.IsType<TagLib.Mpeg4.AppleTag>(file.GetTag(TagLib.TagTypes.Apple));
+                Assert.Equal("-3.25 dB", apple.GetDashBox("com.apple.iTunes", "replaygain_track_gain"));
+                Assert.Equal("0.50000000", apple.GetDashBox("com.apple.iTunes", "replaygain_track_peak"));
+                apple.SetDashBox("com.apple.iTunes", "replaygain_track_peak", "0.25000000");
+                file.Save();
+            }
+            Assert.False(LocalAudioToolbox.ReplayGainMatches(audio, expected));
+            Assert.Single(work.GetFiles());
+        }
+        finally { work.Delete(true); }
+    }
+
+    [Fact]
+    public async Task UnsupportedReplayGainWarnsWithoutReplacingAudioAndCancellationStillPropagates()
+    {
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(work.FullName, "audio.unknown");
+            WriteWave(path);
+            var original = await File.ReadAllBytesAsync(path);
+            static Task<string> Analyze(CancellationToken _) => Task.FromResult("""{"input_i":-20,"input_tp":-3}""");
+            var warning = await LocalAudioToolbox.ApplyReplayGainAsync(path, Analyze, default);
+            Assert.Contains("音频已保存", warning);
+            Assert.Contains("未能写入", warning);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                LocalAudioToolbox.ApplyReplayGainAsync(path, Analyze, new CancellationToken(true)));
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
+            Assert.Single(work.GetFiles());
+        }
+        finally { work.Delete(true); }
+    }
+
+    [Fact]
     public async Task EditsTagsInPlaceAndKeepsUnrelatedTagsAndImages()
     {
         var work = Directory.CreateTempSubdirectory();
@@ -91,7 +170,7 @@ public sealed class LocalAudioToolboxTests
             Assert.Equal("专辑标题", tags.Album);
             Assert.Equal(png, tags.Cover);
 
-            await LocalAudioToolbox.SaveTagsAsync(audio, "新标题", tags.Artist, "");
+            await LocalAudioToolbox.SaveTagsAsync(audio, "新标题", tags.Artist, "", snapshot: tags.Snapshot);
             var updated = await LocalAudioToolbox.ReadTagsAsync(audio);
             Assert.Equal("新标题", updated.Title);
             Assert.Empty(updated.Album);
@@ -102,6 +181,45 @@ public sealed class LocalAudioToolboxTests
             Assert.Contains(inspected.Tag.Pictures, picture => picture.Type == TagLib.PictureType.FrontCover);
             Assert.Contains(inspected.Tag.Pictures, picture => picture.Type == TagLib.PictureType.BackCover);
             Assert.Equal(2, work.GetFiles().Length);
+        }
+        finally { work.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task StaleEditorCannotOverwriteExternalTagChanges()
+    {
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = Path.Combine(work.FullName, "song.wav");
+            WriteWave(audio);
+            var opened = await LocalAudioToolbox.ReadTagsAsync(audio);
+            var snapshot = Assert.IsType<FileIdentity>(opened.Snapshot);
+            await LocalAudioToolbox.SaveTagsAsync(audio, "外部编辑", "", "");
+            var external = await File.ReadAllBytesAsync(audio);
+            var error = await Assert.ThrowsAsync<BiliException>(() =>
+                LocalAudioToolbox.SaveTagsAsync(audio, "覆盖", "", "", snapshot: snapshot));
+            Assert.Contains("重新打开", error.Message);
+            Assert.Equal(external, await File.ReadAllBytesAsync(audio));
+            Assert.Single(work.GetFiles());
+        }
+        finally { work.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SameSizeTimestampChangeInvalidatesEditorSnapshot()
+    {
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = Path.Combine(work.FullName, "song.wav");
+            WriteWave(audio);
+            var opened = await LocalAudioToolbox.ReadTagsAsync(audio);
+            var snapshot = Assert.IsType<FileIdentity>(opened.Snapshot);
+            File.SetLastWriteTimeUtc(audio, snapshot.LastWriteTimeUtc.AddMinutes(1));
+            await Assert.ThrowsAsync<BiliException>(() =>
+                LocalAudioToolbox.SaveTagsAsync(audio, "更改", "", "", snapshot: snapshot));
+            Assert.Equal("", (await LocalAudioToolbox.ReadTagsAsync(audio)).Title);
         }
         finally { work.Delete(recursive: true); }
     }

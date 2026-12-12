@@ -7,7 +7,10 @@ namespace BiliDownload.Core;
 public enum LocalAudioFormat { Original, Mp3_320, Mp3_192, Mp3_128, Flac, M4a, Wav, Ogg }
 
 public sealed record LocalAudioOptions(LocalAudioFormat Format = LocalAudioFormat.Original, bool WriteReplayGain = false);
-public sealed record LocalAudioTags(string Title, string Artist, string Album, byte[]? Cover);
+public sealed record LocalAudioTags(string Title, string Artist, string Album, byte[]? Cover)
+{
+    public FileIdentity? Snapshot { get; init; }
+}
 public sealed record LocalReplayGain(double GainDecibels, double Peak);
 
 public static class LocalAudioToolbox
@@ -266,37 +269,58 @@ public static class LocalAudioToolbox
         if (source.MusicBrainzTrackId is { Length: > 0 } trackId) target.MusicBrainzTrackId = trackId;
     }
 
-    private static bool WriteReplayGainTag(TagLib.File file, double gainDecibels, double peak)
+    private static string GainText(double gain) => FormattableString.Invariant($"{gain:+0.00;-0.00;+0.00} dB");
+    private static string PeakText(double peak) => peak.ToString("0.00000000", CultureInfo.InvariantCulture);
+
+    private static void WriteReplayGainTag(TagLib.File file, double gainDecibels, double peak)
     {
         if (file.GetTag(TagLib.TagTypes.Apple) is TagLib.Mpeg4.AppleTag apple)
         {
-            var gainText = FormattableString.Invariant($"{gainDecibels:+0.00;-0.00;+0.00} dB");
-            var peakText = peak.ToString("0.00000000", CultureInfo.InvariantCulture);
-            apple.SetDashBox("com.apple.iTunes", "replaygain_track_gain", gainText);
-            apple.SetDashBox("com.apple.iTunes", "replaygain_track_peak", peakText);
-            return string.Equals(apple.GetDashBox("com.apple.iTunes", "replaygain_track_gain"), gainText, StringComparison.Ordinal) &&
-                   string.Equals(apple.GetDashBox("com.apple.iTunes", "replaygain_track_peak"), peakText, StringComparison.Ordinal);
+            apple.SetDashBox("com.apple.iTunes", "replaygain_track_gain", GainText(gainDecibels));
+            apple.SetDashBox("com.apple.iTunes", "replaygain_track_peak", PeakText(peak));
+            return;
         }
         file.Tag.ReplayGainTrackGain = gainDecibels;
         file.Tag.ReplayGainTrackPeak = peak;
-        return double.IsFinite(file.Tag.ReplayGainTrackGain) && double.IsFinite(file.Tag.ReplayGainTrackPeak);
     }
 
-    private static async Task<string?> ApplyReplayGainAsync(string ffmpeg, string path, CancellationToken ct)
+    internal static bool ReplayGainMatches(string path, LocalReplayGain expected)
+    {
+        using var file = TagLib.File.Create(path, TagLib.ReadStyle.None);
+        if (file.GetTag(TagLib.TagTypes.Apple) is TagLib.Mpeg4.AppleTag apple)
+        {
+            var peakText = apple.GetDashBox("com.apple.iTunes", "replaygain_track_peak");
+            return apple.GetDashBox("com.apple.iTunes", "replaygain_track_gain") == GainText(expected.GainDecibels) &&
+                peakText == PeakText(expected.Peak) && peakText != "0.00000000";
+        }
+
+        // TagLib rounds gain to hundredths of a dB and may serialize the peak to six places.
+        var gain = file.Tag.ReplayGainTrackGain;
+        var peak = file.Tag.ReplayGainTrackPeak;
+        return double.IsFinite(gain) && double.IsFinite(peak) && peak > 0 &&
+            Math.Abs(gain - expected.GainDecibels) <= 0.0050001 && Math.Abs(peak - expected.Peak) <= 0.00000051;
+    }
+
+    private static Task<string?> ApplyReplayGainAsync(string ffmpeg, string path, CancellationToken ct) =>
+        ApplyReplayGainAsync(path, token => MediaDownloader.RunWithDiagnosticsAsync(ffmpeg, BuildReplayGainArguments(path), token), ct);
+
+    internal static async Task<string?> ApplyReplayGainAsync(string path, Func<CancellationToken, Task<string>> analyze, CancellationToken ct)
     {
         try
         {
-            var diagnostic = await MediaDownloader.RunWithDiagnosticsAsync(ffmpeg, BuildReplayGainArguments(path), ct);
+            ct.ThrowIfCancellationRequested();
+            var diagnostic = await analyze(ct);
+            ct.ThrowIfCancellationRequested();
             if (ParseReplayGain(diagnostic) is not { } gain) return NoReplayGain;
-            await EditAtomicFileAsync(path, file =>
+            await EditAtomicFileAsync(path, file => WriteReplayGainTag(file, gain.GainDecibels, gain.Peak), ct, verify: staging =>
             {
-                if (!WriteReplayGainTag(file, gain.GainDecibels, gain.Peak))
-                    throw new BiliException(NoReplayGain);
-            }, ct);
+                if (!ReplayGainMatches(staging, gain)) throw new BiliException(NoReplayGain);
+            });
             return null;
         }
         catch (Exception error) when (error is BiliException or IOException or UnauthorizedAccessException or Win32Exception or
-            TagLib.UnsupportedFormatException or TagLib.CorruptFileException)
+            TagLib.UnsupportedFormatException or TagLib.CorruptFileException or NotSupportedException or
+            InvalidOperationException or ArgumentException or FormatException)
         {
             ct.ThrowIfCancellationRequested();
             return NoReplayGain;
@@ -308,12 +332,13 @@ public static class LocalAudioToolbox
         ct.ThrowIfCancellationRequested();
         try
         {
+            var snapshot = FileIdentity.Capture(path);
             using var file = TagLib.File.Create(path, TagLib.ReadStyle.None);
             var tag = file.Tag;
             var cover = tag.Pictures.FirstOrDefault(picture => picture.Type == TagLib.PictureType.FrontCover)
                 ?? tag.Pictures.FirstOrDefault();
             return new LocalAudioTags(tag.Title ?? "", string.Join(" / ", tag.Performers), tag.Album ?? "",
-                cover?.Data is { Count: > 0 and <= MaximumCoverBytes } data ? data.Data : null);
+                cover?.Data is { Count: > 0 and <= MaximumCoverBytes } data ? data.Data : null) { Snapshot = snapshot };
         }
         catch (Exception error) when (error is TagLib.UnsupportedFormatException or TagLib.CorruptFileException)
         {
@@ -322,13 +347,14 @@ public static class LocalAudioToolbox
     }, ct);
 
     public static Task SaveTagsAsync(string path, string title, string artist, string album, string? coverPath = null,
-        CancellationToken ct = default) => Task.Run(async () =>
+        CancellationToken ct = default, FileIdentity? snapshot = null) => Task.Run(async () =>
     {
         var cover = coverPath == null ? null : await ReadCoverAsync(coverPath, ct);
         try
         {
-            await EditAtomicAsync(path, tag =>
+            await EditAtomicFileAsync(path, file =>
             {
+                var tag = file.Tag;
                 if (title != (tag.Title ?? "")) tag.Title = title.Trim();
                 if (artist != string.Join(" / ", tag.Performers))
                     tag.Performers = artist.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -340,7 +366,7 @@ public static class LocalAudioToolbox
                         ? tag.Pictures.Skip(1) : tag.Pictures.Where(picture => picture.Type != TagLib.PictureType.FrontCover);
                     tag.Pictures = [cover, .. otherPictures];
                 }
-            }, ct);
+            }, ct, snapshot);
         }
         catch (Exception error) when (error is TagLib.UnsupportedFormatException or TagLib.CorruptFileException)
         {
@@ -361,16 +387,24 @@ public static class LocalAudioToolbox
         return new TagLib.Picture(new TagLib.ByteVector(bytes)) { Type = TagLib.PictureType.FrontCover, MimeType = mime, Description = "Cover" };
     }
 
-    private static Task EditAtomicAsync(string path, Action<TagLib.Tag> edit, CancellationToken ct) =>
-        EditAtomicFileAsync(path, file => edit(file.Tag), ct);
+    private static FileIdentity VerifySnapshot(string path, FileIdentity? expected)
+    {
+        try
+        {
+            if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new BiliException("请选择音频文件本身。");
+            var current = FileIdentity.Capture(path);
+            if (expected == null || expected.Matches(current)) return current;
+        }
+        catch (FileNotFoundException) when (expected != null) { }
+        catch (DirectoryNotFoundException) when (expected != null) { }
+        throw new BiliException("音频文件已被更改或移动，请重新打开后再保存。");
+    }
 
-    private static async Task EditAtomicFileAsync(string path, Action<TagLib.File> edit, CancellationToken ct)
+    private static async Task EditAtomicFileAsync(string path, Action<TagLib.File> edit, CancellationToken ct,
+        FileIdentity? snapshot = null, Action<string>? verify = null)
     {
         var source = Path.GetFullPath(path);
-        if (File.GetAttributes(source).HasFlag(FileAttributes.ReparsePoint)) throw new BiliException("请选择音频文件本身。");
-        var original = new FileInfo(source);
-        var length = original.Length;
-        var modified = original.LastWriteTimeUtc;
+        var original = VerifySnapshot(source, snapshot);
         var staging = Path.Combine(Path.GetDirectoryName(source)!, $".audio-tags-{Guid.NewGuid():N}" + Path.GetExtension(source));
         try
         {
@@ -383,10 +417,10 @@ public static class LocalAudioToolbox
                 edit(file);
                 file.Save();
             }
+            // Some containers accept the setters but discard fields during Save.
+            verify?.Invoke(staging);
             ct.ThrowIfCancellationRequested();
-            original.Refresh();
-            if (original.Length != length || original.LastWriteTimeUtc != modified)
-                throw new BiliException("音频文件已被更改，请重新打开后再保存。");
+            VerifySnapshot(source, original);
             File.Replace(staging, source, null);
         }
         finally { LocalAudioUnlock.TryDelete(staging); }

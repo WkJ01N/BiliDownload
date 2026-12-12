@@ -36,13 +36,27 @@ public record MediaVariant(int Quality, string Label, int Height, string Codec, 
 public record StreamPart(string Key, string Url, string[] Backups);
 public record DownloadPlan(MediaVariant Variant, IReadOnlyList<StreamPart> Video, StreamPart? Audio);
 public enum DownloadState { Queued, Downloading, Merging, Paused, Completed, Failed, Canceled }
+public enum DownloadExtraStatus { NotRequested, Saved, Unavailable, Failed }
+public sealed record DownloadExtraResults(
+    DownloadExtraStatus LyricsFile = DownloadExtraStatus.NotRequested,
+    DownloadExtraStatus EmbeddedLyrics = DownloadExtraStatus.NotRequested,
+    DownloadExtraStatus Subtitles = DownloadExtraStatus.NotRequested,
+    DownloadExtraStatus Danmaku = DownloadExtraStatus.NotRequested)
+{
+    internal bool HasFailure => LyricsFile == DownloadExtraStatus.Failed || EmbeddedLyrics == DownloadExtraStatus.Failed ||
+        Subtitles == DownloadExtraStatus.Failed || Danmaku == DownloadExtraStatus.Failed;
+}
+
 public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Directory,
     DownloadState State = DownloadState.Queued, double Progress = 0, string Message = "等待下载",
     string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null,
-    string? OutputFileNameTemplate = null)
+    string? OutputFileNameTemplate = null, FileIdentity? FileIdentity = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DownloadExtraResults? Extras { get; init; }
 }
 public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg",
     bool DetectOnActivate = false, bool MonitorClipboard = true, string Theme = "Default",

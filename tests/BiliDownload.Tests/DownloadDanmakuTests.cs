@@ -43,6 +43,10 @@ public sealed class DownloadDanmakuTests
             Assert.Equal(CustomStem + extension, completed.FinalFileName);
             Assert.Equal(Path.Combine(root.FullName, CustomStem + extension), completed.FilePath);
             Assert.Equal(completed.FilePath, Assert.Single(store.Load()).FilePath);
+            Assert.Equal(new DownloadExtraResults(Subtitles: DownloadExtraStatus.Saved,
+                Danmaku: hasAss ? DownloadExtraStatus.Saved :
+                    lookupFailed ? DownloadExtraStatus.Failed : DownloadExtraStatus.Unavailable), completed.Extras);
+            Assert.Equal(completed.Extras, Assert.Single(store.Load()).Extras);
             Assert.Equal(VideoBytes, await File.ReadAllBytesAsync(completed.FilePath!));
             Assert.Equal(Srt, await File.ReadAllTextAsync(Path.ChangeExtension(completed.FilePath!, ".srt")));
             Assert.Empty(Directory.EnumerateFiles(root.FullName, "*.ass"));
@@ -92,6 +96,51 @@ public sealed class DownloadDanmakuTests
             Assert.Equal(0, requests.RequestCount);
             Assert.Empty(media.DanmakuRequests);
             Assert.Empty(Directory.EnumerateFiles(root.FullName));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task DeepCollectionKeepsVideoSubtitleAndAssTogetherAndSkipsConflictingSidecar()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-deep-");
+        try
+        {
+            var directory = Path.Combine(root.FullName, new string('d', 201 - root.FullName.Length));
+            var item = Video with { CollectionTitle = new string('集', 100) };
+            var destination = FileNaming.CollectionDirectory(directory, item);
+            Assert.Equal(directory, Path.GetDirectoryName(destination));
+            Assert.InRange(destination.Length, 203, 247);
+            Directory.CreateDirectory(destination);
+            var stem = new string('名', 100);
+            var existing = Path.Combine(destination, stem[..(259 - destination.Length - 1 - 4)] + ".ass");
+            await File.WriteAllTextAsync(existing, "原有弹幕");
+
+            var store = new TaskStore(Path.Combine(root.FullName, "data"));
+            await using var queue = new DownloadQueue(new TestMedia(Ass), store, Path.Combine(root.FullName, "cache"),
+                () => "", null, () => new(directory, DownloadVideoSubtitles: true, BiliDanmaku: BiliDanmakuFormat.Ass,
+                    AutoCollectionDirectory: true), new RecordingMuxer(), new MediaDownloader(new TestHttpHandler()),
+                (_, videos, _, output, _) =>
+                {
+                    File.Copy(Assert.Single(videos), output);
+                    return Task.CompletedTask;
+                }, checkFfmpeg: (_, _) => Task.CompletedTask);
+            var result = await WaitForResultAsync(queue, () => queue.AddAsync([item], 80, directory,
+                new Dictionary<string, string> { [item.Id] = stem + ".mp4" }));
+            Assert.True(result.State == DownloadState.Completed, result.Message);
+            Assert.Equal(destination, result.Directory);
+            Assert.EndsWith(" (1).mp4", result.FilePath);
+            Assert.Equal("原有弹幕", await File.ReadAllTextAsync(existing));
+            Assert.Equal(Srt, await File.ReadAllTextAsync(Path.ChangeExtension(result.FilePath!, ".srt")));
+            Assert.Equal(Ass, await File.ReadAllBytesAsync(Path.ChangeExtension(result.FilePath!, ".ass")));
+            Assert.Equal(4, Directory.GetFiles(destination).Length);
+            Assert.All(Directory.GetFiles(destination), path => Assert.True(path.Length < 260));
+            Assert.Equal(new DownloadExtraResults(Subtitles: DownloadExtraStatus.Saved, Danmaku: DownloadExtraStatus.Saved),
+                Assert.Single(store.Load()).Extras);
         }
         finally
         {
