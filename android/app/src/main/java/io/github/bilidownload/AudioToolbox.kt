@@ -14,8 +14,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 
 internal data class AudioFileSnapshot(val length: Long, val lastModified: Long?) {
@@ -25,6 +27,75 @@ internal data class AudioFileSnapshot(val length: Long, val lastModified: Long?)
 }
 
 internal data class LocalAudioTagEdit(val tags: LocalAudioTags, val snapshot: AudioFileSnapshot)
+
+// Some providers only commit changes when the last write descriptor closes.
+private fun verifyAudioDocument(expected: File, read: () -> InputStream) {
+    expected.inputStream().use { source ->
+        DataInputStream(read()).use { saved ->
+            val chunk = ByteArray(64 * 1024)
+            val actual = ByteArray(chunk.size)
+            while (true) {
+                val count = source.read(chunk)
+                if (count < 0) break
+                saved.readFully(actual, 0, count)
+                if ((0 until count).any { chunk[it] != actual[it] }) throw IOException("音频回读内容不一致。")
+            }
+            if (saved.read() != -1) throw IOException("音频回读长度不一致。")
+        }
+    }
+}
+
+internal suspend fun saveAudioTagDocument(
+    filesDir: File,
+    extension: String,
+    snapshot: AudioFileSnapshot,
+    prepare: suspend (original: File, edited: File) -> Unit,
+    write: suspend (source: File, beforeWrite: (AudioFileSnapshot) -> Unit) -> Unit,
+    read: () -> InputStream,
+) {
+    if (snapshot.length < 0) throw BiliException("此文件位置不支持安全地写入音频标签。")
+    // Reserve a durable location before changing the document. A full disk must not
+    // force a move out of an evictable cache after a failed restore.
+    val recovery = Files.createDirectories(File(filesDir, "audio-tag-recovery").toPath())
+    val work = Files.createTempDirectory(recovery, "tag-").toFile()
+    val original = File(work, "original.$extension")
+    val edited = File(work, "edited.$extension")
+    var keepOriginal = false
+    try {
+        prepare(original, edited)
+        snapshot.requireUnchanged(snapshot.copy(length = original.length()))
+        if (edited.length() == 0L) throw BiliException("未能生成完整音频文件。")
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            try {
+                write(edited) { current ->
+                    snapshot.requireUnchanged(current)
+                    keepOriginal = true
+                }
+                verifyAudioDocument(edited, read)
+                keepOriginal = false
+            } catch (failure: Exception) {
+                // A stale snapshot or rejected descriptor must never trigger a write.
+                if (!keepOriginal) throw failure
+                try {
+                    write(original) { }
+                    verifyAudioDocument(original, read)
+                    keepOriginal = false
+                } catch (restore: Exception) {
+                    throw BiliException("标签写入失败，无法确认原件已恢复。原件备份保存在 ${original.absolutePath}。").apply {
+                        addSuppressed(failure)
+                        addSuppressed(restore)
+                    }
+                }
+                throw BiliException("标签写入失败，已恢复原文件。")
+            }
+        }
+    } finally {
+        edited.delete()
+        if (!keepOriginal) original.delete()
+        work.delete() // Only removes an empty directory.
+    }
+}
 
 internal class AudioToolbox(private val context: Context) {
     private val resolver = context.contentResolver
@@ -123,20 +194,15 @@ internal class AudioToolbox(private val context: Context) {
         resolver.openFileDescriptor(uri, "r")?.use { snapshot.requireUnchanged(fileSnapshot(uri, it)) }
             ?: throw BiliException("无法读取音频文件。")
         val cover = coverUri?.let { readCover(it) }
-        val work = Files.createTempDirectory(context.cacheDir.toPath(), "audio-tags-").toFile()
-        try {
-            val original = File(work, "original.$extension")
-            val edited = File(work, "edited.$extension")
-            stageSource(uri, original)
-            edited.outputStream().use { copyMediaFile(original, it) }
-            AudioTags.writeLocal(edited, tags, cover)
-            ensureActive()
-            // A document provider may hold a seekable file on a different volume. Keep the original
-            // staged until the replacement is synced and restore it if writing fails.
-            withContext(NonCancellable) { replaceDocument(uri, original, edited, snapshot) }
-        } finally {
-            work.deleteRecursively()
-        }
+        saveAudioTagDocument(context.filesDir, extension, snapshot,
+            prepare = { original, edited ->
+                stageSource(uri, original, sync = true)
+                edited.outputStream().use { copyMediaFile(original, it) }
+                AudioTags.writeLocal(edited, tags, cover)
+            },
+            write = { source, beforeWrite -> writeDocument(uri, source, beforeWrite) },
+            read = { resolver.openInputStream(uri) ?: throw IOException("无法回读音频文件。") },
+        )
     }
 
     private fun fileSnapshot(uri: Uri, descriptor: ParcelFileDescriptor): AudioFileSnapshot {
@@ -151,36 +217,21 @@ internal class AudioToolbox(private val context: Context) {
         return AudioFileSnapshot(descriptor.statSize, lastModified)
     }
 
-    private suspend fun replaceDocument(uri: Uri, original: File, edited: File, snapshot: AudioFileSnapshot) {
+    private suspend fun writeDocument(uri: Uri, source: File, beforeWrite: (AudioFileSnapshot) -> Unit) {
         val descriptor = resolver.openFileDescriptor(uri, "rw") ?: throw BiliException("音频文件无法写入。")
         descriptor.use { fd ->
-            val current = fileSnapshot(uri, fd)
-            if (current.length < 0) throw BiliException("此文件位置不支持安全地写入音频标签。")
-            snapshot.requireUnchanged(current)
-            snapshot.requireUnchanged(current.copy(length = original.length()))
             ParcelFileDescriptor.AutoCloseOutputStream(fd.dup()).use { stream ->
                 val channel = stream.channel
                 channel.position(0)
-                try {
-                    copyMediaFile(edited, stream)
-                    channel.truncate(edited.length())
-                    stream.fd.sync()
-                } catch (_: Exception) {
-                    try {
-                        channel.position(0)
-                        copyMediaFile(original, stream)
-                        channel.truncate(original.length())
-                        stream.fd.sync()
-                    } catch (_: Exception) {
-                        throw BiliException("标签写入失败，文件恢复未完成，请检查存储位置。")
-                    }
-                    throw BiliException("标签写入失败，已恢复原文件。")
-                }
+                beforeWrite(fileSnapshot(uri, fd))
+                copyMediaFile(source, stream)
+                channel.truncate(source.length())
+                stream.fd.sync()
             }
         }
     }
 
-    private suspend fun stageSource(uri: Uri, file: File, checkedName: String? = null) {
+    private suspend fun stageSource(uri: Uri, file: File, checkedName: String? = null, sync: Boolean = false) {
         val coroutine = currentCoroutineContext()
         resolver.openInputStream(uri)?.use { source ->
             val buffer = ByteArray(64 * 1024)
@@ -200,6 +251,7 @@ internal class AudioToolbox(private val context: Context) {
                     target.write(buffer, 0, count)
                     count = source.read(buffer)
                 }
+                if (sync) target.fd.sync()
             }
         } ?: throw IOException("无法读取音频文件。")
     }

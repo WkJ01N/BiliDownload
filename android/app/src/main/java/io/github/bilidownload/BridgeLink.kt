@@ -91,6 +91,19 @@ internal fun bridgeItem(info: JSONObject, link: BridgeLink): MediaItem {
         externalPlatform = link.platform, externalSourceUrl = externalSource)
 }
 
+internal fun xBridgeError(code: String): BiliException = when (code) {
+    "SessionRequired", "SessionExpired", "VerifyAccount" -> BiliException("X 需要验证账号，请导入或更新自己的 X 会话后重试。", BiliErrorKind.XSession)
+    "Forbidden", "Protected" -> BiliException("当前账号无法访问此帖子。")
+    "Restricted" -> BiliException("X 暂时限制了请求，请稍后重试。")
+    "Deleted" -> BiliException("帖子已删除。")
+    "TrackChanged" -> BiliException("帖子附件已更改，请重新解析。", BiliErrorKind.TrackChanged)
+    "Network" -> BiliException("无法连接 X，请检查网络后重试。")
+    "InvalidProxy" -> BiliException("代理地址格式无效，请检查网络与代理设置。")
+    "NoFormat" -> BiliException("此附件没有可下载的格式。")
+    "Engine" -> BiliException("下载组件无法运行，请在设置中检查组件。", BiliErrorKind.XComponent)
+    else -> BiliException("X 帖子或附件不可用。")
+}
+
 internal fun bridgeError(platform: BridgePlatform, code: String): BiliException {
     val label = platform.label
     return when (code) {

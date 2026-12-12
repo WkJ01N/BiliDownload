@@ -2,11 +2,14 @@ package io.github.bilidownload
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,8 +20,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Collections
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One resolved NetEase Cloud Music catalog (song / album / playlist / artist). */
 @Immutable
@@ -36,6 +40,7 @@ enum class NeteaseSearchKind(internal val code: Int, internal val resultKey: Str
     Song(1, "songs", "songCount"),
     Album(10, "albums", "albumCount"),
     Playlist(1000, "playlists", "playlistCount"),
+    Artist(100, "artists", "artistCount"),
 }
 
 @Immutable
@@ -59,6 +64,41 @@ data class NeteaseSearchPage(
 @Immutable
 data class NeteaseDownload(val audio: File, val output: AudioOutput, val extension: String, val quality: Int)
 
+/** Each request keeps its own generation's map. A late response can only update that detached map. */
+internal class NeteaseCache<K, V>(private val capacity: Int) {
+    private var owner: Long? = null
+    private var entries = newEntries()
+
+    private fun newEntries(): MutableMap<K, V> = Collections.synchronizedMap(
+        object : LinkedHashMap<K, V>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > capacity
+        }
+    )
+
+    @Synchronized fun forGeneration(generation: Long): MutableMap<K, V> {
+        if (owner != null && owner != generation) entries = newEntries()
+        owner = generation
+        return entries
+    }
+
+    @Synchronized fun clear() {
+        owner = null
+        entries = newEntries()
+    }
+}
+
+internal fun neteaseTrackIds(playlist: JSONObject): List<Long> {
+    fun ids(key: String): List<Long> {
+        val rows = playlist.optJSONArray(key) ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.opt(index)
+            val id = if (row is JSONObject) row.opt("id") else row
+            id?.toString()?.toLongOrNull()?.takeIf { it > 0 }
+        }
+    }
+    return ids("trackIds").ifEmpty { ids("tracks") }
+}
+
 /**
  * NetEase Cloud Music HTTP client (research §C).
  *
@@ -68,8 +108,12 @@ data class NeteaseDownload(val audio: File, val output: AudioOutput, val extensi
  */
 class NeteaseClient(@Suppress("unused") private val context: Context, val session: Session) {
     private val anonymousCookie: String by lazy { NeteaseCookies.anonymous() }
-    private val songCache = ConcurrentHashMap<Long, SongInfo>()
-    private val urlCache = ConcurrentHashMap<UrlCacheKey, CachedUrl>()
+    private val songCache = NeteaseCache<Long, SongInfo>(1_024)
+    private val urlCache = NeteaseCache<UrlCacheKey, CachedUrl>(128)
+
+    private fun <K, V> requestContext(cache: NeteaseCache<K, V>) = synchronized(session) {
+        cache.forGeneration(session.generation) to cookieHeader()
+    }
 
     private data class UrlCacheKey(val songId: Long, val code: Int, val network: NetworkSettings)
 
@@ -175,8 +219,18 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         }
 
         private fun parseSearchCollection(row: JSONObject, kind: NeteaseSearchKind): NeteaseSearchCollection? {
-            val id = row.optLong("id").takeIf { it > 0 }?.toString() ?: return null
-            val title = row.str("name").ifBlank { return null }
+            val id = row.str("id").toLongOrNull()?.takeIf { it > 0 } ?: return null
+            val title = row.str("name").trim().ifBlank { return null }
+            if (kind == NeteaseSearchKind.Artist) {
+                val aliases = row.optJSONArray("alias")
+                val subtitle = (0 until (aliases?.length() ?: 0)).mapNotNull { index ->
+                    (aliases?.opt(index) as? String)?.trim()?.takeIf(String::isNotEmpty)
+                }.joinToString(" / ")
+                val cover = normalizeCover(row.str("picUrl").ifBlank { row.str("img1v1Url") })
+                val count = row.optLong("musicSize").takeIf { it > 0 } ?: row.optLong("trackCount")
+                return NeteaseSearchCollection(id.toString(), title, subtitle, cover,
+                    NeteaseLink.canonical(NeteaseKind.Artist, id), count.coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
+            }
             val isAlbum = kind == NeteaseSearchKind.Album
             val subtitle = if (isAlbum) {
                 artistNames(row.optJSONArray("artists")).joinToString("、")
@@ -185,8 +239,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             val cover = normalizeCover(row.str(if (isAlbum) "picUrl" else "coverImgUrl"))
             val trackCount = (if (isAlbum) row.optInt("size", row.optInt("trackCount")) else row.optInt("trackCount"))
                 .coerceAtLeast(0)
-            val path = if (isAlbum) "album" else "playlist"
-            return NeteaseSearchCollection(id, title, subtitle, cover, "https://music.163.com/$path?id=$id", trackCount)
+            val type = if (isAlbum) NeteaseKind.Album else NeteaseKind.Playlist
+            return NeteaseSearchCollection(id.toString(), title, subtitle, cover, NeteaseLink.canonical(type, id), trackCount)
         }
     }
 
@@ -209,12 +263,17 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
      * Throws [BiliException] with [BiliErrorKind.NeteaseSession] when the cookie is unusable.
      */
     suspend fun validateAndSave(header: String): AccountInfo {
+        val generation = session.generation
         val filtered = NeteaseCookies.header(header)
         val info = validate(filtered)
-        songCache.clear()
-        urlCache.clear()
-        session.save(filtered, info.username.orEmpty())
-        session.state = SessionState.Authenticated
+        withContext(Dispatchers.IO) {
+            synchronized(session) {
+                if (session.generation != generation) throw BiliException("登录状态已变化，请重试。")
+                session.save(filtered, info.username.orEmpty())
+                session.state = SessionState.Authenticated
+                clearCaches()
+            }
+        }
         return info
     }
 
@@ -231,8 +290,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
     /** Refresh the account state from the server (research §C.5 account endpoint). */
     suspend fun account(): AccountInfo = withContext(Dispatchers.IO) {
-        val generation = session.generation
-        val cookie = cookieHeader()
+        val (generation, cookie) = synchronized(session) { session.generation to cookieHeader() }
         if (!NeteaseCookies.hasAuth(cookie)) return@withContext AccountInfo(SessionState.Guest)
         val json = runCatching { accountJson(cookie) }.getOrElse {
             if (it is BiliException && it.kind == BiliErrorKind.NeteaseSession) session.expire(generation)
@@ -245,14 +303,13 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         }
         val profile = json.optJSONObject("profile")
         val nickname = profile?.str("nickname").orEmpty().ifBlank { account.str("nickname") }
-        if (nickname.isNotBlank()) session.updateProfile(nickname)
+        session.acceptNavigation(generation, true, nickname)
         AccountInfo(SessionState.Authenticated, nickname.takeIf { it.isNotBlank() })
     }
 
     fun logout() {
-        songCache.clear()
-        urlCache.clear()
         session.clear()
+        clearCaches()
     }
 
     fun clearCaches() {
@@ -324,8 +381,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         val playlist = json.optJSONObject("playlist") ?: throw BiliException(UNAVAILABLE)
         val collectionTitle = playlist.str("name").takeIf { it.isNotBlank() }
         val cover = normalizeCover(playlist.str("coverImgUrl"))
-        val ids = playlist.optJSONArray("trackIds").objects().mapNotNull { it.optLong("id", 0L).takeIf { value -> value > 0 } }
-            .ifEmpty { playlist.optJSONArray("tracks").objects().mapNotNull { it.optLong("id", 0L).takeIf { value -> value > 0 } } }
+        val ids = neteaseTrackIds(playlist)
         if (ids.isEmpty()) throw BiliException(NO_SONG)
         val byId = songDetails(ids).associateBy { it.song.songId }
         val infos = ids.mapNotNull { byId[it] }.filter { it.available }
@@ -370,18 +426,28 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
     private suspend fun songDetails(ids: List<Long>): List<SongInfo> {
         if (ids.isEmpty()) return emptyList()
-        val missing = ids.filter { !songCache.containsKey(it) }
+        val (cache, cookie) = requestContext(songCache)
+        // Playlists may be larger than the LRU. Keep this request's complete result separately.
+        val results = HashMap<Long, SongInfo>()
+        val missing = ids.distinct().filter { id ->
+            val cached = cache[id]
+            if (cached != null) results[id] = cached
+            cached == null
+        }
         for (chunk in missing.chunked(MAX_DETAIL_BATCH)) {
             val c = JSONArray()
             for (id in chunk) c.put(JSONObject().put("id", id))
-            val json = runCatching { weapi("v3/song/detail", linkedMapOf("c" to c.toString())) }
+            val json = runCatching { weapi("v3/song/detail", linkedMapOf("c" to c.toString()), cookie) }
                 .getOrElse {
-                    plainGet("https://music.163.com/api/v3/song/detail?c=" + BiliApi.encode(c.toString()))
+                    plainGet("https://music.163.com/api/v3/song/detail?c=" + BiliApi.encode(c.toString()), cookie)
                 }
             val songs = json.optJSONArray("songs") ?: json.optJSONArray("data")
-            for (song in songs.objects()) parseSong(song)?.let { songCache[it.song.songId] = it }
+            for (song in songs.objects()) parseSong(song)?.let {
+                results[it.song.songId] = it
+                cache[it.song.songId] = it
+            }
         }
-        return ids.mapNotNull { songCache[it] }
+        return ids.mapNotNull(results::get)
     }
 
     // ------------------------------------------------------------------------------------------
@@ -412,20 +478,24 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         var otherError: BiliException? = null
         var chosenLevel: NeteaseQuality.Level? = null
         var chosen: UrlResult? = null
+        val (cache, cookie) = requestContext(urlCache)
         for (level in NeteaseQuality.downgradeChain(requested)) {
             val cacheKey = UrlCacheKey(song.songId, level.code, BiliApplication.networkSettings.current)
-            cachedUrl(cacheKey)?.let { result ->
+            cache[cacheKey]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { cached ->
                 chosenLevel = level
-                chosen = result
+                chosen = cached.result
             }
             if (chosen != null) break
             onProgress(0.01f, "正在获取音频直链（${level.label}）…")
-            val probeResult = probe(song.songId, level)
+            val probeResult = probe(song.songId, level, cookie)
             val result = probeResult.result
             if (result != null && !result.url.isNullOrBlank()) {
                 chosenLevel = level
                 chosen = result
-                if (cacheKey.network === BiliApplication.networkSettings.current) rememberUrl(cacheKey, result)
+                if (cacheKey.network === BiliApplication.networkSettings.current) {
+                    val ttl = if (result.expi > 0) result.expi.coerceAtMost(URL_CACHE_MS / 1000) * 1000 else URL_CACHE_MS
+                    cache[cacheKey] = CachedUrl(result, System.currentTimeMillis() + ttl)
+                }
                 break
             }
             val error = probeResult.error
@@ -450,7 +520,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             size = urlResult.size,
             md5 = urlResult.md5
         )
-        downloadToFile(url, target, source, transfer, onProgress)
+        downloadToFile(url, target, source, transfer, onProgress, cookie)
         transfer?.finish()
         onProgress(0.9f, "正在校验音频…")
         var file = target
@@ -483,7 +553,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
     }
 
     /** eapi → weapi → plain GET chain for one quality level (short-circuits on first playable URL). */
-    private suspend fun probe(songId: Long, level: NeteaseQuality.Level): ProbeResult {
+    private suspend fun probe(songId: Long, level: NeteaseQuality.Level, cookie: String): ProbeResult {
         val ids = "[$songId]"
         val results = ArrayList<UrlResult>(3)
         val errors = ArrayList<Exception>(3)
@@ -502,21 +572,21 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             return parsed.takeIf { !it.url.isNullOrBlank() && !it.freeTrial }
         }
 
-        if (NeteaseCookies.hasAuth(cookieHeader())) {
+        if (NeteaseCookies.hasAuth(cookie)) {
             attempt {
                 eapi(
                     "/song/enhance/player/url/v1",
-                    linkedMapOf("ids" to ids, "level" to level.level, "encodeType" to encodeType(level))
+                    linkedMapOf("ids" to ids, "level" to level.level, "encodeType" to encodeType(level)), cookie
                 )
             }?.let { return ProbeResult(it, null, true) }
         }
         attempt {
-            weapi("song/enhance/player/url", linkedMapOf("ids" to ids, "br" to level.bitrate.toString()))
+            weapi("song/enhance/player/url", linkedMapOf("ids" to ids, "br" to level.bitrate.toString()), cookie)
         }?.let { return ProbeResult(it, null, true) }
         attempt {
             plainGet(
                 "https://music.163.com/api/song/enhance/player/url/v1?ids=" + BiliApi.encode(ids) +
-                    "&level=" + level.level + "&encodeType=" + encodeType(level)
+                    "&level=" + level.level + "&encodeType=" + encodeType(level), cookie
             )
         }?.let { return ProbeResult(it, null, true) }
 
@@ -524,7 +594,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             val first = results.firstOrNull { it.freeTrial } ?: results.first()
             val error = when {
                 first.freeTrial -> BiliException(TRIAL, BiliErrorKind.NeteaseVip)
-                !NeteaseCookies.hasAuth(cookieHeader()) -> BiliException(NEED_LOGIN, BiliErrorKind.NeteaseSession)
+                !NeteaseCookies.hasAuth(cookie) -> BiliException(NEED_LOGIN, BiliErrorKind.NeteaseSession)
                 first.fee == 1 || first.fee == 4 || first.fee == 8 -> BiliException(NEED_VIP, BiliErrorKind.NeteaseVip)
                 else -> BiliException(UNAVAILABLE)
             }
@@ -550,20 +620,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         else -> if (level.container == "audio/flac") ".flac" else ".mp3"
     }
 
-    private fun rememberUrl(key: UrlCacheKey, result: UrlResult) {
-        val ttl = if (result.expi > 0) (result.expi * 1000L).coerceAtMost(URL_CACHE_MS) else URL_CACHE_MS
-        urlCache[key] = CachedUrl(result, System.currentTimeMillis() + ttl)
-    }
-
-    private fun cachedUrl(key: UrlCacheKey): UrlResult? {
-        val cached = urlCache[key] ?: return null
-        if (cached.expiresAt <= System.currentTimeMillis()) {
-            urlCache.remove(key)
-            return null
-        }
-        return cached.result
-    }
-
     private fun readHead(file: File, count: Int): ByteArray = runCatching {
         file.inputStream().use { input ->
             val buffer = ByteArray(count)
@@ -577,7 +633,8 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         destination: File,
         source: NeteaseDownloadSource,
         transfer: DownloadTransfer?,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        cookie: String
     ) = downloadWithResume(
         url = url,
         destination = destination,
@@ -593,7 +650,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
                 conn.setRequestProperty("User-Agent", UA)
                 conn.setRequestProperty("Referer", REFERER)
                 if (isNeteaseHost(uri.host)) {
-                    val cookie = cookieHeader()
                     if (cookie.isNotBlank()) conn.setRequestProperty("Cookie", cookie)
                 }
                 conn.applyRealIp(network, uri)
@@ -614,10 +670,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         setRequestProperty("X-Forwarded-For", ip)
     }
 
-    internal fun clearNetworkCache() {
-        urlCache.clear()
-        songCache.clear()
-    }
+    internal fun clearNetworkCache() = clearCaches()
 
     // ------------------------------------------------------------------------------------------
     // HTTP plumbing (HttpURLConnection; research §C.1 headers)
@@ -632,8 +685,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
     ): HttpResponse = withContext(Dispatchers.IO) {
         val uri = URI(url)
         val network = BiliApplication.networkSettings.current
-        val connection = network.openConnection(uri)
-        try {
+        useNeteaseConnection(network.openConnection(uri)) { connection ->
             connection.requestMethod = method
             connection.connectTimeout = CONNECT_TIMEOUT
             connection.readTimeout = READ_TIMEOUT
@@ -655,8 +707,6 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.let { input -> input.bufferedReader(Charsets.UTF_8).use { it.readText() } }.orEmpty()
             HttpResponse(status, text, connection.contentType, connection.getHeaderField("Location"))
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -711,8 +761,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         return jsonOf(response, cookie)
     }
 
-    private suspend fun eapi(path: String, values: Map<String, Any?>): JSONObject {
-        val cookie = cookieHeader()
+    private suspend fun eapi(path: String, values: Map<String, Any?>, cookie: String): JSONObject {
         val data = JSONObject()
         for ((key, value) in values) data.put(key, value ?: JSONObject.NULL)
         data.put("header", JSONObject().apply {
@@ -1019,6 +1068,33 @@ internal suspend fun downloadWithResume(
     }
 }
 
+private suspend fun <T> useNeteaseConnection(
+    connection: HttpURLConnection,
+    consume: suspend (HttpURLConnection) -> T
+): T {
+    val coroutine = currentCoroutineContext()
+    val closed = AtomicBoolean()
+    fun disconnect() {
+        if (closed.compareAndSet(false, true)) runCatching { connection.disconnect() }
+    }
+    // A completion handler runs too late when this coroutine is blocked in responseCode or read().
+    val monitor = CoroutineScope(coroutine).launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+        try { awaitCancellation() } finally { disconnect() }
+    }
+    try {
+        coroutine.ensureActive()
+        val result = consume(connection)
+        coroutine.ensureActive()
+        return result
+    } catch (e: IOException) {
+        coroutine.ensureActive()
+        throw e
+    } finally {
+        disconnect()
+        monitor.cancel()
+    }
+}
+
 private suspend fun downloadPart(
     url: String,
     partial: File,
@@ -1046,28 +1122,21 @@ private suspend fun downloadPart(
     if (offset == 0L) checkpoint = null
 
     var currentUrl = if (upgradeToHttps) upgradeMediaUrlToHttps(url) else url
-    var connection: HttpURLConnection? = null
-    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-        runCatching { connection?.disconnect() }
-    }
-    try {
-        var status = 0
-        for (hop in 0 until 5) {
-            currentCoroutineContext().ensureActive()
-            val uri = URI(currentUrl)
-            val conn = openConnection(uri)
-            connection = conn
+    for (hop in 0 until 5) {
+        currentCoroutineContext().ensureActive()
+        val uri = URI(currentUrl)
+        val result = useNeteaseConnection(openConnection(uri)) { conn ->
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("Accept-Encoding", "identity")
             if (offset > 0) {
                 conn.setRequestProperty("Range", "bytes=$offset-")
                 val ifRange = checkpoint?.etag ?: checkpoint?.modified
                 if (!ifRange.isNullOrBlank()) conn.setRequestProperty("If-Range", ifRange)
             }
-            status = conn.responseCode
-            if (status in 301..308) {
+            val status = conn.responseCode
+            currentCoroutineContext().ensureActive()
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                 val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                connection = null
                 if (location.isNullOrBlank()) {
                     throw BiliException("音频下载失败（HTTP $status），请稍后重试。", BiliErrorKind.RequestRestricted, status)
                 }
@@ -1077,88 +1146,99 @@ private suspend fun downloadPart(
                     throw BiliException("音频下载跳转到不支持的地址。", BiliErrorKind.RequestRestricted)
                 }
                 currentUrl = if (upgradeToHttps) upgradeMediaUrlToHttps(resolved.toString()) else resolved.toString()
-                continue
-            }
-            break
+                null
+            } else receivePart(conn, status, offset, checkpoint, partial, metadata, source, transfer, onProgress)
         }
-        val active = connection ?: throw BiliException("音频下载重定向次数过多，请稍后重试。", BiliErrorKind.RequestRestricted)
-        if (status == 416 && offset > 0) return NeteasePartResult.Reset
-        if (status != 200 && status != 206) {
-            throw BiliException("音频下载失败（HTTP $status），请稍后重试。", BiliErrorKind.RequestRestricted, status)
-        }
-        val encoding = active.contentEncoding?.trim()
-        if (!encoding.isNullOrEmpty() && !encoding.equals("identity", ignoreCase = true)) {
-            throw BiliException("音频下载格式异常，请稍后重试。", BiliErrorKind.RequestRestricted)
-        }
+        if (result != null) return result
+    }
+    throw BiliException("音频下载重定向次数过多，请稍后重试。", BiliErrorKind.RequestRestricted)
+}
 
-        var tag = parseStrongEtag(active.getHeaderField("ETag"))
-        var modified = active.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-        var expectedLength = active.contentLengthLong.takeIf { it >= 0 }
-        var total = expectedLength
-        if (status == 206) {
-            val range = parseContentRangeHeader(active.getHeaderField("Content-Range"))
-                ?: return NeteasePartResult.Reset
-            if (range.start != offset || (expectedLength != null && expectedLength != range.end - range.start + 1)) {
-                return NeteasePartResult.Reset
-            }
-            val prevTotal = checkpoint?.total
-            val prevTag = checkpoint?.etag
-            val prevModified = checkpoint?.modified
-            if ((prevTotal != null && prevTotal != range.total) ||
-                (prevTag != null && tag != null && prevTag != tag) ||
-                (prevTag == null && prevModified != null && modified != null && prevModified != modified)
-            ) {
-                return NeteasePartResult.Reset
-            }
-            expectedLength = range.end - range.start + 1
-            total = range.total
-            if (tag == null) tag = prevTag
-            if (modified == null) modified = prevModified
-        } else {
-            offset = 0L
+private suspend fun receivePart(
+    active: HttpURLConnection,
+    status: Int,
+    requestedOffset: Long,
+    checkpoint: NeteaseDownloadCheckpoint?,
+    partial: File,
+    metadata: File,
+    source: NeteaseDownloadSource,
+    transfer: DownloadTransfer?,
+    onProgress: (Float, String) -> Unit
+): NeteasePartResult {
+    val offset = if (status == 200) 0L else requestedOffset
+    if (status == 416 && offset > 0) return NeteasePartResult.Reset
+    if (status != 200 && status != 206) {
+        throw BiliException("音频下载失败（HTTP $status），请稍后重试。", BiliErrorKind.RequestRestricted, status)
+    }
+    val encoding = active.contentEncoding?.trim()
+    if (!encoding.isNullOrEmpty() && !encoding.equals("identity", ignoreCase = true)) {
+        throw BiliException("音频下载格式异常，请稍后重试。", BiliErrorKind.RequestRestricted)
+    }
+
+    var tag = parseStrongEtag(active.getHeaderField("ETag"))
+    var modified = active.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+    var expectedLength = active.contentLengthLong.takeIf { it >= 0 }
+    var total = expectedLength
+    if (status == 206) {
+        val range = parseContentRangeHeader(active.getHeaderField("Content-Range"))
+            ?: return NeteasePartResult.Reset
+        if (range.start != offset || (expectedLength != null && expectedLength != range.end - range.start + 1)) {
+            return NeteasePartResult.Reset
         }
+        val prevTotal = checkpoint?.total
+        val prevTag = checkpoint?.etag
+        val prevModified = checkpoint?.modified
+        if ((prevTotal != null && prevTotal != range.total) ||
+            (prevTag != null && tag != null && prevTag != tag) ||
+            (prevTag == null && prevModified != null && modified != null && prevModified != modified)
+        ) {
+            return NeteasePartResult.Reset
+        }
+        expectedLength = range.end - range.start + 1
+        total = range.total
+        if (tag == null) tag = prevTag
+        if (modified == null) modified = prevModified
+    }
 
-        if (offset == 0L) metadata.delete()
-        val updated = NeteaseDownloadCheckpoint(source, tag, modified, total)
-        if (offset == 0L || updated != checkpoint) saveDownloadCheckpoint(metadata, updated)
+    val updated = NeteaseDownloadCheckpoint(source, tag, modified, total)
 
-        val etaSize = total ?: source.size.takeIf { it > 0 } ?: -1L
-        var received = 0L
-        var lastEmit = 0L
-        transfer?.report(0, (etaSize - offset).takeIf { etaSize > 0 && it >= 0 })
-        active.inputStream.use { input ->
-            FileOutputStream(partial, offset > 0).use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer, 0, transfer?.readSize(buffer.size) ?: buffer.size)
-                    if (count < 0) break
-                    received += count
-                    if (expectedLength != null && received > expectedLength) {
-                        throw IOException("收到的音频长度与服务器声明不符。")
-                    }
-                    transfer?.pace(count)
-                    output.write(buffer, 0, count)
-                    val copied = offset + received
-                    transfer?.report(count.toLong(), (etaSize - copied).takeIf { etaSize > 0 && it >= 0 })
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmit >= 200L && total != null && total > 0 && copied < total) {
-                        lastEmit = now
-                        val fraction = (copied.toFloat() / total).coerceIn(0f, 1f)
-                        onProgress(0.05f + 0.8f * fraction, "正在下载…")
-                    }
+    val etaSize = total ?: source.size.takeIf { it > 0 } ?: -1L
+    var received = 0L
+    var lastEmit = 0L
+    transfer?.report(0, (etaSize - offset).takeIf { etaSize > 0 && it >= 0 })
+    active.inputStream.use { input ->
+        currentCoroutineContext().ensureActive()
+        FileOutputStream(partial, offset > 0).use { output ->
+            // A rejected Range request can return a different file. Never pair its metadata
+            // with the old bytes if opening the replacement stream or truncation fails.
+            if (offset == 0L || updated != checkpoint) saveDownloadCheckpoint(metadata, updated)
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer, 0, transfer?.readSize(buffer.size) ?: buffer.size)
+                if (count < 0) break
+                received += count
+                if (expectedLength != null && received > expectedLength) {
+                    throw IOException("收到的音频长度与服务器声明不符。")
+                }
+                transfer?.pace(count)
+                output.write(buffer, 0, count)
+                val copied = offset + received
+                transfer?.report(count.toLong(), (etaSize - copied).takeIf { etaSize > 0 && it >= 0 })
+                val now = System.currentTimeMillis()
+                if (now - lastEmit >= 200L && total != null && total > 0 && copied < total) {
+                    lastEmit = now
+                    val fraction = (copied.toFloat() / total).coerceIn(0f, 1f)
+                    onProgress(0.05f + 0.8f * fraction, "正在下载…")
                 }
             }
         }
-        if (expectedLength != null && received != expectedLength) {
-            throw IOException("音频下载意外中断。")
-        }
-        if (received == 0L) {
-            throw BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted)
-        }
-        return if (total != null && offset + received < total) NeteasePartResult.Continue else NeteasePartResult.Complete
-    } finally {
-        cancelHandle?.dispose()
-        runCatching { connection?.disconnect() }
     }
+    if (expectedLength != null && received != expectedLength) {
+        throw IOException("音频下载意外中断。")
+    }
+    if (received == 0L) {
+        throw BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted)
+    }
+    return if (total != null && offset + received < total) NeteasePartResult.Continue else NeteasePartResult.Complete
 }

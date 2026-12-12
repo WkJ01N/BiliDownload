@@ -27,7 +27,10 @@ internal enum class BiliDanmakuFormat(val setting: String, val label: String) {
     Off("off", "关闭"),
     Xml("xml", "外挂 XML 文件"),
     Ass("ass", "外挂 ASS 字幕文件"),
-    EmbedMkv("embed_mkv", "内嵌弹幕（MKV，可开关）");
+    EmbedMkv("embed_mkv", "内嵌弹幕（MKV，可开关）"),
+    BurnMp4("burn_mp4", "烧录弹幕（MP4，Windows）");
+
+    val androidFormat: BiliDanmakuFormat get() = if (this == BurnMp4) EmbedMkv else this
 
     companion object {
         fun fromSetting(value: String?): BiliDanmakuFormat = entries.firstOrNull { it.setting == value } ?: Off
@@ -65,7 +68,7 @@ internal suspend fun BiliApi.getDanmaku(item: MediaItem, format: BiliDanmakuForm
             BiliDanmakuFormat.Off -> null
             BiliDanmakuFormat.Xml -> xml.takeIf { BiliDanmaku.isXml(it, check) }
                 ?.let { MediaSidecar(SidecarFormat.DanmakuXml, it) }
-            BiliDanmakuFormat.Ass, BiliDanmakuFormat.EmbedMkv -> BiliDanmaku.toAss(xml, check)
+            BiliDanmakuFormat.Ass, BiliDanmakuFormat.EmbedMkv, BiliDanmakuFormat.BurnMp4 -> BiliDanmaku.toAss(xml, check)
                 ?.let { MediaSidecar(SidecarFormat.DanmakuAss, it) }
         }
     }

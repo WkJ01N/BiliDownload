@@ -51,6 +51,8 @@ enum class CoverDecodeSize(val maxWidthPx: Int, val maxHeightPx: Int) {
     Banner(760, 440),
 }
 
+private const val MAX_COVER_PIXELS = 1_048_576L
+
 internal fun computeCoverSampleSize(
     srcWidth: Int,
     srcHeight: Int,
@@ -58,11 +60,15 @@ internal fun computeCoverSampleSize(
     reqHeight: Int,
 ): Int {
     if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
-    var sample = 1
+    var sample = 1L
     while ((srcWidth / (sample * 2)) >= reqWidth && (srcHeight / (sample * 2)) >= reqHeight) {
         sample *= 2
     }
-    return sample.coerceAtLeast(1)
+    // A very wide or tall cover can reach the requested short side before it is safe to decode.
+    while (((srcWidth + sample - 1) / sample) * ((srcHeight + sample - 1) / sample) > MAX_COVER_PIXELS) {
+        sample *= 2
+    }
+    return sample.toInt()
 }
 
 internal fun coverCacheKey(url: String, decodeSize: CoverDecodeSize): String = "${decodeSize.name}|$url"
@@ -119,6 +125,7 @@ private object CoverCache {
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val sample = computeCoverSampleSize(
             srcWidth = bounds.outWidth,
             srcHeight = bounds.outHeight,
@@ -173,7 +180,7 @@ private object CoverCache {
                     fetchLimiter.withPermit {
                         memory.get(key)?.let { return@withPermit it }
                         val file = diskFileFor(url)
-                        val bytes = if (file != null && file.isFile && file.length() > 0L) {
+                        val bytes = if (file != null && file.isFile && file.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()) {
                             runCatching {
                                 file.setLastModified(System.currentTimeMillis())
                                 file.readBytes()
@@ -183,13 +190,14 @@ private object CoverCache {
                         } ?: downloadRawBytes(url)?.also { downloaded ->
                             if (file != null && downloaded.isNotEmpty()) {
                                 runCatching {
-                                    val tmp = File(file.parentFile, "${file.name}.tmp")
-                                    tmp.writeBytes(downloaded)
-                                    if (!tmp.renameTo(file)) {
-                                        file.writeBytes(downloaded)
+                                    // Thumb and banner loads for the same URL can finish concurrently.
+                                    val tmp = File.createTempFile("cover-", ".tmp", file.parentFile)
+                                    try {
+                                        tmp.writeBytes(downloaded)
+                                        if (tmp.renameTo(file)) schedulePruneIfNeeded()
+                                    } finally {
                                         tmp.delete()
                                     }
-                                    schedulePruneIfNeeded()
                                 }
                             }
                         } ?: return@withPermit null

@@ -1,7 +1,9 @@
 package io.github.bilidownload
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +53,16 @@ class CompletedFileProbeTest {
         }
 
         assertEquals(CompletedFileState.Available, probe.check(uri))
+    }
+
+    @Test
+    fun unsupportedProviderIsUnknownButCoroutineCancellationPropagates() {
+        val location = "content://provider/document/42"
+        val unsupported = CompletedFileProbe { throw UnsupportedOperationException() }
+        val canceled = CompletedFileProbe { throw CancellationException("probe canceled") }
+
+        assertEquals(CompletedFileState.Unknown, runBlocking { unsupported.check(location) })
+        assertThrows(CancellationException::class.java) { runBlocking { canceled.check(location) } }
     }
 
     @Test

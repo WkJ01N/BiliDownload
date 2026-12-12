@@ -1,8 +1,10 @@
 package io.github.bilidownload
 
 import com.google.gson.Gson
+import io.github.bilidownload.ui.screens.importPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,8 +31,19 @@ class PortableBackupTest {
         }
     """.trimIndent()
 
+    private val v2Json = crossPlatformJson.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2")
+        .replace("\"settings\": {", """
+            "settings": {
+              "ui": {
+                "autoJumpToQueueOnDownload": false, "autoJumpToCompletedOnFinish": true,
+                "showSettingDescriptions": true, "showHomeQuickFab": false
+              },
+        """.trimIndent())
+
     @Test fun windowsFixtureRoundTripsWithAllFields() {
         val any = read(crossPlatformJson)
+        assertEquals(1, any.schemaVersion)
+        assertNull(any.settings.ui)
         with(any.settings) {
             assertEquals("Dark", theme)
             assertEquals("Jade", accentColor)
@@ -51,17 +64,73 @@ class PortableBackupTest {
         assertEquals(encoded, encode(read("\ufeff$encoded")))
     }
 
-    @Test fun embeddedDanmakuRoundTripsAndWindowsBurnInUsesMkv() {
+    @Test fun v2ExportsAllUiPreferencesAndExplicitV1OmitsOnlyUi() {
+        val backup = read(v2Json)
+        assertEquals(2, backup.schemaVersion)
+        assertEquals(PortableUiSettings(false, true, true, false), backup.settings.ui)
+        val encoded = encode(backup)
+        assertTrue(encoded.contains("\"schemaVersion\":2"))
+        assertTrue(encoded.contains("\"autoJumpToQueueOnDownload\":false"))
+        assertTrue(encoded.contains("\"autoJumpToCompletedOnFinish\":true"))
+        assertTrue(encoded.contains("\"showSettingDescriptions\":true"))
+        assertTrue(encoded.contains("\"showHomeQuickFab\":false"))
+        assertEquals(backup.settings.ui, read(encoded).settings.ui)
+        assertEquals(encoded, encode(read(encoded)))
+
+        val v1 = encode(backup, 1)
+        assertFalse(v1.contains("\"ui\""))
+        assertEquals(encode(read(crossPlatformJson)), v1)
+        assertNull(read(v1).settings.ui)
+        val restored = read(v1).settings.copy(ui = PortableUiSettings(true, false, false, true))
+        val fromDevice = PortableBackup.create(restored, emptyList())
+        assertEquals(restored.ui, read(encode(fromDevice)).settings.ui)
+        assertEquals(2, fromDevice.schemaVersion)
+    }
+
+    @Test fun uiIsStrictlyVersionedAndRequiresFourBooleans() {
+        for (bad in listOf(
+            v2Json.replace("\"schemaVersion\": 2", "\"schemaVersion\": 1"),
+            v2Json.replace("\"schemaVersion\": 2", "\"schemaVersion\": 3"),
+            v2Json.replace("\"autoJumpToQueueOnDownload\": false,", ""),
+            v2Json.replace("\"ui\": {", "\"ui\": {\"unknown\": false,"),
+            v2Json.replace("\"ui\": {", "\"ui\": {\"showHomeQuickFab\": false,"),
+            v2Json.replace("\"showHomeQuickFab\": false", "\"showHomeQuickFab\": 0"),
+            v2Json.replace("\"showSettingDescriptions\": true", "\"showSettingDescriptions\": \"true\""),
+        )) assertThrows(IllegalArgumentException::class.java) { read(bad) }
+        assertThrows(IllegalArgumentException::class.java) { encode(read(crossPlatformJson), 2) }
+        assertThrows(IllegalArgumentException::class.java) { encode(read(v2Json), 3) }
+    }
+
+    @Test fun importPreviewShowsNormalizedNetworkChangesOnly() {
+        val current = NetworkSettings.validate(ProxyMode.System, "", "")
+        val changed = read(v2Json.replace("http://proxy.example:8080", "  SOCKS5H://Proxy.Example/ ")).settings.network
+        val text = requireNotNull(changed.importPreview(current))
+        assertTrue(text.contains("自定义代理"))
+        assertTrue(text.contains("socks5h://proxy.example:1080"))
+        assertTrue(text.contains("114.114.114.114"))
+        val same = NetworkSettings.validate(ProxyMode.Custom, "socks5h://proxy.example:1080", "114.114.114.114")
+        assertNull(changed.importPreview(same))
+        assertTrue(requireNotNull(current.importPreview(changed)).contains("跟随系统"))
+    }
+
+    @Test fun windowsBurnInSurvivesStorageAndBothBackupVersionsButDownloadsUseMkv() {
         val mkv = read(crossPlatformJson.replace("\"Ass\"", "\"EmbedMkv\""))
         assertEquals(BiliDanmakuFormat.EmbedMkv, mkv.settings.biliDanmaku)
         val reexported = encode(mkv)
         assertTrue(reexported.contains("\"biliDanmaku\":\"EmbedMkv\""))
         assertEquals(BiliDanmakuFormat.EmbedMkv, read(reexported).settings.biliDanmaku)
 
-        val burnIn = read(crossPlatformJson.replace("\"Ass\"", "\"BurnMp4\""))
-        assertEquals(BiliDanmakuFormat.EmbedMkv, burnIn.settings.biliDanmaku)
-        assertEquals(mkv.pending, burnIn.pending)
-        assertEquals(reexported, encode(burnIn))
+        for (json in listOf(crossPlatformJson, v2Json)) {
+            val burnIn = read(json.replace("\"Ass\"", "\"BurnMp4\""))
+            val saved = BiliDanmakuFormat.fromSetting(burnIn.settings.biliDanmaku.setting)
+            assertEquals(BiliDanmakuFormat.BurnMp4, saved)
+            assertEquals(BiliDanmakuFormat.EmbedMkv, saved.androidFormat)
+            assertEquals(mkv.pending, burnIn.pending)
+            val exported = encode(PortableBackup.create(burnIn.settings.copy(biliDanmaku = saved), emptyList()))
+            assertTrue(exported.contains("\"biliDanmaku\":\"BurnMp4\""))
+            assertEquals(saved, read(exported).settings.biliDanmaku)
+            assertEquals(saved, read(encode(burnIn, 1)).settings.biliDanmaku)
+        }
     }
 
     @Test fun exportOmitsTaskMetadataTrackingAndCanceledEntries() {
@@ -168,7 +237,7 @@ class PortableBackupTest {
 
     private fun read(text: String): PortableBackupData = PortableBackup.read(text.byteInputStream())
 
-    private fun encode(data: PortableBackupData): String = ByteArrayOutputStream().apply {
-        PortableBackup.write(this, data)
+    private fun encode(data: PortableBackupData, version: Int = data.schemaVersion): String = ByteArrayOutputStream().apply {
+        PortableBackup.write(this, data, version)
     }.toString("UTF-8")
 }

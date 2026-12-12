@@ -58,7 +58,7 @@ data class SaltExtendedColors(
     val infoBg: Color,
 )
 
-private fun radixScheme(dark: Boolean, scale: String): ColorScheme {
+internal fun radixScheme(dark: Boolean, scale: String): ColorScheme {
     return if (!dark) when (scale) {
         "blue" -> lightColorScheme(
         primary = Color(0xFF0090FF),
@@ -249,7 +249,7 @@ private fun radixScheme(dark: Boolean, scale: String): ColorScheme {
         surfaceContainerHighest = Color(0xFF2B292D),
         surfaceContainerLow = Color(0xFF232225),
         surfaceContainerLowest = Color(0xFF1A191B),
-        scrim = Color(0xFFEEEEF0),
+        scrim = Color(0xFF000000),
         )
         "jade" -> darkColorScheme(
         primary = Color(0xFF29A383),
@@ -287,11 +287,11 @@ private fun radixScheme(dark: Boolean, scale: String): ColorScheme {
         surfaceContainerHighest = Color(0xFF2B292D),
         surfaceContainerLow = Color(0xFF232225),
         surfaceContainerLowest = Color(0xFF1A191B),
-        scrim = Color(0xFFEEEEF0),
+        scrim = Color(0xFF000000),
         )
         "amber" -> darkColorScheme(
         primary = Color(0xFFFFC53D),
-        onPrimary = Color(0xFFEEEEF0),
+        onPrimary = Color(0xFF211F26),
         primaryContainer = Color(0xFF3F2700),
         onPrimaryContainer = Color(0xFFFFCA16),
         inversePrimary = Color(0xFFFFCA16),
@@ -325,7 +325,7 @@ private fun radixScheme(dark: Boolean, scale: String): ColorScheme {
         surfaceContainerHighest = Color(0xFF2B292D),
         surfaceContainerLow = Color(0xFF232225),
         surfaceContainerLowest = Color(0xFF1A191B),
-        scrim = Color(0xFFEEEEF0),
+        scrim = Color(0xFF000000),
         )
         else -> darkColorScheme(
         primary = Color(0xFFD6409F),
@@ -363,7 +363,7 @@ private fun radixScheme(dark: Boolean, scale: String): ColorScheme {
         surfaceContainerHighest = Color(0xFF2B292D),
         surfaceContainerLow = Color(0xFF232225),
         surfaceContainerLowest = Color(0xFF1A191B),
-        scrim = Color(0xFFEEEEF0),
+        scrim = Color(0xFF000000),
         )
     }
 }
@@ -494,6 +494,7 @@ private val saltShapes = Shapes(
             base.copy(
                 background = if (dark) Color(0xFF121113) else Color(0xFFF2EFF3),
                 surface = if (dark) Color(0xFF1A191B) else Color(0xFFFDFCFD),
+                scrim = if (dark) Color.Black else base.scrim,
             )
         } else radixScheme(dark, scale)
     }

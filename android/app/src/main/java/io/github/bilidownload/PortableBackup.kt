@@ -15,6 +15,13 @@ import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 
+internal data class PortableUiSettings(
+    val autoJumpToQueueOnDownload: Boolean,
+    val autoJumpToCompletedOnFinish: Boolean,
+    val showSettingDescriptions: Boolean,
+    val showHomeQuickFab: Boolean,
+)
+
 internal data class PortableSettings(
     val theme: String,
     val accentColor: String,
@@ -30,16 +37,20 @@ internal data class PortableSettings(
     val biliDanmaku: BiliDanmakuFormat,
     val concurrentDownloads: Int,
     val taskSpeedLimitKbPerSecond: Int,
+    // v1 leaves the device's existing UI preferences untouched.
+    val ui: PortableUiSettings? = null,
 )
 
 internal data class PortableBackupData(
     val settings: PortableSettings,
     val pending: List<String>,
     val completed: List<String>,
-)
+) {
+    val schemaVersion: Int get() = if (settings.ui == null) 1 else 2
+}
 
 internal object PortableBackup {
-    private const val version = 1
+    private const val versionError = "此配置与清单文件的版本不受支持。"
     private const val textBytes = 1024 * 1024
     private const val backupBytes = 5 * 1024 * 1024
     private const val textLinks = 100
@@ -102,7 +113,8 @@ internal object PortableBackup {
         ), pending.toList(), completed.toList())
     }
 
-    fun write(output: OutputStream, data: PortableBackupData) {
+    fun write(output: OutputStream, data: PortableBackupData, schemaVersion: Int = data.schemaVersion) {
+        require(schemaVersion in 1..2) { versionError }
         val preferences = data.settings
         val settings = JsonObject().apply {
             addProperty("theme", preferences.theme)
@@ -125,11 +137,20 @@ internal object PortableBackup {
                 addProperty("concurrentDownloads", preferences.concurrentDownloads)
                 addProperty("taskSpeedLimitKbPerSecond", preferences.taskSpeedLimitKbPerSecond)
             })
+            if (schemaVersion == 2) {
+                val ui = requireNotNull(preferences.ui) { formatError }
+                add("ui", JsonObject().apply {
+                    addProperty("autoJumpToQueueOnDownload", ui.autoJumpToQueueOnDownload)
+                    addProperty("autoJumpToCompletedOnFinish", ui.autoJumpToCompletedOnFinish)
+                    addProperty("showSettingDescriptions", ui.showSettingDescriptions)
+                    addProperty("showHomeQuickFab", ui.showHomeQuickFab)
+                })
+            }
         }
         // Public URLs and allowed preferences are the only data the writer receives.
-        readSettings(settings)
+        readSettings(settings, schemaVersion)
         val root = JsonObject().apply {
-            addProperty("schemaVersion", version)
+            addProperty("schemaVersion", schemaVersion)
             add("settings", settings)
             add("links", JsonObject().apply {
                 add("pending", writeLinks(data.pending))
@@ -144,15 +165,28 @@ internal object PortableBackup {
         val root = readJson(bytes)
         require(root.isJsonObject) { formatError }
         val manifest = root.asJsonObject
-        require(manifest.integer("schemaVersion") == version) { "此配置与清单文件的版本不受支持。" }
+        val version = manifest.integer("schemaVersion")
+        require(version in 1..2) { versionError }
         manifest.requireFields("schemaVersion", "settings", "links")
-        val settings = readSettings(manifest.objectField("settings"))
+        val settings = readSettings(manifest.objectField("settings"), version)
         val links = manifest.objectField("links").requireFields("pending", "completed")
         return PortableBackupData(settings, readLinks(links, "pending"), readLinks(links, "completed"))
     }
 
-    private fun readSettings(settings: JsonObject): PortableSettings {
-        settings.requireFields("theme", "accentColor", "listDensity", "fileNameTemplate", "network", "downloads")
+    private fun readSettings(settings: JsonObject, version: Int): PortableSettings {
+        val fields = setOf("theme", "accentColor", "listDensity", "fileNameTemplate", "network", "downloads")
+        require(settings.keySet() == if (version == 2) fields + "ui" else fields) { formatError }
+        val ui = if (version == 2) {
+            val values = settings.objectField("ui").requireFields(
+                "autoJumpToQueueOnDownload", "autoJumpToCompletedOnFinish", "showSettingDescriptions", "showHomeQuickFab",
+            )
+            PortableUiSettings(
+                autoJumpToQueueOnDownload = values.boolean("autoJumpToQueueOnDownload"),
+                autoJumpToCompletedOnFinish = values.boolean("autoJumpToCompletedOnFinish"),
+                showSettingDescriptions = values.boolean("showSettingDescriptions"),
+                showHomeQuickFab = values.boolean("showHomeQuickFab"),
+            )
+        } else null
         val theme = settings.string("theme").also { require(it in themes) { formatError } }
         val accent = settings.string("accentColor").also { require(it in accents) { formatError } }
         val density = settings.string("listDensity").also { require(it in densities) { formatError } }
@@ -172,14 +206,13 @@ internal object PortableBackup {
             "embedNeteaseLyrics", "downloadVideoSubtitles", "biliDanmaku", "concurrentDownloads", "taskSpeedLimitKbPerSecond",
         )
         val formatName = downloads.string("biliDanmaku")
-        val danmaku = if (formatName == "BurnMp4") BiliDanmakuFormat.EmbedMkv
-        else BiliDanmakuFormat.entries.firstOrNull { it.wireName() == formatName } ?: invalid()
+        val danmaku = BiliDanmakuFormat.entries.firstOrNull { it.wireName() == formatName } ?: invalid()
         val count = downloads.integer("concurrentDownloads").also { require(it in 1..4) { formatError } }
         val speed = downloads.integer("taskSpeedLimitKbPerSecond").also { require(it >= 0) { formatError } }
         return PortableSettings(theme, accent, density, template, networkSettings,
             downloads.boolean("expandRelatedItems"), downloads.boolean("autoCollectionDirectory"),
             downloads.boolean("xSortByType"), downloads.boolean("saveNeteaseLyrics"),
-            downloads.boolean("embedNeteaseLyrics"), downloads.boolean("downloadVideoSubtitles"), danmaku, count, speed)
+            downloads.boolean("embedNeteaseLyrics"), downloads.boolean("downloadVideoSubtitles"), danmaku, count, speed, ui)
     }
 
     private fun validTemplate(template: String): Boolean = template.length <= 256 &&

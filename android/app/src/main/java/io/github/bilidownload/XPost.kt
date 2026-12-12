@@ -11,7 +11,7 @@ data class XLink(val id: String, val index: Int? = null, val selector: String? =
     val url get() = "https://x.com/i/status/$id"
 
     companion object {
-        private val hosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
+        private val hosts = setOf("x.com", "www.x.com", "mobile.x.com", "m.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
         private val status = Regex("/(?:[A-Za-z0-9_]{1,15}/status(?:es)?|i/web/status)/([1-9][0-9]{0,19})(?:/(photo|video)/([1-9][0-9]?))?/?")
         private fun uri(text: String) = runCatching { URI(text) }.getOrNull()?.takeIf {
             it.scheme in setOf("http", "https") && it.port == -1 && it.userInfo == null

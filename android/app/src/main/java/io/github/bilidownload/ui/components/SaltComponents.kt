@@ -787,6 +787,22 @@ internal fun SaltQuickActionFab(
     }
 }
 
+internal val LocalFloatingBarHeight = compositionLocalOf { 0.dp }
+private val FloatingActionGap = 10.dp
+private val ScrollToTopSize = 48.dp
+
+@Composable
+internal fun saltPagePadding(hasFloatingBar: Boolean = true, showScrollToTop: Boolean = false): PaddingValues {
+    val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bar = if (hasFloatingBar) LocalFloatingBarHeight.current else 0.dp
+    return pageListPadding(navigationBottom, bar, showScrollToTop)
+}
+
+internal fun pageListPadding(navigationBottom: Dp, barHeight: Dp, showScrollToTop: Boolean = false): PaddingValues {
+    val action = if (showScrollToTop) ScrollToTopSize + FloatingActionGap else 0.dp
+    return PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navigationBottom + barHeight + action + 12.dp)
+}
+
 @Composable
 internal fun SaltBottomFloatingAction(
     visible: Boolean,
@@ -804,7 +820,8 @@ internal fun SaltBottomFloatingAction(
         label = "saltFloatingActionPosition",
     )
     Box(
-        modifier = modifier.fillMaxSize().navigationBarsPadding().padding(start = 18.dp, end = 18.dp, bottom = 94.dp),
+        modifier = modifier.fillMaxSize().navigationBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = LocalFloatingBarHeight.current + FloatingActionGap),
         contentAlignment = BiasAlignment(horizontalBias = horizontalBias, verticalBias = 1f),
     ) {
         AnimatedVisibility(
@@ -843,7 +860,7 @@ fun SaltScrollToTopButton(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
-            modifier = Modifier.size(48.dp).then(semanticsModifier).saltPressBounce(
+            modifier = Modifier.size(ScrollToTopSize).then(semanticsModifier).saltPressBounce(
                 interactionSource = interactionSource,
                 enabled = visible,
                 pressedScale = 0.86f,
@@ -2128,9 +2145,7 @@ fun SaltFloatingNavBar(
     }
 
     Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         // Whole-dock press-swell magnification & subtle edge rubber-band push around exact center of the dock
         Box(
@@ -2475,9 +2490,7 @@ fun SaltBatchActionBar(
         )
     }
     Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         SaltFrostedDockBackdrop(
             shape = dockShape,

@@ -99,12 +99,10 @@ internal class MediaPublisher(private val context: Context) {
                 resolver.openOutputStream(uri, "w")?.use { copyMediaFile(file, it) }
                     ?: throw IOException("无法写入目录")
             }
-            try {
-                for ((sidecar, key) in sidecars.zip(sidecarKeys)) saveSidecar(target, uri, sidecar, key)
-            } finally {
-                // The main file is already published, including when a sidecar is canceled.
-                onSaved(uri)
-            }
+            // The main URI is now permanent. Record it outside write's rollback boundary
+            // and before any optional sidecar I/O can fail or suspend.
+            onSaved(uri)
+            for ((sidecar, key) in sidecars.zip(sidecarKeys)) saveSidecar(target, uri, sidecar, key)
             return uri
         } finally {
             if (sidecarKeys.isNotEmpty()) synchronized(reservations) { reservations.removeAll(sidecarKeys) }

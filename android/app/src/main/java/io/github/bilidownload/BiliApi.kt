@@ -31,6 +31,11 @@ class BiliApi(private val session: Session) {
     private val catalogs = MetadataCache<PreviewKey, JSONObject>()
     private val videoDetailSlots = Semaphore(3)
 
+    internal fun clearCaches() {
+        catalogs.clear()
+        previews.clear()
+    }
+
     companion object {
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
         private val order = intArrayOf(46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52)
@@ -47,6 +52,16 @@ class BiliApi(private val session: Session) {
             6 -> "240p"; 16 -> "360p"; 32 -> "480p"; 64 -> "720p"; 74 -> "720p 60帧"; 80 -> "1080p"
             112 -> "1080p 高码率"; 116 -> "1080p 60帧"; 120 -> "4K"; 125 -> "HDR"; 126 -> "杜比视界"; 127 -> "8K"
             else -> "画质 $q"
+        }
+
+        internal fun resolvedUri(url: String): URI {
+            if (!Links.allowed(url)) throw BiliException("不支持的跳转地址。")
+            val uri = URI(url)
+            val host = uri.host.lowercase()
+            if (host == "live.bilibili.com" || host.endsWith(".live.bilibili.com")) {
+                throw BiliException("B 站直播间暂不支持下载，请使用已发布回放的视频链接。")
+            }
+            return uri
         }
 
         internal fun episodeItems(data: JSONObject, kind: String): List<MediaItem> {
@@ -131,9 +146,8 @@ class BiliApi(private val session: Session) {
         val items = mutableListOf<MediaItem>()
         var hasMore = false
         for (original in links) {
-            var url = original.replaceFirst("http://", "https://")
-            url = try { shortLinks.expand(url) } catch(e: TimeoutCancellationException) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); throw BiliException("短链接连接超时，请重试或使用完整链接。") }
-            if (!Links.allowed(url)) throw BiliException("不支持的跳转地址。")
+            val url = try { shortLinks.expand(original) } catch(e: TimeoutCancellationException) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); throw BiliException("短链接连接超时，请重试或使用完整链接。") }
+            val uri = resolvedUri(url)
             val collection = Links.biliCollection(url)
             if (collection != null) {
                 var catalog = page(PlaylistPage(collection.key, 1, bili = collection))
@@ -149,7 +163,7 @@ class BiliApi(private val session: Session) {
                 continue
             }
             val start = items.size
-            val path = URI(url).path
+            val path = uri.path
             val video = Regex("/video/(BV[a-zA-Z0-9]{10}|av[0-9]+)").find(path)
             if (video != null) {
                 val id = video.groupValues[1]
@@ -165,7 +179,7 @@ class BiliApi(private val session: Session) {
             } else throw BiliException("请提供 B 站视频、番剧、课程、收藏夹、合集、系列或 UP 主投稿链接。")
             val rows = items.drop(start)
             if(video != null) {
-                val index = Regex("(?:^|&)p=(\\d+)(?:&|$)").find(URI(url).rawQuery.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                val index = Regex("(?:^|&)p=(\\d+)(?:&|$)").find(uri.rawQuery.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 1
                 target(rows.firstOrNull { it.index == index }?.id)
             } else {
                 val ep = Regex("/ep([0-9]+)").find(path)?.groupValues?.get(1)?.toLongOrNull()
@@ -298,7 +312,7 @@ class BiliApi(private val session: Session) {
     suspend fun plan(item: MediaItem, quality: Int): DownloadPlan {
         val data = info(item, quality)
         val selected = variants(data).filter { it.quality <= quality }.maxByOrNull { it.quality } ?: throw BiliException("没有符合画质上限的 H.264 视频。")
-        fun part(v: JSONObject, key: String) = StreamPart(key, v.optString("baseUrl", v.optString("base_url")), (v.optJSONArray("backupUrl") ?: v.optJSONArray("backup_url")).strings())
+        fun part(v: JSONObject, key: String) = StreamPart(key, v.optString("baseUrl", v.optString("base_url")), v.biliBackupUrls())
         val dash = data.optJSONObject("dash")
         if (dash != null) {
             val video = dash.getJSONArray("video").objects().first { it.getInt("id") == selected.quality && (it.optInt("codecid") == 7 || it.optString("codecs").startsWith("avc")) }
@@ -307,8 +321,18 @@ class BiliApi(private val session: Session) {
             if (audios.isNotEmpty() && audio == null) throw BiliException("没有可用的 AAC 兼容音频。")
             return DownloadPlan(selected, listOf(part(video, "video-${item.cid}-${selected.quality}")), audio?.let { part(it, "audio-${it.getInt("id")}") })
         }
-        return DownloadPlan(selected, data.getJSONArray("durl").objects().mapIndexed { i, v -> StreamPart("progressive-${item.cid}-${selected.quality}-$i", v.getString("url"), v.optJSONArray("backup_url").strings()) }, null)
+        return DownloadPlan(selected, data.getJSONArray("durl").objects().mapIndexed { i, v -> StreamPart("progressive-${item.cid}-${selected.quality}-$i", v.getString("url"), v.biliBackupUrls()) }, null)
     }
 }
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
+
+internal fun JSONObject.biliBackupUrls(): List<String> = buildSet {
+    for (key in listOf("backupUrl", "backup_url")) {
+        val urls = optJSONArray(key) ?: continue
+        for (index in 0 until urls.length()) {
+            val value = (urls.opt(index) as? String)?.trim() ?: continue
+            if (value.isNotEmpty()) add(value)
+        }
+    }
+}.toList()

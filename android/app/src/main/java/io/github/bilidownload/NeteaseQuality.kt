@@ -95,6 +95,16 @@ object NeteaseQuality {
         return capped.maxOfOrNull { it.code } ?: allowed.maxOf { it.code }
     }
 
+    internal fun selectedCode(item: MediaItem, requested: Int): Int {
+        if (requested <= 0) return defaultCode(item)
+        val allowed = availableLevels(item)
+        return allowed.lastOrNull { it.code <= requested }?.code ?: allowed.first().code
+    }
+
+    /** The source quality is capped per song, independently of the MP3 encoder bitrate. */
+    internal fun homeOutput(item: MediaItem, requested: Int, mp3Kbps: Int): AudioOutput =
+        AudioOutput(trackFor(item, selectedCode(item, requested)), mp3Kbps)
+
     /** Downgrade chain for a chosen quality: highest first (research §C.7 order). */
     fun downgradeChain(code: Int): List<Level> {
         val cap = if (code > 0) code else defaultCodeForChain

@@ -10,8 +10,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.EOFException
 import java.io.File
 import java.io.FileNotFoundException
@@ -41,8 +39,10 @@ class DownloadEngine(private val context: Application) {
     private val limit = DownloadSlots(settings.value.concurrentDownloads)
     private val metrics = MutableStateFlow<Map<String, DownloadTelemetry>>(emptyMap())
     internal val downloadMetrics = metrics.asStateFlow()
-    private val locks = ConcurrentHashMap<String, Mutex>()
-    private val running = ConcurrentHashMap<String, Job>()
+    private data class ActiveRun(val generation: Long, val job: Job)
+    private val documents = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val locks = DownloadLocks()
+    private val running = ConcurrentHashMap<String, ActiveRun>()
 
     internal fun configureDownloads(change: (DownloadPerformanceSettings) -> DownloadPerformanceSettings) {
         synchronized(settings) {
@@ -56,46 +56,74 @@ class DownloadEngine(private val context: Application) {
         }
     }
 
-    suspend fun pause(id: String, canceled: Boolean = false) {
-        running[id]?.cancelAndJoin()
-        BiliApplication.store.update(id) { if (it.state == "Completed") it else it.copy(state = if(canceled) "Canceled" else "Paused", message = if(canceled) "已取消" else "已暂停") }
-        if (canceled) BiliApplication.store.get(id)?.takeIf { it.state == "Canceled" }?.let { discardCanceledCache(it) }
-        finishDocuments(id)
+    internal suspend fun pause(id: String, canceled: Boolean = false, generation: Long? = null) {
+        val paused = BiliApplication.store.pause(id, canceled, generation) ?: return
+        stop(paused)
+        if (canceled) discardCanceledCache(paused)
     }
 
-    internal suspend fun stopBatch(ids: Set<String>) {
-        val jobs = ids.mapNotNull(running::get).distinct()
-        jobs.forEach { it.cancel() }
-        jobs.joinAll()
+    internal fun stop(entry: DownloadEntry) {
+        running[entry.id]?.takeIf { it.generation == entry.runGeneration }?.job?.cancel()
+        wakeDocuments(entry.id)
+    }
+
+    internal fun systemStopped(id: String, generation: Long) {
+        documents.launch {
+            try { pause(id, generation = generation) }
+            catch (e: Exception) { Log.w("BiliDownload", "Could not pause stopped job", e) }
+        }
     }
 
     internal suspend fun discardCanceledCache(entry: DownloadEntry) {
-        File(context.cacheDir, "downloads/${entry.id}").deleteRecursively()
-        if (entry.item.usesBridge) BiliApplication.youtube.clean(entry.id)
-    }
-    suspend fun run(id: String, notify: (DownloadEntry) -> Unit) {
-        try { runEntry(id, notify) }
-        finally { withContext(NonCancellable + Dispatchers.IO) { coroutineScope { finishDocuments(id) } } }
-    }
-    private suspend fun finishDocuments(dependency: String) {
-        val rows = BiliApplication.store.entries.value
-        for(row in rows) {
-            if(row.state == "Queued" && dependency in row.xDestination?.dependencies.orEmpty() && !row.waitsForAttachments(rows))
-                runEntry(row.id) {}
-        }
-    }
-    private suspend fun runEntry(id: String, notify: (DownloadEntry) -> Unit) {
-        locks.getOrPut(id) { Mutex() }.withLock {
-            val job = currentCoroutineContext().job; running[id] = job
-            try { limit.withPermit { executeEntry(id, notify) } }
-            finally { running.remove(id, job) }
+        locks.withLock(entry.id) {
+            val latest = BiliApplication.store.get(entry.id)
+            if (latest != null && (latest.state != "Canceled" || latest.runGeneration != entry.runGeneration)) return@withLock
+            File(context.cacheDir, "downloads/${entry.id}").deleteRecursively()
+            if (entry.item.usesBridge) BiliApplication.youtube.clean(entry.id)
         }
     }
 
-    private suspend fun executeEntry(id: String, notify: (DownloadEntry) -> Unit) {
+    internal suspend fun run(id: String, generation: Long, notify: (DownloadEntry) -> Unit) {
+        try {
+            runEntry(id, generation, notify)
+        } finally {
+            wakeDocuments(id)
+        }
+    }
+
+    // A dependent document must not extend the lifetime of a broadcast or a canceled service job.
+    internal fun wakeDocuments(dependency: String) {
+        val rows = BiliApplication.store.entries.value
+        for (row in rows) {
+            if (row.state == "Queued" && dependency in row.xDestination?.dependencies.orEmpty() && !row.waitsForAttachments(rows)) {
+                documents.launch {
+                    try { runEntry(row.id, row.runGeneration) {} }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Log.e("BiliDownload", "Document download failed", e) }
+                }
+            }
+        }
+    }
+
+    private suspend fun runEntry(id: String, generation: Long, notify: (DownloadEntry) -> Unit) {
+        locks.withLock(id) {
+            val run = ActiveRun(generation, currentCoroutineContext().job)
+            running[id] = run
+            try {
+                limit.withPermit {
+                    val entry = BiliApplication.store.get(id) ?: return@withPermit
+                    if (entry.state == "Queued" && entry.runGeneration == generation) executeEntry(entry, notify)
+                }
+            } finally {
+                running.remove(id, run)
+            }
+        }
+    }
+
+    private suspend fun executeEntry(entry: DownloadEntry, notify: (DownloadEntry) -> Unit) {
         coroutineScope {
-            val entry = BiliApplication.store.get(id) ?: return@coroutineScope
-            if (entry.state != "Queued") return@coroutineScope
+            val id = entry.id
+            val notifications = DownloadNotifications(notify)
             val transfer = DownloadTransfer({ settings.value.taskSpeedLimitKbPerSecond }, { value ->
                 metrics.update { if (value == null) it - id else it + (id to value) }
             })
@@ -103,27 +131,27 @@ class DownloadEngine(private val context: Application) {
                 while (isActive) {
                     delay(500)
                     transfer.refresh()
+                    notifications.flush()
                 }
             }
             var lastProgressEmitMs = 0L
+            var lastMessage: String? = null
             fun update(state: String = "Downloading", progress: Float? = null, message: String) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (state == "Downloading" && progress != null && progress < 0.94f && now - lastProgressEmitMs < 250L) {
+                if (state == "Downloading" && progress != null && message == lastMessage && now - lastProgressEmitMs < 250L) {
                     return
                 }
+                lastMessage = message
                 lastProgressEmitMs = now
-                BiliApplication.store.updateProgress(id, state, progress, message)?.let(notify)
+                BiliApplication.store.updateProgress(id, entry.runGeneration, state, progress, message)?.let(notifications::offer)
             }
             val directory = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
-            var published = false
+            var publication: Publication? = null
             fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
-                published = true
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
-                BiliApplication.store.update(id) {
-                    it.copy(state = "Completed", progress = 1f, message = "下载完成", uri = uri.toString(),
-                        audioOutput = output, finalFileName = finalName)
-                }
-                BiliApplication.store.get(id)?.let(notify)
+                val result = BiliApplication.store.complete(entry, uri.toString(), finalName, output)
+                publication = result
+                notifications.offer(result.entry)
             }
             try {
                 currentCoroutineContext().ensureActive(); update(message = "获取媒体源")
@@ -152,10 +180,7 @@ class DownloadEngine(private val context: Application) {
                         }
                     }
                     currentCoroutineContext().ensureActive()
-                    val uri = publish(file,name,entry.mime,entry.xDestination,x)
-                    complete(uri, name)
-                    directory.deleteRecursively()
-                    if(document == null) BiliApplication.youtube.clean(id)
+                    publisher.publish(file, name, entry.mime, entry.xDestination, x) { complete(it, name) }
                     return@coroutineScope
                 }
                 val song = entry.item.netease
@@ -239,7 +264,9 @@ class DownloadEngine(private val context: Application) {
                 else Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4"
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
-                    val format = BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
+                    val format = BiliDanmakuFormat.fromSetting(
+                        preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null)
+                    ).androidFormat
                     val sidecars = videoSidecars(entry.item, format)
                     finishVideo(videos, audio, directory, filename,
                         sidecars = sidecars,
@@ -251,32 +278,36 @@ class DownloadEngine(private val context: Application) {
                     val output = File(directory, "merged" + selection.extension)
                     exportAudio(videos, output, selection, entry.item)
                     update("Merging", .99f, "保存音频")
-                    complete(publisher.publish(output, filename, selection.mime, null, null,
-                        collectionDirectory = entry.collectionDirectory), filename)
+                    publisher.publish(output, filename, selection.mime, null, null,
+                        collectionDirectory = entry.collectionDirectory) { complete(it, filename) }
                 }
             } catch (e: CancellationException) {
-                if (BiliApplication.store.get(id)?.state != "Completed") update("Paused", message = "已暂停，可继续")
+                if (publication == null) update("Paused", message = "已暂停，可继续")
                 throw e
-            }
-            catch (e: Exception) {
-                if (published || BiliApplication.store.get(id)?.state == "Completed") return@coroutineScope
-                if(!currentCoroutineContext().isActive) { update("Paused", message = "已暂停，可继续"); throw CancellationException("下载已停止", e) }
-                update("Failed", message = when (e) {
+            } catch (e: Exception) {
+                if (publication != null) {
+                    Log.w("BiliDownload", "Post-publication operation failed", e)
+                    return@coroutineScope
+                }
+                if (!currentCoroutineContext().isActive) {
+                    update("Paused", message = "已暂停，可继续")
+                    throw CancellationException("下载已停止", e)
+                }
+                val message = when (e) {
                     is BiliException -> e.message.orEmpty()
                     is MediaSourceFailure -> downloadFailureMessage(e.error)
                     is IOException -> downloadFailureMessage(e)
                     else -> "媒体处理失败，请重试或更换画质。"
-                })
-                BiliApplication.store.update(id) {
-                    if (it.state == "Failed") it.copy(failureKind = (e as? BiliException)?.kind?.name) else it
                 }
+                BiliApplication.store.updateProgress(id, entry.runGeneration, "Failed", null, message,
+                    (e as? BiliException)?.kind?.name)?.let(notifications::offer)
             }
             finally {
                 metricTicker.cancel()
                 transfer.finish()
-                if (published || BiliApplication.store.get(id)?.state == "Completed") {
+                if (publication?.committed == true) {
                     directory.deleteRecursively()
-                    if (entry.item.usesBridge) withContext(NonCancellable) { BiliApplication.youtube.clean(id) }
+                    if (entry.item.usesBridge) BiliApplication.youtube.clean(id)
                 }
             }
         }

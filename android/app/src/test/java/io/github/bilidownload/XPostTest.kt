@@ -18,6 +18,21 @@ class XPostTest {
         for(bad in listOf("https://x.com.evil.test/a/status/9","https://x.com@evil.test/a/status/9","https://user@x.com/a/status/9","https://x.com:123/a/status/9","https://x.com/a/status/1/photo/0","https://x.com/sample","https://t.co/../../bad"))
             assertTrue(Links.supported(bad).isEmpty())
     }
+    @Test fun mobileXHostKeepsTheAttachmentSelector() {
+        val url = "https://m.x.com/sample/status/97531/video/2?s=20"
+        assertEquals(listOf(url), Links.supported("分享 $url"))
+        assertEquals(XLink("97531", 2, "video"), XLink.parse(url))
+        assertEquals("https://x.com/i/status/97531/video/2", PortableLinks.canonical(url))
+        assertNull(XLink.parse("https://m.x.com.evil.test/sample/status/97531"))
+    }
+    @Test fun changedAttachmentOffersReparse() {
+        val error = xBridgeError("TrackChanged")
+        assertEquals(BiliErrorKind.TrackChanged, error.kind)
+        assertTrue(error.message.orEmpty().contains("重新解析"))
+        assertEquals(BiliErrorKind.XSession, xBridgeError("SessionExpired").kind)
+        assertEquals(BiliErrorKind.Unknown, xBridgeError("Deleted").kind)
+        assertEquals(BiliErrorKind.TrackChanged, bridgeError(BridgePlatform.Douyin, "TrackChanged").kind)
+    }
     @Test fun selectedAttachmentsAndTextOnly() {
         val raw = JSONObject(sample)
         val post = XContent.catalog(raw,XLink("97531"))

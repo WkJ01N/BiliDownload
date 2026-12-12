@@ -39,6 +39,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -50,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.gson.reflect.TypeToken
 import io.github.bilidownload.ui.components.SaltAnimatedAlertBanner
+import io.github.bilidownload.ui.components.LocalFloatingBarHeight
 import io.github.bilidownload.ui.components.SaltBatchActionBar
 import io.github.bilidownload.ui.components.SaltCheckbox
 import io.github.bilidownload.ui.components.SaltDialog
@@ -134,8 +137,9 @@ private val queueFilterSaver = listSaver<QueueFilterState, String>(
 
 // Keep each tab's Compose code in a separate method instead of inlining it into the shared surface.
 @Composable
-private fun MainTabPage(content: @Composable () -> Unit) {
-    content()
+private fun MainTabPage(barHeightPx: Int, content: @Composable () -> Unit) {
+    val height = with(LocalDensity.current) { barHeightPx.toDp() }
+    CompositionLocalProvider(LocalFloatingBarHeight provides height, content = content)
 }
 
 internal val DownloadEntry.reparseAsAudio: Boolean
@@ -384,6 +388,7 @@ class MainActivity : ComponentActivity() {
             var loading by remember { mutableStateOf(false) }
             var importingFile by remember { mutableStateOf(false) }
             var backupToImport by remember { mutableStateOf<PortableBackupData?>(null) }
+            var backupExportVersion by rememberSaveable { mutableIntStateOf(2) }
             var remainingImportedLinks by remember { mutableStateOf(emptyList<String>()) }
             var importedParseInput by remember { mutableStateOf<String?>(null) }
             var discardRestoredDetails by remember { mutableStateOf(false) }
@@ -421,26 +426,17 @@ class MainActivity : ComponentActivity() {
                 else -> (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
             }
             fun videoMode(item: MediaItem) = item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
-            fun neteaseCode(item: MediaItem): Int {
-                val requested = neteaseQuality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item)
-                val allowed = NeteaseQuality.availableLevels(item)
-                return allowed.lastOrNull { it.code <= requested }?.code ?: allowed.first().code
-            }
+            fun neteaseCode(item: MediaItem) = NeteaseQuality.selectedCode(item, neteaseQuality)
             fun output(item: MediaItem): AudioOutput? {
                 if (!audioMode(item)) return null
+                val mp3Kbps = if (mp3) bitrate else 0
+                if (item.netease != null) return NeteaseQuality.homeOutput(item, neteaseQuality, mp3Kbps)
                 val tracks = audioCache[item.id] ?: return null
-                if (item.netease != null) {
-                    val preferred = "netease-" + neteaseCode(item)
-                    val actual = tracks.firstOrNull { it.id == preferred } ?: return null
-                    return AudioOutput(actual, 0)
-                }
                 val actual = tracks.firstOrNull { it.id == trackIds.getString(item.id) } ?: tracks.firstOrNull() ?: return null
-                return AudioOutput(actual, if (mp3) bitrate else 0)
+                return AudioOutput(actual, mp3Kbps)
             }
             fun ext(item: MediaItem) = when {
-                audioMode(item) -> if (item.netease != null) {
-                    NeteaseQuality.extension(neteaseCode(item))
-                } else output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
+                audioMode(item) -> output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
                 item.x?.kind == "gif" && item.id in gifIds -> ".gif"
                 else -> item.x?.extension ?: ".mp4"
             }
@@ -658,13 +654,13 @@ class MainActivity : ComponentActivity() {
             val neteaseCookiePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) scope.launch {
                     try {
-                        val text = withContext(Dispatchers.IO) {
-                            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                        }
-                        if (text.isBlank()) throw BiliException("会话文件内容为空。")
-                        val header = if (text.contains('\t')) NeteaseCookies.fromNetscape(text) else NeteaseCookies.header(text)
-                        if (!NeteaseCookies.hasAuth(header)) {
-                            throw BiliException("没有找到 MUSIC_U，请确认导入的是网易云音乐 cookies.txt。", BiliErrorKind.NeteaseSession)
+                        val header = withContext(Dispatchers.IO) {
+                            val text = contentResolver.openInputStream(uri)?.use(::readCookieText).orEmpty()
+                            if (text.isBlank()) throw BiliException("会话文件内容为空。")
+                            val value = if (text.contains('\t')) NeteaseCookies.fromNetscape(text) else NeteaseCookies.header(text)
+                            if (!NeteaseCookies.hasAuth(value))
+                                throw BiliException("没有找到 MUSIC_U，请确认导入的是网易云音乐 cookies.txt。", BiliErrorKind.NeteaseSession)
+                            value
                         }
                         val info = BiliApplication.netease.validateAndSave(header)
                         invalidateParseCache()
@@ -686,40 +682,57 @@ class MainActivity : ComponentActivity() {
                 messageIsError = false
             }
 
-            fun retryTask(entry: DownloadEntry) {
-                if (queueBatchInProgress) return
-                if (entry.item.requiresMediaComponent && !components.state.value.ready) requestComponent("task", entry.id)
-                else runCatching { DownloadActions.schedule(this@MainActivity, entry) }.onFailure {
-                    message = "无法开始任务，请重试。"
-                    messageIsError = true
-                }
-            }
-
             fun onAddedToDownloadQueue() {
                 message = "已加入下载队列"
                 messageIsError = false
                 if (autoJumpQueueOnDownload) navigateToTab(1)
             }
 
+            fun downloadCommand(action: suspend () -> Unit) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try { action() }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        failureKind = (e as? BiliException)?.kind?.name
+                        messageIsError = true
+                        message = if (e is BiliException) e.message.orEmpty() else "系统暂时无法开始下载，请保持应用可见后重试。"
+                    }
+                }
+            }
+
+            fun enqueueDownloads(build: () -> List<DownloadEntry>) = downloadCommand {
+                // Freeze the selection and naming preferences before moving the work off the UI thread.
+                val snapshot = androidx.compose.runtime.snapshots.Snapshot.takeSnapshot()
+                val requests = try {
+                    withContext(Dispatchers.IO) { snapshot.enter(build) }
+                } finally { snapshot.dispose() }
+                val result = DownloadActions.enqueue(this@MainActivity, requests)
+                if (result.added > 0) onAddedToDownloadQueue()
+                if (result.failed > 0) {
+                    message = "有 ${result.failed} 个任务未能启动，请重试。"
+                    messageIsError = true
+                } else if (result.added == 0) {
+                    message = "所选任务已在队列中"
+                    messageIsError = false
+                }
+            }
+
+            fun retryTask(entry: DownloadEntry) {
+                if (queueBatchInProgress) return
+                if (entry.item.requiresMediaComponent && !components.state.value.ready) requestComponent("task", entry.id)
+                else downloadCommand { DownloadActions.schedule(this@MainActivity, entry) }
+            }
+
             fun redownloadCompleted(entry: DownloadEntry) {
-                val store = BiliApplication.store
-                val saved = store.get(entry.id)?.takeIf { it.state == "Completed" && it.uri == entry.uri } ?: return
-                if (saved.item.requiresMediaComponent && !components.state.value.ready) {
-                    requestComponent("redownload", saved.id)
+                if (entry.item.requiresMediaComponent && !components.state.value.ready) {
+                    requestComponent("redownload", entry.id)
                     return
                 }
-                try {
-                    DownloadActions.schedule(
-                        this@MainActivity,
-                        saved.copy(progress = 0f, uri = null, finalFileName = null,
-                            outputFileName = saved.finalFileName ?: saved.outputFileName,
-                            outputFileNameTemplate = saved.outputFileNameTemplate.takeIf { saved.finalFileName == null }),
-                    )
-                    onAddedToDownloadQueue()
-                } catch (_: Exception) {
-                    store.update(saved.id) { if (it.state == "Queued") saved else it }
-                    message = "无法开始任务，请重试。"
-                    messageIsError = true
+                downloadCommand {
+                    val request = entry.copy(progress = 0f, uri = null, finalFileName = null,
+                        outputFileName = entry.finalFileName ?: entry.outputFileName,
+                        outputFileNameTemplate = entry.outputFileNameTemplate.takeIf { entry.finalFileName == null })
+                    if (DownloadActions.schedule(this@MainActivity, request, expected = entry)) onAddedToDownloadQueue()
                 }
             }
 
@@ -982,6 +995,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 parseJob?.cancel()
+                if (forceRefresh) {
+                    parseCache.remove(requestKey)
+                    BiliApplication.api.clearCaches()
+                    youtube.clearCaches()
+                    BiliApplication.netease.clearCaches()
+                }
                 val sameInput = activeParsedKey == requestKey
                 val oldSelection = selected.takeIf { sameInput }
                 val previousItems = media.filter { sameInput && it.playlistId != null }
@@ -1147,6 +1166,12 @@ class MainActivity : ComponentActivity() {
                     biliDanmaku = biliDanmakuFormat,
                     concurrentDownloads = downloadSettings.concurrentDownloads,
                     taskSpeedLimitKbPerSecond = downloadSettings.taskSpeedLimitKbPerSecond,
+                    ui = PortableUiSettings(
+                        autoJumpToQueueOnDownload = autoJumpQueueOnDownload,
+                        autoJumpToCompletedOnFinish = autoJumpCompletedOnFinish,
+                        showSettingDescriptions = showSettingsDescriptions,
+                        showHomeQuickFab = quickFabEnabled,
+                    ),
                 )
             }
 
@@ -1170,6 +1195,12 @@ class MainActivity : ComponentActivity() {
                     putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, settings.embedNeteaseLyrics)
                     putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, settings.downloadVideoSubtitles)
                     putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, settings.biliDanmaku.setting)
+                    settings.ui?.let { ui ->
+                        putBoolean("autoJumpQueueOnDownload", ui.autoJumpToQueueOnDownload)
+                        putBoolean("autoJumpCompletedOnFinish", ui.autoJumpToCompletedOnFinish)
+                        putBoolean("showSettingsDescriptions", ui.showSettingDescriptions)
+                        putBoolean("quickFabEnabled", ui.showHomeQuickFab)
+                    }
                 }
                 theme = settings.theme
                 accent = settings.accentColor
@@ -1183,6 +1214,12 @@ class MainActivity : ComponentActivity() {
                 embedNeteaseLyrics = settings.embedNeteaseLyrics
                 downloadVideoSubtitles = settings.downloadVideoSubtitles
                 biliDanmakuFormat = settings.biliDanmaku
+                settings.ui?.let { ui ->
+                    autoJumpQueueOnDownload = ui.autoJumpToQueueOnDownload
+                    autoJumpCompletedOnFinish = ui.autoJumpToCompletedOnFinish
+                    showSettingsDescriptions = ui.showSettingDescriptions
+                    quickFabEnabled = ui.showHomeQuickFab
+                }
                 BiliApplication.engine.configureDownloads {
                     it.copy(
                         concurrentDownloads = settings.concurrentDownloads,
@@ -1237,9 +1274,12 @@ class MainActivity : ComponentActivity() {
             val exportBackupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
                 if (uri != null) transferFile("无法保存配置与清单。") {
                     val settings = createPortableSettings()
+                    val version = backupExportVersion
                     withContext(Dispatchers.IO) {
                         val backup = PortableBackup.create(settings, BiliApplication.store.snapshot())
-                        (contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use { PortableBackup.write(it, backup) }
+                        (contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use {
+                            PortableBackup.write(it, backup, schemaVersion = version)
+                        }
                     }
                     message = "已导出配置与清单。"
                     messageIsError = false
@@ -1250,6 +1290,8 @@ class MainActivity : ComponentActivity() {
                 PortableImportDialog(
                     pendingCount = backup.pending.size,
                     completedCount = backup.completed.size,
+                    network = backup.settings.network,
+                    currentNetwork = BiliApplication.networkSettings.current,
                     onDismiss = { backupToImport = null },
                     onImport = { parse, includeCompleted ->
                         backupToImport = null
@@ -1312,9 +1354,14 @@ class MainActivity : ComponentActivity() {
 
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                 if (uri != null) {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                    directory = uri.toString()
-                    prefs.edit { putString("directory", directory) }
+                    try {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        directory = uri.toString()
+                        prefs.edit { putString("directory", directory) }
+                    } catch (_: SecurityException) {
+                        message = "无法保留此目录的读写权限，请选择其他目录。"
+                        messageIsError = true
+                    }
                 }
             }
 
@@ -1339,6 +1386,7 @@ class MainActivity : ComponentActivity() {
                 if (loading || retryParse || media.isEmpty()) return@LaunchedEffect
                 val requested = media.filter { it.id in selected }.mapNotNull { item ->
                     when {
+                        item.netease != null -> null // NetEase source tracks are derived locally from the song.
                         audioMode(item) && item.id !in audioCache -> item to true
                         videoMode(item) && item.id !in sizeCache -> item to false
                         else -> null
@@ -1351,7 +1399,7 @@ class MainActivity : ComponentActivity() {
                     val failures = requested.mapMetadata { (item, audio) ->
                         try {
                             if (audio) {
-                                val tracks = if (item.netease != null) BiliApplication.netease.audio(item) else youtube.audio(item)
+                                val tracks = youtube.audio(item)
                                 if (tracks.isEmpty()) throw BiliException("当前没有可用音轨。")
                                 audioCache[item.id] = tracks
                             } else {
@@ -1499,7 +1547,8 @@ class MainActivity : ComponentActivity() {
                             enabled = removalStep.currentState == removalStep.targetState,
                             onClick = {
                                 if (removalStep.currentState != removalStep.targetState) return@SaltTextButton
-                                val latestCompleted = QueueBatchAction.ClearCompleted.targets(BiliApplication.store.entries.value)
+                                val currentEntries = BiliApplication.store.entries.value
+                                val latestCompleted = QueueBatchAction.ClearCompleted.targets(currentEntries)
                                 val latestTargets = latestCompleted.filter { it.id in targetIds }
                                 val latestRequiresReview = latestCompleted.isNotEmpty() && latestTargets.size == latestCompleted.size
                                 val latestFiles = if (deleteLocalFiles) deletableFiles(latestTargets) else emptyMap()
@@ -1518,24 +1567,30 @@ class MainActivity : ComponentActivity() {
                                     removeIds = emptySet()
                                     scope.launch {
                                         try {
-                                            val failedDeletes = withContext(Dispatchers.IO) {
+                                            val (changed, failedDeletes) = withContext(Dispatchers.IO) {
+                                                var changed = 0
                                                 var missed = 0
-                                                val handledUris = HashSet<String>()
-                                                for (id in targetIds) {
-                                                    val approvedUri = filesToDelete[id]
-                                                    val deleteFile = approvedUri != null && BiliApplication.store.get(id)?.uri == approvedUri &&
-                                                        handledUris.add(approvedUri)
-                                                    val removed = DownloadActions.remove(this@MainActivity, id, deleteFile)
-                                                    if (!removed || (approvedUri != null && !deleteFile)) missed++
+                                                val targets = currentEntries.filter { it.id in targetIds }
+                                                val lastForUri = targets.associateBy { it.uri }
+                                                for (entry in targets) {
+                                                    val uri = filesToDelete[entry.id]?.takeIf { lastForUri[it]?.id == entry.id }
+                                                    when (DownloadActions.remove(this@MainActivity, entry, uri)) {
+                                                        DownloadActions.Removal.Changed -> changed++
+                                                        DownloadActions.Removal.FileRetained -> missed++
+                                                        DownloadActions.Removal.Removed -> Unit
+                                                    }
                                                 }
-                                                missed
+                                                changed to missed
                                             }
                                             if (targetIds.size > 1 || completedSelectionMode) {
                                                 selectedCompleted = selectedCompleted - targetIds
                                                 if (selectedCompleted.isEmpty()) completedSelectionMode = false
                                             }
-                                            if (failedDeletes > 0) {
-                                                message = "记录已移除，有 $failedDeletes 个本地文件未能删除或已不存在。"
+                                            if (changed > 0 || failedDeletes > 0) {
+                                                message = buildString {
+                                                    if (changed > 0) append("有 $changed 个任务状态已变化，已跳过。")
+                                                    if (failedDeletes > 0) append("有 $failedDeletes 个本地文件未能删除或已不存在。")
+                                                }
                                                 messageIsError = true
                                             }
                                         } catch (e: CancellationException) {
@@ -1635,37 +1690,14 @@ class MainActivity : ComponentActivity() {
                     parseLinks(preferAudio = preferAudio)
                 },
                 onEnqueue = { item, cap, formatId, audio, extension ->
-                    try {
-                        val x = item.x
-                        val destination = x?.let { XDestination(xGrouped, directory, emptyList()) }
-                        val existing = BiliApplication.store.entries.value.firstOrNull {
-                            (it.item.youtubeId ?: it.item.id) == (item.youtubeId ?: item.id) &&
-                                it.quality == cap &&
-                                it.audioOutput?.track?.id == audio?.track?.id &&
-                                it.audioOutput?.mp3Kbps == audio?.mp3Kbps &&
-                                it.state in listOf("Queued", "Downloading", "Merging", "Paused") &&
-                                (x == null || it.xDestination == destination && it.outputFileName?.endsWith(extension) == true)
-                        }
-                        if (existing == null) {
-                            DownloadActions.schedule(
-                                this@MainActivity,
-                                DownloadEntry(
-                                    id = UUID.randomUUID().toString(),
-                                    item = item,
-                                    quality = cap,
-                                    formatId = formatId,
-                                    outputFileName = FileNaming.render(item, namingTemplate, extension = extension, quality = cap, audio = audio),
-                                    outputFileNameTemplate = namingTemplate.takeIf { item.netease != null },
-                                    audioOutput = audio,
-                                    xDestination = destination,
-                                ),
-                            )
-                        }
-                        onAddedToDownloadQueue()
-                    } catch (e: Exception) {
-                        failureKind = (e as? BiliException)?.kind?.name
-                        messageIsError = true
-                        message = if (e is BiliException) e.message.orEmpty() else "系统暂时无法开始下载，请保持应用可见后重试。"
+                    enqueueDownloads {
+                        listOf(DownloadEntry(
+                            id = UUID.randomUUID().toString(), item = item, quality = cap, formatId = formatId,
+                            outputFileName = FileNaming.render(item, namingTemplate, extension = extension, quality = cap, audio = audio),
+                            outputFileNameTemplate = namingTemplate.takeIf { item.netease != null },
+                            audioOutput = audio,
+                            xDestination = item.x?.let { XDestination(xGrouped, directory) },
+                        ))
                     }
                 },
             )
@@ -1682,6 +1714,7 @@ class MainActivity : ComponentActivity() {
                     currentTab == 3 && settingsSubPage != "Overview" -> "Hidden"
                     else -> "Nav"
                 }
+                var barHeightPx by remember { mutableIntStateOf(0) }
                 val recordBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && navRealtimeBlur && bottomBarMode != "Hidden"
                 val latestTab by rememberUpdatedState(currentTab)
                 val latestMediaSize by rememberUpdatedState(media.size)
@@ -1709,7 +1742,9 @@ class MainActivity : ComponentActivity() {
                         Unit
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(
+                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
+                )) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1837,7 +1872,7 @@ class MainActivity : ComponentActivity() {
                                             ),
                                     ) {
                                         when (activeTab) {
-                                0 -> MainTabPage {
+                                0 -> MainTabPage(barHeightPx) {
                                     val chosen = remember(media, selected) { media.filter { it.id in selected } }
                                     val neteaseReference = chosen.firstOrNull { it.netease != null }
                                         ?: media.firstOrNull { it.netease != null }
@@ -1845,7 +1880,13 @@ class MainActivity : ComponentActivity() {
                                         neteaseReference?.let(NeteaseQuality::variants).orEmpty()
                                     }
                                     val canDownload = chosen.isNotEmpty() &&
-                                        chosen.all { if (audioMode(it)) output(it) != null else !videoMode(it) || sizes[it.id] != null } &&
+                                        chosen.all {
+                                            when {
+                                                it.netease != null -> true
+                                                audioMode(it) -> output(it) != null
+                                                else -> !videoMode(it) || sizes[it.id] != null
+                                            }
+                                        } &&
                                         !sizeLoading && !loading && !retryParse
                                     val effectiveCachedInput = parsedInput ?: savedLastInput
                                     HomeScreen(
@@ -1865,7 +1906,9 @@ class MainActivity : ComponentActivity() {
                                             active = searchMode,
                                             kind = searchKind,
                                             collections = searchCollections,
-                                            expandedTitle = expandedSearchCollection?.title,
+                                            expandedTitle = expandedSearchCollection?.let {
+                                                if (searchKind == NeteaseSearchKind.Artist) "${it.title} · 热门歌曲" else it.title
+                                            },
                                             noResults = searchFinished && searchOffset == null && searchCollections.isEmpty() && media.isEmpty(),
                                         ),
                                         onToggleSearch = ::switchSearchMode,
@@ -1894,7 +1937,6 @@ class MainActivity : ComponentActivity() {
                                         neteaseLoggedIn = neteaseAccount.loggedIn,
                                         onNeteaseQualitySelect = { code ->
                                             neteaseQuality = code
-                                            trackIds = Bundle()
                                         },
                                         localAudio = localAudio,
                                         sizes = sizes,
@@ -1977,58 +2019,33 @@ class MainActivity : ComponentActivity() {
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
                                         onDownloadSelected = {
-                                            try {
-                                                val related = mutableMapOf<String, MutableList<String>>()
-                                                chosen.sortedBy { it.x?.document != null }.forEach { item ->
+                                            enqueueDownloads {
+                                                chosen.map { item ->
                                                     val audio = output(item)
                                                     val actual = sizes[item.id]
-                                                    val cap = if (item.netease != null) {
-                                                        neteaseCode(item)
-                                                    } else if (audio != null || !videoMode(item)) 0
-                                                    else if (!item.usesBridge && variants.firstOrNull()?.formatId == null) quality
-                                                    else requireNotNull(actual).quality
-                                                    val x = item.x
-                                                    val destination = x?.let {
-                                                        XDestination(xGrouped, directory, if (xGrouped && it.document != null) related[it.postId].orEmpty().toList() else emptyList())
+                                                    val cap = when {
+                                                        item.netease != null -> neteaseCode(item)
+                                                        audio != null || !videoMode(item) -> 0
+                                                        !item.usesBridge && variants.firstOrNull()?.formatId == null -> quality
+                                                        else -> requireNotNull(actual).quality
                                                     }
-                                                    val extension = ext(item)
-                                                    val existing = BiliApplication.store.entries.value.firstOrNull {
-                                                        (it.item.youtubeId ?: it.item.id) == (item.youtubeId ?: item.id) && it.quality == cap &&
-                                                            it.audioOutput?.track?.id == audio?.track?.id && it.audioOutput?.mp3Kbps == audio?.mp3Kbps &&
-                                                            it.state in listOf("Queued", "Downloading", "Merging", "Paused") &&
-                                                            (x == null || it.xDestination == destination && it.outputFileName?.endsWith(extension) == true)
-                                                    }
-                                                    val jobId = existing?.id ?: UUID.randomUUID().toString()
-                                                    if (existing == null) {
-                                                        val customName = customNamesMap[item.id]
-                                                        DownloadActions.schedule(
-                                                            this@MainActivity,
-                                                            DownloadEntry(
-                                                                jobId,
-                                                                item,
-                                                                cap,
-                                                                formatId = audio?.track?.id ?: actual?.formatId,
-                                                                outputFileName = FileNaming.render(item, namingTemplate, customName, extension,
-                                                                    namingQuality(item), audio),
-                                                                outputFileNameTemplate = namingTemplate.takeIf { item.netease != null && customName == null },
-                                                                audioOutput = audio,
-                                                                xDestination = destination,
-                                                            ),
-                                                        )
-                                                    }
-                                                    if (x != null && x.document == null) related.getOrPut(x.postId) { mutableListOf() } += jobId
+                                                    val customName = customNamesMap[item.id]
+                                                    DownloadEntry(
+                                                        UUID.randomUUID().toString(), item, cap,
+                                                        formatId = audio?.track?.id ?: actual?.formatId,
+                                                        outputFileName = FileNaming.render(item, namingTemplate, customName, audio?.extension ?: ext(item),
+                                                            namingQuality(item), audio),
+                                                        outputFileNameTemplate = namingTemplate.takeIf { item.netease != null && customName == null },
+                                                        audioOutput = audio,
+                                                        xDestination = item.x?.let { XDestination(xGrouped, directory) },
+                                                    )
                                                 }
-                                                onAddedToDownloadQueue()
-                                            } catch (e: Exception) {
-                                                failureKind = (e as? BiliException)?.kind?.name
-                                                messageIsError = true
-                                                message = if (e is BiliException) e.message.orEmpty() else "系统暂时无法开始下载，请保持应用可见后重试。"
                                             }
                                         },
                                     )
                                 }
 
-                                1, 2 -> MainTabPage {
+                                1, 2 -> MainTabPage(barHeightPx) {
                                     val isCompletedTab = activeTab == 2
                                     val scopedEntries = if (isCompletedTab) completedRows
                                         else BiliApplication.store.queueEntries.collectAsStateWithLifecycle().value
@@ -2044,6 +2061,7 @@ class MainActivity : ComponentActivity() {
                                         listState = listStates[activeTab],
                                         entries = scopedEntries,
                                         visible = visible,
+                                        progressFor = BiliApplication.store::progressFor,
                                         query = if (isCompletedTab) completedQuery else queueQuery,
                                         filter = if (isCompletedTab) completedFilter else queueFilter,
                                         onQueryChange = { if (isCompletedTab) completedQuery = it else queueQuery = it },
@@ -2121,14 +2139,14 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onLogin = { launchLogin(LoginPlatform.Bilibili, it) },
                                         onRetryTask = { retryTask(it) },
-                                        onPause = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id) } },
-                                        onCancel = { id -> scope.launch(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id, true) } },
+                                        onPause = { id -> downloadCommand { withContext(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id) } } },
+                                        onCancel = { id -> downloadCommand { withContext(Dispatchers.IO) { DownloadActions.pause(this@MainActivity, id, true) } } },
                                         onRemove = { id, recordOnly -> askRemove(setOf(id), recordOnly) },
                                         onGoHome = { navigateToTab(0) },
                                     )
                                 }
 
-                                else -> MainTabPage { SettingsScreen(
+                                else -> MainTabPage(barHeightPx) { SettingsScreen(
                                     listState = listStates[3],
                                     subPage = settingsSubPage,
                                     onSubPageChange = { settingsSubPage = it },
@@ -2332,7 +2350,10 @@ class MainActivity : ComponentActivity() {
                                         message = "网络设置已保存"; messageIsError = false
                                     },
                                     transferringFiles = importingFile,
-                                    onExportBackup = { exportBackupPicker.launch("BiliDownload-backup.json") },
+                                    onExportBackup = { version ->
+                                        backupExportVersion = version
+                                        exportBackupPicker.launch("BiliDownload-backup-v$version.json")
+                                    },
                                     onImportBackup = { importBackupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                                     onPickDirectory = { picker.launch(null) },
                                     onResetDirectory = {
@@ -2431,7 +2452,10 @@ class MainActivity : ComponentActivity() {
 
                     AnimatedContent(
                         targetState = bottomBarMode,
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                            // Measure the dock and its margins inside the system inset, including the batch bar.
+                            .onSizeChanged { if (it.height > 0) barHeightPx = it.height },
                         contentAlignment = Alignment.BottomCenter,
                         transitionSpec = {
                             val motion = when {

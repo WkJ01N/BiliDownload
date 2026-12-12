@@ -7,13 +7,67 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
+
+internal class LocalMediaWorker(val archive: File, private val process: Process) : AutoCloseable {
+    private val writer = process.outputStream.bufferedWriter(Charsets.UTF_8)
+    private val reader = process.inputStream.bufferedReader(Charsets.UTF_8)
+    val isAlive get() = process.isAlive
+
+    override fun close() {
+        // Closing a buffered stream takes the same lock held by a blocked readLine or flush.
+        if (process.isAlive) process.destroyForcibly()
+        runCatching { writer.close() }
+        runCatching { reader.close() }
+    }
+
+    private suspend fun <T> interruptiblePipe(block: CoroutineScope.() -> T): T = coroutineScope {
+        val done = AtomicBoolean(false)
+        val monitor = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!done.get()) process.destroyForcibly()
+            }
+        }
+        try {
+            ensureActive()
+            block().also { ensureActive() }
+        } catch (e: IOException) {
+            ensureActive()
+            throw e
+        } finally {
+            done.set(true)
+            monitor.cancel()
+        }
+    }
+
+    suspend fun awaitReady(timeoutMs: Long = 15_000L): Boolean = withTimeoutOrNull(timeoutMs) {
+        interruptiblePipe {
+            val readyLine = reader.readLine() ?: return@interruptiblePipe false
+            JSONObject(readyLine).optBoolean("ready", false)
+        }
+    } == true
+
+    suspend fun request(request: JSONObject, error: (String) -> BiliException): JSONObject = interruptiblePipe {
+        writer.write(request.toString())
+        writer.newLine()
+        writer.flush()
+        while (true) {
+            ensureActive()
+            val event = JSONObject(reader.readLine() ?: throw IOException("Worker EOF"))
+            if (event.has("error")) throw error(event.getString("error"))
+            event.optJSONObject("result")?.let { return@interruptiblePipe it }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        throw error("Engine")
+    }
+}
 
 internal class LocalMediaEngine(
     private val context: Context,
@@ -24,12 +78,9 @@ internal class LocalMediaEngine(
     private val nativeDir = File(context.applicationInfo.nativeLibraryDir)
     private val ytDlpCacheDir = File(context.cacheDir, "yt-dlp-cache")
     private val workerMutex = Mutex()
-    private val workerLock = Any()
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var workerProcess: Process? = null
-    private var workerArchive: File? = null
-    private var workerWriter: BufferedWriter? = null
-    private var workerReader: BufferedReader? = null
+    // Ownership and idle shutdown are serialized by workerMutex.
+    private var worker: LocalMediaWorker? = null
     private var idleJob: Job? = null
 
     fun taskDirectory(id: String): File {
@@ -93,52 +144,30 @@ internal class LocalMediaEngine(
     }
 
     private fun killWorker() {
-        val process: Process?
-        val writer: BufferedWriter?
-        val reader: BufferedReader?
-        synchronized(workerLock) {
-            idleJob?.cancel()
-            idleJob = null
-            process = workerProcess
-            writer = workerWriter
-            reader = workerReader
-            workerProcess = null
-            workerArchive = null
-            workerWriter = null
-            workerReader = null
-        }
-        runCatching { writer?.close() }
-        runCatching { reader?.close() }
-        if (process != null && process.isAlive) {
-            process.destroyForcibly()
-        }
+        idleJob?.cancel()
+        idleJob = null
+        val old = worker
+        worker = null
+        old?.close()
     }
 
     private fun scheduleIdleShutdown() {
-        synchronized(workerLock) {
-            idleJob?.cancel()
-            idleJob = workerScope.launch {
-                delay(90_000L)
-                if (workerMutex.tryLock()) {
-                    try {
-                        killWorker()
-                    } finally {
-                        workerMutex.unlock()
-                    }
-                }
+        idleJob?.cancel()
+        idleJob = workerScope.launch {
+            delay(90_000L)
+            workerMutex.withLock {
+                if (idleJob === coroutineContext.job) killWorker()
             }
         }
     }
 
-    private fun ensureWorker(archive: File, error: (String) -> BiliException): Pair<BufferedWriter, BufferedReader> {
-        synchronized(workerLock) {
-            idleJob?.cancel()
-            idleJob = null
-            val alive = workerProcess?.isAlive == true && workerArchive == archive && workerWriter != null && workerReader != null
-            if (alive) return workerWriter!! to workerReader!!
-        }
+    private suspend fun ensureWorker(archive: File, error: (String) -> BiliException): LocalMediaWorker {
+        idleJob?.cancel()
+        idleJob = null
+        worker?.takeIf { it.isAlive && it.archive == archive }?.let { return it }
         killWorker()
         val runtime = prepareRuntime()
+        currentCoroutineContext().ensureActive()
         val home = File(runtime, "usr")
         val builder = ProcessBuilder(
             File(nativeDir, "libpython.so").path, "-B", "-s", "-X", "utf8",
@@ -147,26 +176,21 @@ internal class LocalMediaEngine(
             .directory(context.cacheDir)
             .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
         configureEnvironment(builder.environment(), home, null)
-        val process = builder.start()
-        val writer = process.outputStream.bufferedWriter(Charsets.UTF_8)
-        val reader = process.inputStream.bufferedReader(Charsets.UTF_8)
+        val next = LocalMediaWorker(archive, builder.start())
         try {
-            val readyLine = reader.readLine() ?: throw error("Engine")
-            if (!JSONObject(readyLine).optBoolean("ready", false)) throw error("Engine")
+            if (!next.awaitReady()) throw error("Engine")
+            worker = next
+            return next
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: BiliException) {
-            process.destroyForcibly()
             throw e
         } catch (_: Exception) {
-            process.destroyForcibly()
+            currentCoroutineContext().ensureActive()
             throw error("Engine")
+        } finally {
+            if (worker !== next) next.close()
         }
-        synchronized(workerLock) {
-            workerProcess = process
-            workerArchive = archive
-            workerWriter = writer
-            workerReader = reader
-        }
-        return writer to reader
     }
 
     suspend fun warmUp() = withContext(Dispatchers.IO) {
@@ -188,50 +212,20 @@ internal class LocalMediaEngine(
         error: (String) -> BiliException,
     ): JSONObject = workerMutex.withLock {
         currentCoroutineContext().ensureActive()
-        val (writer, reader) = ensureWorker(archive, error)
-        coroutineScope {
-            var completed = false
-            val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (!completed) killWorker()
-                }
-            }
-            try {
-                ensureActive()
-                writer.write(request.toString())
-                writer.newLine()
-                writer.flush()
-                while (true) {
-                    ensureActive()
-                    val line = reader.readLine() ?: throw IOException("Worker EOF")
-                    val event = JSONObject(line)
-                    if (event.has("error")) {
-                        completed = true
-                        throw error(event.getString("error"))
-                    }
-                    event.optJSONObject("result")?.let {
-                        completed = true
-                        return@coroutineScope it
-                    }
-                }
-                @Suppress("UNREACHABLE_CODE")
-                throw error("Engine")
-            } catch (e: BiliException) {
-                throw e
-            } catch (e: CancellationException) {
-                killWorker()
-                throw e
-            } catch (_: Exception) {
-                killWorker()
-                currentCoroutineContext().ensureActive()
-                throw error("Engine")
-            } finally {
-                completed = true
-                cancellation.cancel()
-                scheduleIdleShutdown()
-            }
+        val current = ensureWorker(archive, error)
+        try {
+            current.request(request, error)
+        } catch (e: BiliException) {
+            throw e
+        } catch (e: CancellationException) {
+            killWorker()
+            throw e
+        } catch (_: Exception) {
+            killWorker()
+            currentCoroutineContext().ensureActive()
+            throw error("Engine")
+        } finally {
+            if (worker === current) scheduleIdleShutdown()
         }
     }
 

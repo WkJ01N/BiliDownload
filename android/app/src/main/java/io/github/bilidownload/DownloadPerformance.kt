@@ -64,6 +64,48 @@ internal class DownloadSlots(initialLimit: Int) {
     }
 }
 
+internal fun Float.progressPercent(): Int = (this * 100f).toInt().coerceIn(0, 100)
+
+internal fun DownloadEntry.progressUpdate(generation: Long, state: String, progress: Float?,
+                                          message: String, failureKind: String? = null): DownloadEntry? {
+    if (!activeRun(generation)) return null
+    val fraction = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: this.progress
+    if (state == this.state && message == this.message && failureKind == this.failureKind &&
+        fraction.progressPercent() == this.progress.progressPercent()) return null
+    return copy(state = state, progress = fraction, message = message, failureKind = failureKind)
+}
+
+/** One per run. Coalesce ordinary progress but show new phases and terminal states immediately. */
+internal class DownloadNotifications(
+    private val publish: (DownloadEntry) -> Unit,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    private var last: DownloadEntry? = null
+    private var sentAt = 0L
+    private var pending: DownloadEntry? = null
+
+    @Synchronized fun offer(entry: DownloadEntry) {
+        val now = clock()
+        val previous = last
+        pending = null
+        if (previous != null && previous.state == entry.state && previous.message == entry.message &&
+            previous.failureKind == entry.failureKind) {
+            if (previous.progress.progressPercent() == entry.progress.progressPercent()) return
+            if (entry.state == "Downloading" && now - sentAt < 1_000L) {
+                pending = entry
+                return
+            }
+        }
+        last = entry
+        sentAt = now
+        publish(entry)
+    }
+
+    @Synchronized fun flush() {
+        pending?.let(::offer)
+    }
+}
+
 internal data class DownloadTelemetry(val bytesPerSecond: Double, val remainingSeconds: Long?) {
     fun format(): String {
         val rate = when {

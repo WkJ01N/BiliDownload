@@ -1,6 +1,20 @@
 package io.github.bilidownload
 
 import java.security.SecureRandom
+import java.io.InputStream
+
+internal fun readCookieText(input: InputStream): String {
+    val limit = 128 * 1024
+    val bytes = ByteArray(limit + 1)
+    var count = 0
+    while (count <= limit) {
+        val n = input.read(bytes, count, bytes.size - count)
+        if (n < 0) return String(bytes, 0, count, Charsets.UTF_8)
+        if (n == 0) throw BiliException("无法读取会话文件。")
+        count += n
+    }
+    throw BiliException("会话文件超过 128 KiB，请仅导出对应网站的记录。")
+}
 
 /**
  * Cookie helpers for NetEase Cloud Music (research §C.1).

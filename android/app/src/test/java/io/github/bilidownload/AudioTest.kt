@@ -4,6 +4,15 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 class AudioTest {
+    @Test fun dashAndProgressiveBackupsMergeBothFieldNamesInOrder() {
+        val dash = JSONObject("""{"dash":{"audio":[{"id":1,"codecs":"mp4a","baseUrl":"main",
+            "backupUrl":[],"backup_url":["backup1","backup2"]}]}}""")
+        val progressive = JSONObject("""{"durl":[{"url":"main","backupUrl":["backup1"," backup2 "],
+            "backup_url":[null,"backup2","",42,"backup3"]}]}""")
+        assertEquals(listOf("backup1", "backup2"), AudioMedia.bili(dash, 1).single().second.single().backups)
+        assertEquals(listOf("backup1", "backup2", "backup3"), AudioMedia.bili(progressive, 2).single().second.single().backups)
+    }
+
     @Test fun highestTrackAndIndependentTransfer() {
         val payload = JSONObject("""{"dash":{"duration":10,"video":[{"baseUrl":"forbidden-video"}],"audio":[{"id":1,"codecs":"mp4a.40.2","bandwidth":96000,"baseUrl":"aac"}],"flac":{"audio":{"id":2,"codecs":"fLaC","baseUrl":"flac"}},"dolby":{"audio":[{"id":3,"codecs":"ec-3","baseUrl":"dolby"}]}}}""")
         val choices = AudioMedia.bili(payload,10)

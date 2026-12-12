@@ -64,11 +64,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.bilidownload.*
 import io.github.bilidownload.R
 import io.github.bilidownload.ui.components.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private val ActiveTaskStates = setOf("Queued", "Downloading", "Merging")
@@ -94,7 +96,7 @@ private val ProgressClip3 = RoundedCornerShape(3.dp)
 @Composable
 private fun QueuePercentText(progressProvider: () -> Float) {
     val pct by remember(progressProvider) {
-        derivedStateOf { (progressProvider() * 100f).toInt().coerceIn(0, 100) }
+        derivedStateOf { progressProvider().progressPercent() }
     }
     Text(
         text = "$pct%",
@@ -112,7 +114,7 @@ private fun CompactQueueProgressStatusText(
     modifier: Modifier = Modifier,
 ) {
     val pct by remember(progressProvider) {
-        derivedStateOf { (progressProvider() * 100f).toInt().coerceIn(0, 100) }
+        derivedStateOf { progressProvider().progressPercent() }
     }
     Text(
         text = "$stateLabel $pct% · $statusMessage",
@@ -133,6 +135,7 @@ internal fun QueueScreen(
     quickFabPosition: String,
     entries: List<DownloadEntry>,
     visible: List<DownloadEntry>,
+    progressFor: (DownloadEntry) -> StateFlow<DownloadEntry>?,
     query: String,
     filter: QueueFilterState,
     onQueryChange: (String) -> Unit,
@@ -307,7 +310,9 @@ internal fun QueueScreen(
             }
         }
 
-        items(visible, key = { it.id }, contentType = { cardContentType }) { entry ->
+        items(visible, key = { it.id }, contentType = { cardContentType }) { row ->
+            val stream = remember(row, progressFor) { if (completedOnly) null else progressFor(row) }
+            val entry = stream?.collectAsStateWithLifecycle()?.value ?: row
             val fileMissing = completedOnly && (entry.uri.isNullOrBlank() || completedFileStates[entry.uri] == CompletedFileState.Missing)
             if (isActive && completedOnly && filter.fileFilter == CompletedFileFilter.All) {
                 LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
@@ -342,10 +347,10 @@ internal fun QueueScreen(
             }
             val fileName = entry.finalFileName ?: entry.outputFileName
             val downloadStatus = if (entry.state == "Downloading") {
-                val status by remember(entry.id, downloadMetrics) {
-                    derivedStateOf { downloadMetrics?.value?.get(entry.id)?.format() }
+                val telemetry by remember(entry.id, downloadMetrics) {
+                    derivedStateOf { downloadMetrics?.value?.get(entry.id) }
                 }
-                status
+                remember(telemetry) { telemetry?.format() }
             } else null
             val statusMessage = if (entry.state == "Failed" && entry.message.contains("扩展")) {
                 when (entry.failureKind) {
@@ -463,20 +468,25 @@ internal fun QueueScreen(
                         onRemove = { onRemove(entry.id, fileMissing) },
                     )
                 }
+                if (completedOnly && entry.publicationPending) {
+                    Text(entry.message, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
 
+    val showScrollToTop = visible.isNotEmpty() && awayFromTop
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            contentPadding = saltPagePadding(showScrollToTop = showScrollToTop),
             verticalArrangement = Arrangement.spacedBy(itemGap),
             content = listContent,
         )
         SaltScrollToTopButton(
-            visible = isActive && visible.isNotEmpty() && awayFromTop,
+            visible = isActive && showScrollToTop,
             position = quickFabPosition,
             onClick = { scope.launch { listState.animateScrollToItem(0) } },
         )
@@ -1973,7 +1983,7 @@ fun RedownloadFormatSheet(
                                 ) {
                                     Text("MP3 码率", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     SaltSegmentedControl(
-                                        options = listOf("320" to "320 kb/s", "192" to "192 kb/s", "128" to "128 kb/s"),
+                                        options = AudioOutput.mp3Rates.map { it.toString() to "$it kb/s" },
                                         selectedValue = mp3Bitrate.toString(),
                                         onSelect = { mp3Bitrate = it.toIntOrNull() ?: 320 },
                                     )

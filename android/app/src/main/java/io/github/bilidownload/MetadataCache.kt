@@ -14,15 +14,25 @@ internal class MetadataCache<K, V : Any>(
 ) {
     private data class Entry<V>(val value: V, val savedAt: Long)
     private val entries = LinkedHashMap<K, Entry<V>>(16, .75f, true)
+    private var generation = 0L
+
+    fun clear() {
+        synchronized(entries) {
+            generation++
+            entries.clear()
+        }
+    }
 
     suspend fun load(key: K, fetch: suspend () -> V): V {
-        synchronized(entries) {
+        val requested = synchronized(entries) {
             val existing = entries[key]
             if (existing != null && clock() - existing.savedAt < lifetimeNanos) return existing.value
             entries.remove(key)
+            generation
         }
         val value = fetch()
         synchronized(entries) {
+            if (generation != requested) return value
             entries[key] = Entry(value, clock())
             if (entries.size > capacity) entries.remove(entries.keys.first())
         }

@@ -50,6 +50,16 @@ class LoginActivity : ComponentActivity() {
 
     private var web: WebView? = null
 
+    private fun isCurrent(view: WebView?): Boolean =
+        view != null && view === web && !isFinishing && !isDestroyed
+
+    private fun releaseWebView(view: WebView) {
+        if (web !== view) return
+        web = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+
     private fun isAllowedLoginUrl(url: String, platform: LoginPlatform): Boolean = when (platform) {
         LoginPlatform.Bilibili -> Links.allowed(url)
         LoginPlatform.YouTube -> isAllowedHttpsHost(
@@ -96,7 +106,6 @@ class LoginActivity : ComponentActivity() {
 
     private fun hasDetectedSession(platform: LoginPlatform): Boolean {
         val cm = CookieManager.getInstance()
-        cm.flush()
         return when (platform) {
             LoginPlatform.Bilibili -> readBilibiliCookie(cm).isNotEmpty()
             LoginPlatform.YouTube -> YoutubeCookies.hasAuthCookies(
@@ -162,16 +171,17 @@ class LoginActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
 
                 suspend fun completeLogin(autoTriggered: Boolean) {
-                    if (verifying || completed) return
+                    val current = web ?: return
+                    if (!isCurrent(current) || verifying || completed) return
                     verifying = true
                     try {
                         val cm = CookieManager.getInstance()
-                        cm.flush()
                         when (platform) {
                             LoginPlatform.Bilibili -> {
                                 val cookie = readBilibiliCookie(cm)
                                 if (cookie.isEmpty()) throw BiliException("还没有获取到登录信息，请先完成网页登录。")
                                 val nav = BiliApplication.api.api("https://api.bilibili.com/x/web-interface/nav", cookie)
+                                if (!isCurrent(current)) return
                                 if (!nav.optBoolean("isLogin")) throw BiliException("登录验证未通过，请重试。")
                                 BiliApplication.session.save(cookie, nav.optString("uname"))
                                 BiliApplication.session.state = SessionState.Authenticated
@@ -202,21 +212,22 @@ class LoginActivity : ComponentActivity() {
                                 var tries = 0
                                 while (cookie.isEmpty() && tries++ < 12) {
                                     delay(300L)
-                                    cm.flush()
+                                    if (!isCurrent(current)) return
                                     cookie = readNeteaseCookie(cm)
                                 }
                                 if (cookie.isEmpty()) throw BiliException("还没有获取到登录信息，请先完成网页登录。")
                                 BiliApplication.netease.validateAndSave(cookie)
                             }
                         }
+                        if (!isCurrent(current)) return
                         completed = true
                         message = ""
                         setResult(RESULT_OK)
-                        cm.removeAllCookies { finish() }
+                        cm.removeAllCookies { if (isCurrent(current)) finish() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (!autoTriggered) {
+                        if (!autoTriggered && isCurrent(current)) {
                             message = if (e is BiliException) e.message.orEmpty() else "登录验证失败，请检查网络后重试。"
                             setResult(RESULT_FIRST_USER, Intent().putExtra("message", message))
                         }
@@ -229,7 +240,8 @@ class LoginActivity : ComponentActivity() {
                 LaunchedEffect(platform) {
                     while (!completed) {
                         delay(600L)
-                        if (!verifying && hasDetectedSession(platform)) {
+                        if (isFinishing || isDestroyed || completed) break
+                        if (web != null && !verifying && hasDetectedSession(platform)) {
                             authReady = true
                             if (platform == LoginPlatform.Bilibili || platform == LoginPlatform.Netease) {
                                 completeLogin(autoTriggered = true)
@@ -340,7 +352,7 @@ class LoginActivity : ComponentActivity() {
                                                 .replace(Regex("Version/\\d+\\.\\d+\\s+"), "")
                                         }
                                         fun checkSessionNow() {
-                                            if (!completed && !verifying && hasDetectedSession(platform)) {
+                                            if (isCurrent(this) && !completed && !verifying && hasDetectedSession(platform)) {
                                                 authReady = true
                                                 if (platform == LoginPlatform.Bilibili || platform == LoginPlatform.Netease) {
                                                     scope.launch { completeLogin(autoTriggered = true) }
@@ -349,29 +361,46 @@ class LoginActivity : ComponentActivity() {
                                         }
                                         webChromeClient = object : WebChromeClient() {
                                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                                pageProgress = newProgress
+                                                if (isCurrent(view)) pageProgress = newProgress
                                             }
                                         }
                                         webViewClient = object : WebViewClient() {
                                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-                                                request.isForMainFrame && !isAllowedLoginUrl(request.url.toString(), platform)
+                                                !isCurrent(view) || request.isForMainFrame && !isAllowedLoginUrl(request.url.toString(), platform)
+
+                                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                                val active = isCurrent(view)
+                                                releaseWebView(view)
+                                                if (active) {
+                                                    if (!completed) {
+                                                        completed = true
+                                                        setResult(RESULT_FIRST_USER, Intent().putExtra("message", "登录页面已停止运行，请重新登录。"))
+                                                    }
+                                                    finish()
+                                                }
+                                                return true
+                                            }
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
+                                                if (!isCurrent(view)) return
                                                 super.onPageFinished(view, url)
                                                 canGoBack = view?.canGoBack() == true
                                                 checkSessionNow()
                                             }
 
                                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                                if (!isCurrent(view)) return
                                                 super.doUpdateVisitedHistory(view, url, isReload)
                                                 canGoBack = view?.canGoBack() == true
                                                 checkSessionNow()
                                             }
                                         }
-                                        cm.removeAllCookies { loadUrl(startUrl) }
+                                        cm.removeAllCookies { if (isCurrent(this)) loadUrl(startUrl) }
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize(),
+                                onReset = null,
+                                onRelease = ::releaseWebView,
                             )
                         }
                     }
@@ -381,7 +410,7 @@ class LoginActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        web?.destroy()
+        web?.let(::releaseWebView)
         CookieManager.getInstance().removeAllCookies(null)
         super.onDestroy()
     }

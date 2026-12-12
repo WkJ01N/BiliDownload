@@ -151,7 +151,7 @@ internal fun SettingsScreen(
     onTaskSpeedLimitChange: (Int) -> Unit,
     onSaveNetworkSettings: (NetworkSettings) -> Unit,
     transferringFiles: Boolean,
-    onExportBackup: () -> Unit,
+    onExportBackup: (schemaVersion: Int) -> Unit,
     onImportBackup: () -> Unit,
     onPickDirectory: () -> Unit,
     onResetDirectory: () -> Unit,
@@ -235,10 +235,11 @@ internal fun SettingsScreen(
         },
         label = "settingsSubPage",
     ) { page ->
+        val pagePadding = saltPagePadding(hasFloatingBar = page == "Overview")
         when (page) {
             "Accounts" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "accounts_header", contentType = "sub_header") { SettingsSubHeader("账号与平台会话", onBack = { onSubPageChange("Overview") }) }
@@ -462,7 +463,7 @@ internal fun SettingsScreen(
 
             "Appearance" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "appearance_header", contentType = "sub_header") { SettingsSubHeader("外观与交互动效", onBack = { onSubPageChange("Overview") }) }
@@ -791,7 +792,7 @@ internal fun SettingsScreen(
 
             "Network" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "network_header", contentType = "sub_header") {
@@ -804,7 +805,7 @@ internal fun SettingsScreen(
 
             "Download" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("下载与存储", onBack = { onSubPageChange("Overview") }) }
@@ -894,6 +895,7 @@ internal fun SettingsScreen(
                                 }
                                 SaltDropdownMenu(expanded = danmakuMenuOpen, onDismissRequest = { danmakuMenuOpen = false }) {
                                     for (format in BiliDanmakuFormat.entries) {
+                                        if (format == BiliDanmakuFormat.BurnMp4 && format != biliDanmakuFormat) continue
                                         SaltDropdownMenuItem(
                                             text = format.label,
                                             selected = format == biliDanmakuFormat,
@@ -906,6 +908,8 @@ internal fun SettingsScreen(
                                 }
                             }
                             val danmakuHint = when {
+                                biliDanmakuFormat == BiliDanmakuFormat.BurnMp4 ->
+                                    "Android 暂不支持烧录，下载时改为 MKV 内嵌弹幕。若设备不支持内嵌，将另存 ASS。导出时保留 Windows 烧录设置。"
                                 biliDanmakuFormat == BiliDanmakuFormat.EmbedMkv ->
                                     "输出 MKV，可在支持 ASS 的播放器中开关弹幕。"
                                 directory == null && biliDanmakuFormat != BiliDanmakuFormat.Off ->
@@ -1072,11 +1076,24 @@ internal fun SettingsScreen(
                 item(key = "download_backup", contentType = "card") {
                     SaltSectionTitle("配置与清单")
                     SaltCard {
-                        SaltItemRow(
-                            iconRes = R.drawable.ic_folder,
-                            title = "导出配置与待下载清单（JSON）",
-                            onClick = onExportBackup.takeUnless { transferringFiles },
-                        )
+                        Box {
+                            var exportMenuOpen by remember { mutableStateOf(false) }
+                            SaltItemRow(
+                                iconRes = R.drawable.ic_folder,
+                                title = "导出配置与清单（JSON）",
+                                onClick = if (transferringFiles) null else ({ exportMenuOpen = true }),
+                            )
+                            SaltDropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
+                                SaltDropdownMenuItem(text = "v2 · 包含界面偏好", onClick = {
+                                    exportMenuOpen = false
+                                    onExportBackup(2)
+                                })
+                                SaltDropdownMenuItem(text = "v1 · 兼容旧版，不含界面偏好", onClick = {
+                                    exportMenuOpen = false
+                                    onExportBackup(1)
+                                })
+                            }
+                        }
                         SaltInsetDivider()
                         SaltItemRow(
                             iconRes = R.drawable.ic_download,
@@ -1110,7 +1127,7 @@ internal fun SettingsScreen(
 
             "About" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "about_header", contentType = "sub_header") {
@@ -1166,7 +1183,7 @@ internal fun SettingsScreen(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "overview_title", contentType = "title") {
@@ -1276,6 +1293,8 @@ internal fun SettingsScreen(
 internal fun PortableImportDialog(
     pendingCount: Int,
     completedCount: Int,
+    network: NetworkSettings,
+    currentNetwork: NetworkSettings,
     onDismiss: () -> Unit,
     onImport: (parse: Boolean, includeCompleted: Boolean) -> Unit,
 ) {
@@ -1289,6 +1308,7 @@ internal fun PortableImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("将更新本机的对应设置。")
+                network.importPreview(currentNetwork)?.let { Text(it, color = MaterialTheme.colorScheme.onSurface) }
                 Text("待下载链接 $pendingCount 条 · 已完成链接 $completedCount 条")
                 if (completedCount > 0) {
                     Row(
@@ -1421,6 +1441,16 @@ private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkS
                 Text("保存网络设置")
             }
         }
+    }
+}
+
+internal fun NetworkSettings.importPreview(current: NetworkSettings): String? {
+    if (mode == current.mode && proxyAddress == current.proxyAddress && neteaseRealIp == current.neteaseRealIp) return null
+    return buildString {
+        append("代理模式  ").append(mode.label())
+        append(if (mode == ProxyMode.Custom) "\n代理地址  " else "\n已存代理地址  ")
+        append(proxyAddress.ifBlank { "无" })
+        if (neteaseRealIp != current.neteaseRealIp) append("\n网易云地区 IP  ").append(neteaseRealIp.ifBlank { "无" })
     }
 }
 

@@ -16,6 +16,10 @@ data class AudioTrack(val id: String, val codec: String, val bitrate: Int, val l
 }
 @Immutable
 data class AudioOutput(val track: AudioTrack, val mp3Kbps: Int = 0) {
+    companion object {
+        val mp3Rates = listOf(320, 192, 128)
+    }
+
     val extension get() = if(mp3Kbps == 0) track.extension else ".mp3"
     val estimatedBytes get() = if(mp3Kbps == 0) track.audioBytes else if(track.duration > 0) ceil(track.duration * mp3Kbps * 125).toLong() else null
     val summary get() = (if(track.mixed) "需下载整段视频  " else "") + track.label +
@@ -46,7 +50,7 @@ object AudioMedia {
             val bits = raw.optLong("bandwidth")
             val size = if(duration > 0 && bits > 0) ceil(duration * bits / 8).toLong() else null
             AudioTrack(id, codec, (bits/1000.0).roundToInt(), raw.optString("lang"), raw.optInt("channels"), duration, false, size, size, container = raw.optString("mimeType",raw.optString("mime_type","audio/mp4"))) to
-                listOf(StreamPart("audio-$cid-$id", url, (raw.optJSONArray("backupUrl") ?: raw.optJSONArray("backup_url")).strings()))
+                listOf(StreamPart("audio-$cid-$id", url, raw.biliBackupUrls()))
         }.distinctBy { it.first.id }.sortedWith(compareByDescending<Pair<AudioTrack,List<StreamPart>>> { it.first.codec == "FLAC" }
             .thenByDescending { it.first.codec == "E-AC-3" }.thenByDescending { it.first.bitrate })
         if(tracks.isNotEmpty()) return tracks
@@ -55,7 +59,7 @@ object AudioMedia {
         val key = "mixed-${data.optInt("quality")}"
         val size = rows.map { it.optLong("size") }.let { if(it.all { n -> n > 0 }) it.sum() else null }
         return listOf(AudioTrack(key, "内置音轨", 0, "", 0, duration, true, size, null) to rows.mapIndexed { index, row ->
-            StreamPart("audio-$cid-$key-$index", row.getString("url"), row.optJSONArray("backup_url").strings())
+            StreamPart("audio-$cid-$key-$index", row.getString("url"), row.biliBackupUrls())
         })
     }
     fun youtube(info: JSONObject, key: String = "variants"): List<AudioTrack> {

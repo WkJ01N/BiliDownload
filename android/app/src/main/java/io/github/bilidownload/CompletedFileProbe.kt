@@ -1,6 +1,8 @@
 package io.github.bilidownload
 
 import android.content.ContentResolver
+import android.database.sqlite.SQLiteException
+import android.os.OperationCanceledException
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
@@ -45,6 +47,8 @@ internal class CompletedFileProbe(private val contentExists: (String) -> Boolean
                 false -> CompletedFileState.Missing
                 null -> CompletedFileState.Unknown
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: NoSuchFileException) {
             CompletedFileState.Missing
         } catch (_: FileNotFoundException) {
@@ -57,8 +61,12 @@ internal class CompletedFileProbe(private val contentExists: (String) -> Boolean
             CompletedFileState.Unknown
         } catch (_: IllegalArgumentException) {
             CompletedFileState.Unknown
-        } catch (e: CancellationException) {
-            throw e
+        } catch (_: UnsupportedOperationException) {
+            CompletedFileState.Unknown
+        } catch (_: SQLiteException) {
+            CompletedFileState.Unknown
+        } catch (_: OperationCanceledException) {
+            CompletedFileState.Unknown
         } catch (_: IllegalStateException) {
             CompletedFileState.Unknown
         }

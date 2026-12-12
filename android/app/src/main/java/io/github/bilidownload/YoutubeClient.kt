@@ -26,6 +26,7 @@ class YoutubeClient(context: Context, val session: Session) {
     val xSession = Session(context,"x-session","BiliDownloadXSession")
     private data class MetadataKey(val request: String, val generation: Long, val proxy: String)
     private val previews = MetadataCache<MetadataKey, JSONObject>()
+    internal fun clearCaches() = previews.clear()
 
     suspend fun import(uri: Uri, x: Boolean = false) = withContext(Dispatchers.IO) {
         val bytes = contentResolver.openInputStream(uri)?.use { stream ->
@@ -80,20 +81,8 @@ class YoutubeClient(context: Context, val session: Session) {
         if (cookies.isNotEmpty()) request.put("cookies", cookies)
         request.put("proxy", proxy ?: proxyFor(request))
         engine.run(request, directory, progress, transfer) { code ->
-            if (external != null) bridgeError(external, code) else if (platform == "x") xError(code) else error(code)
+            if (external != null) bridgeError(external, code) else if (platform == "x") xBridgeError(code) else error(code)
         }
-    }
-    private fun xError(code: String) = when(code) {
-        "SessionRequired","SessionExpired","VerifyAccount" -> BiliException("X 需要验证账号，请导入或更新自己的 X 会话后重试。", BiliErrorKind.XSession)
-        "Forbidden","Protected" -> BiliException("当前账号无法访问此帖子。")
-        "Restricted" -> BiliException("X 暂时限制了请求，请稍后重试。")
-        "Deleted" -> BiliException("帖子已删除。")
-        "TrackChanged" -> BiliException("帖子附件已更改，请重新解析。")
-        "Network" -> BiliException("无法连接 X，请检查网络后重试。")
-        "InvalidProxy" -> BiliException("代理地址格式无效，请检查网络与代理设置。")
-        "NoFormat" -> BiliException("此附件没有可下载的格式。")
-        "Engine" -> BiliException("下载组件无法运行，请在设置中检查组件。", BiliErrorKind.XComponent)
-        else -> BiliException("X 帖子或附件不可用。")
     }
     suspend fun xPost(link: XLink): YoutubeCatalog {
         val info = metadata(JSONObject().put("platform","x").put("op","inspect").put("id",link.id))
@@ -196,7 +185,7 @@ class YoutubeClient(context: Context, val session: Session) {
         require(dir.canonicalFile == engine.taskDirectory(entry.id).canonicalFile)
         val x = entry.item.x
         val request = if(x != null) JSONObject().put("platform","x").put("op","fetch").put("id",x.postId)
-            .put("attachment",x.attachment).put("height",if(entry.audioOutput != null) x.variants.maxOfOrNull { it.quality } ?: throw xError("NoFormat") else entry.quality)
+            .put("attachment",x.attachment).put("height",if(entry.audioOutput != null) x.variants.maxOfOrNull { it.quality } ?: throw xBridgeError("NoFormat") else entry.quality)
             .put("format",entry.audioOutput?.track?.id ?: entry.formatId) else mediaRequest(entry.item, "fetch")
             .put("height", entry.quality).put("format", entry.audioOutput?.track?.id ?: entry.formatId)
             .put("mode", if(entry.audioOutput != null) "audio" else "video")
@@ -205,14 +194,14 @@ class YoutubeClient(context: Context, val session: Session) {
         fun track(name: String): File = File(dir, name).takeIf { it.isFile && it.length() > 0 }
             ?: throw BiliException("下载文件不完整，请重试。")
         if (x != null) {
-            if (result.optString("extension") != x.extension) throw xError("TrackChanged")
+            if (result.optString("extension") != x.extension) throw xBridgeError("TrackChanged")
             val file = track("x.track")
             if (file.length() != result.getLong("bytes")) throw BiliException("下载文件不完整，请重试。")
             return@withContext file to null
         }
         val tracks = if (entry.audioOutput != null) track("audio.track") to null
             else track("video.track") to if (result.getBoolean("audio")) track("audio.track") else null
-        BiliApplication.store.update(entry.id) { it.copy(formatId = result.getString("format")) }
+        BiliApplication.store.updateRun(entry) { it.copy(formatId = result.getString("format")) }
         tracks
     }
     suspend fun clean(id: String) = withContext(Dispatchers.IO) {

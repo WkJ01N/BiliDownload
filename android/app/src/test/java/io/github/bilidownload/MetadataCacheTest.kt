@@ -8,6 +8,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MetadataCacheTest {
+    @Test fun forcedRefreshCannotBeUndoneByAnOlderLookup(): Unit = runBlocking {
+        val cache = MetadataCache<String, String>()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val old = async { cache.load("video") { started.complete(Unit); release.await(); "old" } }
+        started.await()
+        cache.clear()
+        assertEquals("new", cache.load("video") { "new" })
+        release.complete(Unit)
+        assertEquals("old", old.await())
+        assertEquals("new", cache.load("video") { error("unexpected miss") })
+        cache.clear()
+        assertEquals("refreshed", cache.load("video") { "refreshed" })
+    }
+
     @Test fun cachesSuccessfulLookupsAndHonorsExpiryAndAccountGeneration(): Unit = runBlocking {
         var time = 0L
         val cache = MetadataCache<Pair<String, Long>, String>(lifetimeNanos = 10, capacity = 2, clock = { time })

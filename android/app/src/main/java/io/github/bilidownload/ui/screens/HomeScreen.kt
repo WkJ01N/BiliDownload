@@ -227,6 +227,7 @@ internal fun HomeScreen(
                                 NeteaseSearchKind.Song.name to "单曲",
                                 NeteaseSearchKind.Album.name to "专辑",
                                 NeteaseSearchKind.Playlist.name to "歌单",
+                                NeteaseSearchKind.Artist.name to "歌手",
                             ),
                             selectedValue = search.kind.name,
                             onSelect = { if (latestSearchActive) onSelectSearchKind(NeteaseSearchKind.valueOf(it)) },
@@ -238,7 +239,7 @@ internal fun HomeScreen(
                     SaltTextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = if (search.active) "输入歌曲、专辑或歌单关键词" else "粘贴分享链接，多条可换行",
+                        placeholder = if (search.active) "搜索歌曲、专辑、歌单或歌手" else "粘贴分享链接，多条可换行",
                         minLines = if (search.active) 1 else 3,
                         maxLines = if (search.active) 1 else 6,
                         showClear = true,
@@ -454,7 +455,7 @@ internal fun HomeScreen(
                         HomeResultOptions(
                             isActive = isActive,
                             showModeMenu = media.any { it.netease == null && it.externalPlatform?.audioOnly != true && (it.x == null || it.x.audio) },
-                            showAudioFormat = media.any { it.netease == null && audioMode(it) },
+                            showAudioFormat = media.any(audioMode),
                             mode = mode,
                             mp3 = mp3,
                             bitrate = bitrate,
@@ -511,9 +512,9 @@ internal fun HomeScreen(
             items(sortedMedia, key = { it.id }, contentType = { "media_card" }) { item ->
                 val isSelected = item.id in selected
                 val enabled = item.x?.available != false
-                val ext = extFor(item)
                 val customName = customNames[item.id]
                 val output = outputFor(item)
+                val ext = output?.extension ?: extFor(item)
                 val namingQuality = namingQualityFor(item)
                 val renderedName = remember(item, namingTemplate, customName, ext, namingQuality, output) {
                     FileNaming.render(item, namingTemplate, customName, ext, namingQuality, output)
@@ -658,10 +659,10 @@ internal fun HomeScreen(
                                         val tracks = audioCache[item.id].orEmpty()
                                         if (item.netease != null) {
                                             val itemOptions = NeteaseQuality.variants(item)
-                                            val selectedCode = namingQualityFor(item)
+                                            val selectedCode = namingQuality
                                             Box(modifier = Modifier.padding(bottom = 6.dp)) {
                                                 ChoiceMenu(
-                                                    "音质",
+                                                    if (mp3) "源音质" else "音质",
                                                     itemOptions.map { it.label },
                                                     itemOptions.indexOfFirst { it.quality == selectedCode }.coerceAtLeast(0),
                                                     trailingText = { MediaSize.format(itemOptions[it].estimatedBytes) },
@@ -686,7 +687,9 @@ internal fun HomeScreen(
                                                 }
                                             }
                                         }
-                                        val audioSummary = output?.summary
+                                        val audioSummary = if (item.netease != null && output != null && output.mp3Kbps > 0) {
+                                            "MP3 ${output.mp3Kbps} kb/s · ${MediaSize.format(output.estimatedBytes)}"
+                                        } else output?.summary
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = audioSummary != null,
                                             enter = expandVertically(HomeExpandSpec) + fadeIn(tween(160)),
@@ -765,7 +768,7 @@ internal fun HomeScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            contentPadding = saltPagePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = listContent,
         )
@@ -893,7 +896,7 @@ private fun HomeResultOptions(
                 }
             }
             AnimatedVisibility(visible = showBitrate, enter = HomeHeroExpand, exit = HomeHeroShrink) {
-                val rates = listOf(320, 192, 128)
+                val rates = AudioOutput.mp3Rates
                 ChoiceMenu(
                     "码率", rates.map { "$it kb/s" }, rates.indexOf(bitrate).coerceAtLeast(0),
                     modifier = Modifier.fillMaxWidth().padding(top = if (hasPrimaryRow || showAdditionalFormat) 8.dp else 0.dp),
@@ -907,7 +910,7 @@ private fun HomeResultOptions(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     HomeResultQualityMenu(
-                        label = "音质",
+                        label = if (mp3) "源音质" else "音质",
                         variants = neteaseVariants,
                         selectedQuality = quality,
                         selectedValue = NeteaseQuality.label(quality),
@@ -926,7 +929,7 @@ private fun HomeResultOptions(
 @Composable
 private fun HomeResultFormatMenu(mp3: Boolean, active: Boolean, onSelect: (Boolean) -> Unit) {
     ChoiceMenu(
-        "格式", listOf("保留原音", "MP3"), if (mp3) 1 else 0,
+        "格式", listOf("保留原格式", "MP3"), if (mp3) 1 else 0,
         modifier = Modifier.fillMaxWidth(), alignEnd = true, active = active,
     ) { onSelect(it == 1) }
 }

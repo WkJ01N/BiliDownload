@@ -154,7 +154,7 @@ def build_kt_scheme(mode: str, scale: str) -> list[str]:
     subcard = p['mauve'][1 if is_light else 2]
     if scale == 'amber':
         primary = p['amber'][10 if is_light else 8]
-        on_primary = palette['light']['gray'][0] if is_light else p['mauve'][11]
+        on_primary = palette['light']['gray'][0] if is_light else palette['light']['mauve'][11]
     else:
         primary = p[scale][8]
         on_primary = palette['light']['gray'][0]
@@ -195,7 +195,7 @@ def build_kt_scheme(mode: str, scale: str) -> list[str]:
         'surfaceContainerHighest': p['mauve'][3],
         'surfaceContainerLow': subcard,
         'surfaceContainerLowest': card,
-        'scrim': p['mauve'][11],
+        'scrim': p['mauve'][11] if is_light else '#000000',
     }
     return [f'        {k} = {hex_kt(v)},' for k, v in roles.items()]
 
@@ -261,7 +261,7 @@ kt = [
     '    val infoBg: Color,',
     ')',
     '',
-    'private fun radixScheme(dark: Boolean, scale: String): ColorScheme {',
+    'internal fun radixScheme(dark: Boolean, scale: String): ColorScheme {',
     '    return if (!dark) when (scale) {',
 ]
 
@@ -410,6 +410,7 @@ kt.extend([
     '            base.copy(',
     f'                background = if (dark) {hex_kt(palette["dark"]["mauve"][0])} else {hex_kt(palette["light"]["mauve"][2])},',
     f'                surface = if (dark) {hex_kt(palette["dark"]["mauve"][1])} else {hex_kt(palette["light"]["mauve"][0])},',
+    '                scrim = if (dark) Color.Black else base.scrim,',
     '            )',
     '        } else radixScheme(dark, scale)',
     '    }',

@@ -91,6 +91,39 @@ class NeteaseSearchTest {
     }
 
     @Test
+    fun artistSearchPagesByRawRowsAndOpensArtistLinks() = runBlocking {
+        val first = NeteaseClient.requestSearch(" 乐队 ", NeteaseSearchKind.Artist, 0, 3) { _, body ->
+            assertEquals(mapOf("s" to "乐队", "type" to "100", "offset" to "0", "limit" to "3"), fields(body))
+            JSONObject("""
+                {"result":{"artistCount":4,"artists":[
+                  {"id":"501","name":" 乐队名 ","musicSize":42,"alias":["乐团",null," ","Band"],
+                   "picUrl":"http://p1.music.126.net/artist.jpg","img1v1Url":"other"},
+                  {"id":0,"name":"无效"},{"id":502,"name":" "}
+                ]}}
+            """.trimIndent())
+        }
+        assertTrue(first.songs.isEmpty())
+        val artist = first.collections.single()
+        assertEquals("乐队名", artist.title)
+        assertEquals("乐团 / Band", artist.subtitle)
+        assertEquals(42, artist.trackCount)
+        assertEquals("https://p1.music.126.net/artist.jpg?param=500y500", artist.cover)
+        assertEquals("https://music.163.com/artist?id=501", artist.url)
+        assertEquals(NeteaseLink.artist(501), NeteaseLink.parse(artist.url))
+        assertEquals(3, first.nextOffset)
+
+        val last = NeteaseClient.requestSearch("乐队", NeteaseSearchKind.Artist, requireNotNull(first.nextOffset), 3) { _, body ->
+            assertEquals("3", fields(body)["offset"])
+            JSONObject("""{"result":{"artistCount":4,"artists":[
+                {"id":503,"name":"歌手","musicSize":0,"trackCount":8,"img1v1Url":"https://example.test/a.jpg"}
+            ]}}""")
+        }
+        assertEquals(8, last.collections.single().trackCount)
+        assertEquals("https://example.test/a.jpg?param=500y500", last.collections.single().cover)
+        assertNull(last.nextOffset)
+    }
+
+    @Test
     fun emptyAndBlankSearchHaveNoNextPage() = runBlocking {
         val blank = NeteaseClient.requestSearch("  ", NeteaseSearchKind.Song, 0, 30) { _, _ ->
             error("A blank query must not make an HTTP request")

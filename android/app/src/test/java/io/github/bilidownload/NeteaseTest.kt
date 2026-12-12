@@ -439,6 +439,34 @@ class NeteaseTest {
     }
 
     @Test
+    fun homeOutputKeepsSourceQualityIndependentOfMp3Bitrate() {
+        val song = mediaItem()
+        val original = NeteaseQuality.homeOutput(song, 999, 0)
+        assertEquals(".flac", original.extension)
+        assertFalse(original.needsProcessor)
+        assertEquals(22_477_500L, original.estimatedBytes)
+        val template = "{title} {quality}"
+        assertEquals("夜曲 无损.flac", FileNaming.render(song, template, extension = original.extension, quality = 999, audio = original))
+        assertEquals(listOf(320, 192, 128), AudioOutput.mp3Rates)
+        for (rate in AudioOutput.mp3Rates) {
+            val output = NeteaseQuality.homeOutput(song, 999, rate)
+            assertEquals(original.track, output.track)
+            assertTrue(output.needsProcessor)
+            assertEquals("audio/mpeg", output.mime)
+            assertEquals(".mp3", output.extension)
+            assertEquals(180L * rate * 125, output.estimatedBytes)
+            val name = FileNaming.render(song, template, extension = output.extension, quality = 999, audio = output)
+            assertEquals("夜曲 MP3 ${rate}k.mp3", name)
+            val entry = DownloadEntry("test", song, 999, outputFileNameTemplate = template, audioOutput = output)
+            assertEquals(name, FileNaming.neteaseDownloadName(entry, output.extension, 320, output))
+        }
+        val capped = NeteaseQuality.homeOutput(mediaItem(maxBitrate = 192_000, durationMs = 0), 999, 128)
+        assertEquals("netease-192", capped.track.id)
+        assertEquals(128, capped.mp3Kbps)
+        assertNull(capped.estimatedBytes)
+    }
+
+    @Test
     fun qualityTrackMetadata() {
         val item = mediaItem()
         val track = NeteaseQuality.trackFor(item, 999)
