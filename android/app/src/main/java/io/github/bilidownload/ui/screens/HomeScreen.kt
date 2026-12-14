@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -64,6 +66,28 @@ private data class HomeHeroActionState(
     val showRestoreInput: Boolean,
 )
 
+private class HomeHeroSnapshot(
+    var linkInput: String,
+    var searchInput: String,
+    var showRestoreInput: Boolean,
+    var showNextBatch: Boolean,
+    var linkAction: HomeHeroActionState,
+    var searchAction: HomeHeroActionState,
+)
+
+private fun AnimatedContentTransitionScope<Boolean>.heroPanelTransition(): ContentTransform {
+    val direction = if (targetState) 1 else -1
+    val enter = fadeIn(tween(200, delayMillis = 35, easing = FastOutSlowInEasing)) +
+        slideInHorizontally(tween(230, easing = FastOutSlowInEasing)) { width ->
+            direction * (width / 16)
+        }
+    val exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+        slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { width ->
+            -direction * (width / 16)
+        }
+    return (enter togetherWith exit).using(SizeTransform(clip = true) { _, _ -> HomeExpandSpec })
+}
+
 private fun AnimatedContentTransitionScope<*>.heroModeTransition(): ContentTransform {
     val enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
         scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.98f)
@@ -89,6 +113,7 @@ internal fun HomeScreen(
     parsedInput: String?,
     quickFabEnabled: Boolean,
     quickFabPosition: String,
+    showQuickClose: Boolean,
     onInputChange: (String) -> Unit,
     search: HomeSearchContent,
     onToggleSearch: (Boolean) -> Unit,
@@ -182,6 +207,8 @@ internal fun HomeScreen(
 
         // Hero Card
         item(key = "home_hero", contentType = "hero") {
+            val currentShowRestore = !search.active && !cachedInput.isNullOrBlank() && cachedInput != input
+            val currentShowNextBatch = !search.active && remainingImportedLinks > 0
             val actionState = HomeHeroActionState(
                 mode = when {
                     !search.active -> HomeHeroActionMode.Parse
@@ -190,144 +217,206 @@ internal fun HomeScreen(
                 },
                 loading = loading,
                 canSubmit = !search.active || input.isNotBlank(),
-                showRestoreInput = !search.active && !cachedInput.isNullOrBlank() && cachedInput != input,
+                showRestoreInput = currentShowRestore,
             )
+            val snapshot = remember {
+                HomeHeroSnapshot(
+                    linkInput = if (!search.active) input else "",
+                    searchInput = if (search.active) input else "",
+                    showRestoreInput = currentShowRestore,
+                    showNextBatch = currentShowNextBatch,
+                    linkAction = actionState.copy(mode = HomeHeroActionMode.Parse),
+                    searchAction = actionState.copy(
+                        mode = if (search.expandedTitle != null) HomeHeroActionMode.SearchDetails else HomeHeroActionMode.Search,
+                    ),
+                )
+            }
+            if (search.active) {
+                snapshot.searchInput = input
+                snapshot.searchAction = actionState
+            } else {
+                snapshot.linkInput = input
+                snapshot.showRestoreInput = currentShowRestore
+                snapshot.showNextBatch = currentShowNextBatch
+                snapshot.linkAction = actionState
+            }
             val latestSearchActive by rememberUpdatedState(search.active)
             val latestActionMode by rememberUpdatedState(actionState.mode)
+            val latestShowRestore by rememberUpdatedState(currentShowRestore)
             var lastRemainingCount by remember { mutableIntStateOf(remainingImportedLinks) }
             if (remainingImportedLinks > 0) {
                 SideEffect { lastRemainingCount = remainingImportedLinks }
             }
-            val hasHeroFooterTextAction = (!search.active && actionState.showRestoreInput) || (!search.active && remainingImportedLinks > 0)
-            val heroBottomPadding by animateDpAsState(
-                targetValue = if (hasHeroFooterTextAction) 8.dp else 16.dp,
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
-                label = "heroBottomPadding",
-            )
             SaltCard {
-                Column(
-                    modifier = Modifier
-                        .animateContentSize(HomeExpandSpec)
-                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = heroBottomPadding),
-                ) {
+                Column(modifier = Modifier.padding(top = 16.dp)) {
                     SaltSegmentedControl(
                         options = listOf("link" to "链接解析", "search" to "网易云搜索"),
                         selectedValue = if (search.active) "search" else "link",
                         onSelect = { onToggleSearch(it == "search") },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     )
-                    AnimatedVisibility(
-                        visible = search.active,
-                        enter = HomeHeroExpand,
-                        exit = HomeHeroShrink,
-                    ) {
-                        val semantics = if (search.active) Modifier else Modifier.clearAndSetSemantics { }
-                        SaltSegmentedControl(
-                            options = listOf(
-                                NeteaseSearchKind.Song.name to "单曲",
-                                NeteaseSearchKind.Album.name to "专辑",
-                                NeteaseSearchKind.Playlist.name to "歌单",
-                                NeteaseSearchKind.Artist.name to "歌手",
-                            ),
-                            selectedValue = search.kind.name,
-                            onSelect = { if (latestSearchActive) onSelectSearchKind(NeteaseSearchKind.valueOf(it)) },
-                            modifier = semantics.fillMaxWidth().padding(top = 12.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    SaltTextField(
-                        value = input,
-                        onValueChange = onInputChange,
-                        placeholder = if (search.active) "搜索歌曲、专辑、歌单或歌手" else "粘贴分享链接，多条可换行",
-                        minLines = if (search.active) 1 else 3,
-                        maxLines = if (search.active) 1 else 6,
-                        showClear = true,
-                        singleLine = search.active,
-                    )
-
-                    Spacer(Modifier.height(12.dp))
                     AnimatedContent(
-                        targetState = actionState,
+                        targetState = search.active,
                         modifier = Modifier.fillMaxWidth(),
-                        transitionSpec = { heroModeTransition() },
-                        // Keep the outgoing row's labels and visibility while the available actions change.
-                        contentKey = { it.mode },
-                        label = "homeHeroActions",
-                    ) { state ->
-                        val semantics = if (state.mode == actionState.mode) Modifier else Modifier.clearAndSetSemantics { }
-                        Column(
-                            modifier = semantics.fillMaxWidth(),
-                        ) {
-                            val submit: @Composable (Modifier) -> Unit = { modifier ->
-                                HomeHeroSubmitButton(
-                                    state = state,
-                                    onClick = { if (state.mode == latestActionMode) onParse() },
-                                    modifier = modifier,
+                        transitionSpec = { heroPanelTransition() },
+                        contentAlignment = Alignment.TopStart,
+                        label = "homeHeroPanel",
+                    ) { isSearchMode ->
+                        val isCurrent = isSearchMode == search.active
+                        val panelSemantics = if (isCurrent) Modifier else Modifier.clearAndSetSemantics { }
+                        if (isSearchMode) {
+                            val fieldValue = if (isCurrent) input else snapshot.searchInput
+                            val searchActionState = if (isCurrent) actionState else snapshot.searchAction
+                            Column(
+                                modifier = panelSemantics
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp),
+                            ) {
+                                SaltSegmentedControl(
+                                    options = listOf(
+                                        NeteaseSearchKind.Song.name to "单曲",
+                                        NeteaseSearchKind.Album.name to "专辑",
+                                        NeteaseSearchKind.Playlist.name to "歌单",
+                                        NeteaseSearchKind.Artist.name to "歌手",
+                                    ),
+                                    selectedValue = search.kind.name,
+                                    onSelect = { if (latestSearchActive) onSelectSearchKind(NeteaseSearchKind.valueOf(it)) },
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                            }
-                            when (state.mode) {
-                                HomeHeroActionMode.Search -> submit(Modifier.fillMaxWidth())
-                                HomeHeroActionMode.SearchDetails -> SaltButtonRow(
-                                    first = submit,
-                                    second = { modifier ->
-                                        SaltTextButton(
-                                            onClick = { if (state.mode == latestActionMode) onBackToSearchResults() },
-                                            modifier = modifier.heightIn(min = 48.dp),
-                                        ) { Text("返回搜索结果") }
-                                    },
+                                Spacer(Modifier.height(12.dp))
+                                SaltTextField(
+                                    value = fieldValue,
+                                    onValueChange = { if (latestSearchActive) onInputChange(it) },
+                                    placeholder = "搜索歌曲、专辑、歌单或歌手",
+                                    minLines = 1,
+                                    maxLines = 1,
+                                    showClear = true,
+                                    singleLine = true,
                                 )
-                                HomeHeroActionMode.Parse -> {
-                                    SaltButtonRow(
-                                        first = submit,
-                                        second = { modifier ->
-                                            SaltTonalButton(
-                                                onClick = { if (!latestSearchActive) onPaste() },
-                                                modifier = modifier.heightIn(min = 48.dp),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            ) {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_paste),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("粘贴")
-                                            }
-                                        },
-                                    )
-                                    AnimatedVisibility(
-                                        visible = state.showRestoreInput,
-                                        modifier = Modifier.align(Alignment.End),
-                                        enter = HomeHeroExpand,
-                                        exit = HomeHeroShrink,
-                                    ) {
-                                        SaltTextButton(
-                                            onClick = {
-                                                if (!latestSearchActive && actionState.showRestoreInput) onRestoreCachedInput()
-                                            },
-                                            compact = true,
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        ) { Text("填回上次链接") }
+                                Spacer(Modifier.height(12.dp))
+                                AnimatedContent(
+                                    targetState = searchActionState,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    transitionSpec = { heroModeTransition() },
+                                    contentKey = { it.mode },
+                                    label = "homeHeroActions",
+                                ) { state ->
+                                    val actionSemantics = if (isCurrent && state.mode == searchActionState.mode) {
+                                        Modifier
+                                    } else {
+                                        Modifier.clearAndSetSemantics { }
+                                    }
+                                    val submit: @Composable (Modifier) -> Unit = { modifier ->
+                                        HomeHeroSubmitButton(
+                                            state = state,
+                                            onClick = { if (latestSearchActive && state.mode == latestActionMode) onParse() },
+                                            modifier = modifier,
+                                        )
+                                    }
+                                    Box(modifier = actionSemantics.fillMaxWidth()) {
+                                        when (state.mode) {
+                                            HomeHeroActionMode.SearchDetails -> SaltButtonRow(
+                                                first = submit,
+                                                second = { modifier ->
+                                                    SaltTextButton(
+                                                        onClick = {
+                                                            if (latestSearchActive && state.mode == latestActionMode) {
+                                                                onBackToSearchResults()
+                                                            }
+                                                        },
+                                                        modifier = modifier.heightIn(min = 48.dp),
+                                                    ) { Text("返回搜索结果") }
+                                                },
+                                            )
+                                            else -> submit(Modifier.fillMaxWidth())
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = !search.active && remainingImportedLinks > 0,
-                        enter = HomeHeroExpand,
-                        exit = HomeHeroShrink,
-                    ) {
-                        val visibleCount = remainingImportedLinks.takeIf { it > 0 } ?: lastRemainingCount
-                        SaltTextButton(
-                            enabled = !loading && !importingLinkFile && !search.active && remainingImportedLinks > 0,
-                            compact = true,
-                            onClick = { if (!latestSearchActive && remainingImportedLinks > 0) onParseImportedBatch() },
-                            modifier = Modifier.padding(top = 6.dp),
-                        ) {
-                            Text("解析下一批（剩余 $visibleCount 条）")
+                        } else {
+                            val fieldValue = if (isCurrent) input else snapshot.linkInput
+                            val linkActionState = if (isCurrent) actionState else snapshot.linkAction
+                            val showRestore = if (isCurrent) currentShowRestore else snapshot.showRestoreInput
+                            val showNextBatch = if (isCurrent) currentShowNextBatch else snapshot.showNextBatch
+                            val linkBottomPadding by animateDpAsState(
+                                targetValue = if (showRestore || showNextBatch) 8.dp else 16.dp,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                label = "heroBottomPadding",
+                            )
+                            Column(
+                                modifier = panelSemantics
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = linkBottomPadding),
+                            ) {
+                                SaltTextField(
+                                    value = fieldValue,
+                                    onValueChange = { if (!latestSearchActive) onInputChange(it) },
+                                    placeholder = "粘贴分享链接，多条可换行",
+                                    modifier = Modifier.animateContentSize(HomeExpandSpec),
+                                    minLines = 3,
+                                    maxLines = 6,
+                                    showClear = true,
+                                    singleLine = false,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                SaltButtonRow(
+                                    first = { modifier ->
+                                        HomeHeroSubmitButton(
+                                            state = linkActionState,
+                                            onClick = { if (!latestSearchActive) onParse() },
+                                            modifier = modifier,
+                                        )
+                                    },
+                                    second = { modifier ->
+                                        SaltTonalButton(
+                                            onClick = { if (!latestSearchActive) onPaste() },
+                                            modifier = modifier.heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_paste),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("粘贴")
+                                        }
+                                    },
+                                )
+                                AnimatedVisibility(
+                                    visible = showRestore,
+                                    modifier = Modifier.align(Alignment.End),
+                                    enter = HomeHeroExpand,
+                                    exit = HomeHeroShrink,
+                                ) {
+                                    SaltTextButton(
+                                        onClick = {
+                                            if (!latestSearchActive && latestShowRestore) onRestoreCachedInput()
+                                        },
+                                        compact = true,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    ) { Text("填回上次链接") }
+                                }
+                                AnimatedVisibility(
+                                    visible = showNextBatch,
+                                    enter = HomeHeroExpand,
+                                    exit = HomeHeroShrink,
+                                ) {
+                                    val visibleCount = remainingImportedLinks.takeIf { it > 0 } ?: lastRemainingCount
+                                    SaltTextButton(
+                                        enabled = if (isCurrent) {
+                                            !loading && !importingLinkFile && remainingImportedLinks > 0
+                                        } else {
+                                            !linkActionState.loading && !importingLinkFile && lastRemainingCount > 0
+                                        },
+                                        compact = true,
+                                        onClick = { if (!latestSearchActive && remainingImportedLinks > 0) onParseImportedBatch() },
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    ) {
+                                        Text("解析下一批（剩余 $visibleCount 条）")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -778,6 +867,8 @@ internal fun HomeScreen(
             position = quickFabPosition,
             step = quickStep,
             loading = loading,
+            showQuickClose = showQuickClose,
+            onCloseResults = onCloseResults,
             onClick = quickAction@{
                 if (loading) return@quickAction
                 when (quickStep) {
@@ -962,6 +1053,8 @@ private fun HomeQuickAction(
     position: String,
     step: HomeQuickFabStep,
     loading: Boolean,
+    showQuickClose: Boolean,
+    onCloseResults: () -> Unit,
     onClick: () -> Unit,
 ) {
     var visibleWhileScrolling by remember(listState, enabled, step) { mutableStateOf(true) }
@@ -985,13 +1078,23 @@ private fun HomeQuickAction(
 
     val visible = enabled && visibleWhileScrolling
     SaltBottomFloatingAction(visible = visible, position = position) {
-        SaltQuickActionFab(
-            step = step,
-            loading = loading,
-            onClick = onClick,
+        Column(
             modifier = if (visible) Modifier else Modifier.clearAndSetSemantics { },
-            enabled = visible,
-        )
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SaltQuickCloseFab(
+                visible = showQuickClose,
+                enabled = visible && !loading,
+                onClick = onCloseResults,
+            )
+            SaltQuickActionFab(
+                step = step,
+                loading = loading,
+                onClick = onClick,
+                enabled = visible,
+            )
+        }
     }
 }
 

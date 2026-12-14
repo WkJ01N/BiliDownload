@@ -296,7 +296,7 @@
               </Border>
 
               <Grid>
-                <StackPanel x:Name="LinkModePanel" Spacing="10">
+                <StackPanel x:Name="LinkModePanel" VerticalAlignment="Top" Spacing="10">
                   <TextBox x:Name="LinkInput" PlaceholderText="粘贴分享链接，多条可换行"
                            AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="156"
                            CornerRadius="10" TextChanged="LinkInput_TextChanged"/>
@@ -322,7 +322,7 @@
                   </controls:SaltWrapPanel>
                 </StackPanel>
 
-                <StackPanel x:Name="SearchModePanel" Visibility="Collapsed" Spacing="8">
+                <StackPanel x:Name="SearchModePanel" VerticalAlignment="Top" Visibility="Collapsed" Spacing="8">
                   <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*"/>
@@ -483,6 +483,11 @@
       <Button x:Name="HomeScrollTopButton" Style="{StaticResource HomeFabStyle}"
               Visibility="Collapsed" AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
         <FontIcon Glyph="&#xE70E;" FontSize="18"/>
+      </Button>
+      <Button x:Name="HomeCloseResultsFab" Style="{StaticResource HomeFabStyle}"
+              Visibility="Collapsed" IsHitTestVisible="False" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+              AutomationProperties.Name="关闭解析结果" ToolTipService.ToolTip="关闭解析结果" Click="CloseResultsFab_Click">
+        <FontIcon Glyph="&#xE711;" FontSize="16"/>
       </Button>
       <Button x:Name="HomeQuickFab" Style="{StaticResource HomeFabStyle}"
               Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"

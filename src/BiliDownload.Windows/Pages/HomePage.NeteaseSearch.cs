@@ -284,6 +284,7 @@ public sealed partial class HomePage
         estimating?.Cancel();
         needsEstimate = false;
         activeParsedKey = null;
+        downloadedParsedKey = null;
         resolvedItems = [];
         estimates.Clear();
         audioTracks.Clear();

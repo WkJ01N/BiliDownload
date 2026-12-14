@@ -13,13 +13,13 @@ class ShortLinks(private val request: suspend (String) -> RedirectResponse, priv
 
     suspend fun expand(original: String): String = gate.withLock {
         var url = https(URI(original))
-        if (!URI(url).host.equals("b23.tv", true)) return@withLock url
+        if (!Links.isBiliShortHost(URI(url).host)) return@withLock url
         cache[url]?.takeIf { it.second > clock() }?.let { return@withLock it.first }
         val key = url
         val visited = mutableSetOf<String>()
         withTimeout(10_000) {
             var hops = 0
-            while (URI(url).host.equals("b23.tv", true)) {
+            while (Links.isBiliShortHost(URI(url).host)) {
                 if(!Links.allowed(url)) throw BiliException("短链接跳转到不支持的网站。")
                 if(!visited.add(url)) throw BiliException("短链接发生循环跳转。")
                 if(hops++ >= 6) throw BiliException("短链接跳转次数过多。")

@@ -177,7 +177,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     private SigningCache? signingKeys;
     private async Task<Uri> ExpandAsync(Uri uri, CancellationToken ct)
     {
-        if (!uri.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)) return uri;
+        if (!LinkParser.IsBiliShortHost(uri.Host)) return uri;
         await shortGate.WaitAsync(ct);
         try {
             var original = uri.GetLeftPart(UriPartial.Query);
@@ -186,7 +186,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             var visited = new HashSet<string>();
             for (var i = 0; i < 6; i++) {
                 if (!LinkParser.IsAllowed(uri)) throw new BiliException("链接跳转到了不支持的网站。");
-                if (!uri.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)) break;
+                if (!LinkParser.IsBiliShortHost(uri.Host)) break;
                 if (!visited.Add(uri.AbsoluteUri)) throw new BiliException("短链接发生循环跳转。");
                 if (uri.Scheme == "http") uri = new UriBuilder(uri) { Scheme = "https", Port = -1 }.Uri;
                 using var hop = CancellationTokenSource.CreateLinkedTokenSource(budget.Token); hop.CancelAfter(TimeSpan.FromSeconds(4));
@@ -203,7 +203,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 else throw new BiliException("短链接无法跳转，请使用完整视频链接。");
             }
             if (!LinkParser.IsAllowed(uri)) throw new BiliException("链接跳转到了不支持的网站。");
-            if (uri.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)) throw new BiliException("短链接跳转次数过多。");
+            if (LinkParser.IsBiliShortHost(uri.Host)) throw new BiliException("短链接跳转次数过多。");
             if (shortCache.Count >= 128) shortCache.Remove(shortCache.Keys.First());
             shortCache[original] = (uri, DateTimeOffset.UtcNow.AddMinutes(10));
             return uri;

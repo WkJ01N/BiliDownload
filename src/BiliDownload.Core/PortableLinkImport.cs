@@ -90,7 +90,7 @@ public static partial class PortableLinkImport
             if (netease.ArtistId is { } artist) return NeteaseUrl("artist", artist);
         }
 
-        if (uri.IdnHost is "b23.tv" or "t.co" or "163cn.tv")
+        if (LinkParser.IsBiliShortHost(uri.IdnHost) || uri.IdnHost is "t.co" or "163cn.tv")
         {
             var path = uri.AbsolutePath.TrimEnd('/');
             return allowShort && (uri.IdnHost == "t.co" ? XLink.IsShort(uri) : ShortPath().IsMatch(path))

@@ -46,6 +46,7 @@ public sealed partial class HomePage
 
         var input = LinkInput.Text;
         CheckQuickAction("下载选中内容");
+        CheckQuickClose(false);
         LinkInput.Text = "";
         CheckQuickAction("粘贴剪贴板链接");
         LinkInput.Text = "https://www.bilibili.com/video/BV1MU411S7iJ";
@@ -106,15 +107,18 @@ public sealed partial class HomePage
         Results.SelectedItems.Add(savedRows[0]);
         SelectNone_Click(this, null!);
         SelectNone_Click(this, null!);
-        if (Results.Items.Count != 0 || ResultActions.Visibility != Visibility.Collapsed || EmptyGuide.Visibility != Visibility.Visible)
+        if (Results.Items.Count != 0 || ResultActions.Visibility != Visibility.Collapsed || EmptyGuide.Visibility != Visibility.Visible ||
+            LinkInput.Text != input)
             throw new InvalidOperationException("The second dismissal did not return to the initial guide.");
 
         VerifyMixedQualitySmoke();
+        await VerifyQuickCloseSmokeAsync();
         ShowResultSmokeState();
         await RealizeCardAsync(0);
         await Task.Delay(120);
         await CheckCardAsync(0, enabled: true, selected: true, "修改文件名", "动图格式：原始 MP4");
-        return "Result cards passed selection and inset, commands, cover reuse, pinned title, mode restoration, mixed quality limits, download snapshots, dismissal, list virtualization, and FAB states.";
+        await VerifyQuickCloseLayoutAsync();
+        return "Result cards passed selection and inset, commands, cover reuse, pinned title, mode restoration, mixed quality limits, download snapshots, dismissal, list virtualization, FAB states and one-step close after enqueue.";
 
         void CheckQuickAction(string expected)
         {
@@ -198,6 +202,109 @@ public sealed partial class HomePage
         }
 
         static double Left(UIElement element, UIElement relativeTo) => element.TransformToVisual(relativeTo).TransformPoint(new Point()).X;
+    }
+
+    private void CheckQuickClose(bool visible)
+    {
+        if ((HomeCloseResultsFab.Visibility == Visibility.Visible) != visible || HomeCloseResultsFab.IsHitTestVisible != visible ||
+            visible && (!HomeCloseResultsFab.IsEnabled || HomeQuickFab.Visibility != Visibility.Visible ||
+                        AutomationProperties.GetName(HomeCloseResultsFab) != "关闭解析结果"))
+            throw new InvalidOperationException($"Unexpected quick close state (expected visible: {visible}).");
+    }
+
+    private async Task VerifyQuickCloseSmokeAsync()
+    {
+        // Exercise the real enqueue paths with a local document that needs no network or media components.
+        var id = Guid.NewGuid().ToString("N");
+        const string source = "https://x.com/i/status/123";
+        var item = new MediaItem($"x:{id}:doc", "快捷关闭检查", "", "", MediaKind.Video, 0, "", 0, 0, 1, source,
+            X: new(id, "fixture", "doc", "markdown", ".md", Markdown: "# 快捷关闭检查"));
+        LinkInput.Text = lastInput = source;
+        activeParsedKey = CanonicalParseKey(source);
+        resolvedItems = [item];
+        var row = new ResultRow(item, NameFor(item));
+        Results.ItemsSource = new[] { row };
+        Results.SelectedItems.Add(row);
+        RevealResultActions("找到 1 个条目");
+        Results.UpdateLayout();
+        GetHomeScrollViewer()?.ChangeView(null, 0, null, disableAnimation: true);
+        await Task.Yield();
+        CheckQuickClose(false);
+        try
+        {
+            await RunQuickActionAsync(QuickAction.Download);
+            CheckQuickClose(true);
+            SelectNone_Click(this, null!);
+            CheckQuickClose(true);
+            Results.SelectedItems.Add(row);
+            SetSearchMode(true);
+            CheckQuickClose(false);
+            SetSearchMode(false);
+            CheckQuickClose(true);
+
+            await ParseAsync(false);
+            CheckQuickClose(true);
+            const string otherSource = "https://x.com/i/status/456";
+            var sourceKey = CanonicalParseKey(source);
+            var otherKey = CanonicalParseKey(otherSource);
+            parseCache[sourceKey] = new ParsedCacheEntry([item], [item.Id], [], new(), new(), DateTime.UtcNow, sessionRevision);
+            parseCache[otherKey] = new ParsedCacheEntry([item], [item.Id], [], new(), new(), DateTime.UtcNow, sessionRevision);
+            try
+            {
+                LinkInput.Text = otherSource;
+                await ParseAsync(false);
+                CheckQuickClose(false);
+                LinkInput.Text = source;
+                await ParseAsync(false);
+                CheckQuickClose(false);
+            }
+            finally
+            {
+                parseCache.Remove(sourceKey);
+                parseCache.Remove(otherKey);
+            }
+            await DownloadSelectedAsync(false);
+            SuspendHome();
+            ResumeEstimation();
+            CheckQuickClose(true);
+            if (Results.SelectedItems.Count != 1) throw new InvalidOperationException("Quick close needs a selected row.");
+            CloseResultsFab_Click(HomeCloseResultsFab, null!);
+            CheckQuickClose(false);
+            if (resolvedItems.Length != 0 || Results.Items.Count != 0 || EmptyGuide.Visibility != Visibility.Visible ||
+                LinkInput.Text != "" || RestoreLinkButton.Visibility != Visibility.Visible ||
+                HomeQuickFab.Visibility != Visibility.Visible || AutomationProperties.GetName(HomeQuickFab) != "粘贴剪贴板链接")
+                throw new InvalidOperationException("Quick close did not return directly to the paste action and initial guide.");
+            RestoreLink_Click(this, null!);
+            if (LinkInput.Text != source) throw new InvalidOperationException("Quick close lost the last parsed input.");
+        }
+        finally
+        {
+            var queue = App.Services.Queue;
+            foreach (var task in queue.Snapshot().Where(task => task.Item.Id == item.Id))
+                await queue.RemoveAsync(task.Id, deleteFile: true);
+        }
+    }
+
+    private async Task VerifyQuickCloseLayoutAsync()
+    {
+        // Leave the sample cards and both floating actions visible in the layout captures.
+        downloadedParsedKey = activeParsedKey;
+        RefreshQuickActions();
+        var viewer = GetHomeScrollViewer() ?? throw new InvalidOperationException("Missing home scroll viewer.");
+        if (viewer.VerticalOffset > ScrollDirectionThreshold)
+        {
+            CheckQuickClose(false);
+            viewer.ChangeView(null, Math.Max(0, viewer.VerticalOffset - 60), null, disableAnimation: true);
+            await Task.Delay(120);
+        }
+        CheckQuickClose(true);
+        SetSearchMode(true);
+        SetSearchMode(false);
+        await Task.Delay(120);
+        CheckQuickClose(true);
+        var close = HomeCloseResultsFab.TransformToVisual(HomeQuickFab).TransformPoint(new Point(HomeCloseResultsFab.ActualWidth / 2, 0));
+        if (Math.Abs(close.X - HomeQuickFab.ActualWidth / 2) > 1 || close.Y + HomeCloseResultsFab.ActualHeight >= 0)
+            throw new InvalidOperationException("Quick close was not centered above the main floating action.");
     }
 
     private void VerifyMixedQualitySmoke()

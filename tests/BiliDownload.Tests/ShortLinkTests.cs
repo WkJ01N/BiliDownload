@@ -44,6 +44,25 @@ public class ShortLinkTests {
         var error = await Assert.ThrowsAsync<BiliException>(() => client.ResolveAsync("https://b23.tv/slow"));
         Assert.Contains("超时",error.Message);
     }
+    [Fact] public async Task ExpandsBili2233ShareLinksAndClipboard() {
+        const string share = "【觉醒了前世记忆-哔哩哔哩】 https://bili2233.cn/gM621C5";
+        Assert.Equal(["https://bili2233.cn/gM621C5"], ClipboardPolicy.Links(share));
+        Assert.Equal("https://bili2233.cn/gM621C5", PortableLinkImport.Normalize("https://bili2233.cn/gM621C5?share_medium=android", allowShort: true));
+        var hops = new List<string>();
+        using var client = new BiliClient(new Handler((r,ct) => {
+            var host = r.RequestUri!.Host;
+            if (LinkParser.IsBiliShortHost(host)) {
+                hops.Add(host);
+                return Task.FromResult(host == "bili2233.cn"
+                    ? Redirect("https://b23.tv/hop")
+                    : Redirect("https://www.bilibili.com/video/BV1xx411c7mD?p=2"));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(View) });
+        }));
+        var catalog = Assert.Single(await client.ResolveAsync(share));
+        Assert.Equal("video:2", catalog.TargetItemId);
+        Assert.Equal(["bili2233.cn", "b23.tv"], hops);
+    }
     [Fact] public async Task SigningKeysAreReusedAndInvalidatedAfterRejection() {
         var navCalls = 0;
         using var client = new BiliClient(new Handler((r,ct) => {

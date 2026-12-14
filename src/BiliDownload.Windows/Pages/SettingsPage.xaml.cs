@@ -36,7 +36,7 @@ public sealed partial class SettingsPage : Page
         settingsPanels = [PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents];
         settingDescriptions = settingsPanels.Select(panel => FindSettingDescriptions(panel).ToArray()).ToArray();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.3"}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.4"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
         {
             "name" => "默认名称",

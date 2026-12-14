@@ -103,7 +103,7 @@ public sealed partial class HomePage
 
     private void RefreshQuickActions()
     {
-        if (HomeQuickFab == null || HomeQuickFabIcon == null || HomeScrollTopButton == null ||
+        if (HomeQuickFab == null || HomeQuickFabIcon == null || HomeScrollTopButton == null || HomeCloseResultsFab == null ||
             LinkInput == null || Results == null || ParseButton == null || PasteButton == null || DownloadButton == null) return;
 
         var settings = App.Services.Settings;
@@ -115,6 +115,8 @@ public sealed partial class HomePage
             quickActionTooltipSettings = settings;
         }
 
+        var actionsEnabled = !quickActionInProgress && !preparingDownloads && !closingResults && parsing == null;
+        HomeCloseResultsFab.IsEnabled = actionsEnabled;
         if (!searchMode)
         {
             var action = CurrentQuickAction();
@@ -136,19 +138,21 @@ public sealed partial class HomePage
                     });
                 else HomeQuickFabIcon.Glyph = glyph;
             }
-            HomeQuickFab.IsEnabled = !quickActionInProgress && !preparingDownloads && !closingResults && parsing == null &&
-                (action != QuickAction.Download || DownloadButton.IsEnabled);
+            HomeQuickFab.IsEnabled = actionsEnabled && (action != QuickAction.Download || DownloadButton.IsEnabled);
         }
         RefreshQuickVisibility();
     }
 
     private void RefreshQuickVisibility()
     {
-        if (HomeQuickFab == null || HomeScrollTopButton == null) return;
+        if (HomeQuickFab == null || HomeScrollTopButton == null || HomeCloseResultsFab == null) return;
         var showQuickFab = App.Services.Settings.ShowHomeQuickFab && !searchMode && !hideQuickFabForScroll;
+        var showCloseFab = showQuickFab && resolvedItems.Length > 0 && activeParsedKey != null && downloadedParsedKey == activeParsedKey;
         var showScrollTop = homeScrollViewer?.VerticalOffset > ScrollTopThreshold;
         UiMotion.SetFloatingButtonScrollVisibility(HomeQuickFab, showQuickFab);
         HomeQuickFab.IsHitTestVisible = showQuickFab;
+        UiMotion.SetFloatingButtonScrollVisibility(HomeCloseResultsFab, showCloseFab);
+        HomeCloseResultsFab.IsHitTestVisible = HomeCloseResultsFab.IsTabStop = showCloseFab;
         UiMotion.SetFloatingButtonScrollVisibility(HomeScrollTopButton, showScrollTop);
         HomeScrollTopButton.IsHitTestVisible = showScrollTop;
     }
@@ -218,6 +222,13 @@ public sealed partial class HomePage
     private async void QuickFab_Click(object sender, RoutedEventArgs e)
     {
         if (!searchMode && App.Services.Settings.ShowHomeQuickFab) await RunQuickActionAsync(CurrentQuickAction());
+    }
+
+    private void CloseResultsFab_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanUseHomeCommands() || !HomeCloseResultsFab.IsHitTestVisible || !HomeCloseResultsFab.IsEnabled) return;
+        GetHomeScrollViewer()?.ChangeView(null, 0, null);
+        BeginResultClose(LinkInput.Text);
     }
 
     private void ScrollTop_Click(object sender, RoutedEventArgs e) => GetHomeScrollViewer()?.ChangeView(null, 0, null);

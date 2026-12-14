@@ -58,7 +58,7 @@ internal object PortableLinks {
             uri.rawFragment?.let { append('#').append(it) }
         }
 
-        if (host in setOf("b23.tv", "163cn.tv", "t.co")) {
+        if (Links.isBiliShortHost(host) || host in setOf("163cn.tv", "t.co")) {
             if (!allowShort || !shortToken.matches(path) || (host == "t.co" && !XLink.short(url))) return null
             return "https://$host$path"
         }

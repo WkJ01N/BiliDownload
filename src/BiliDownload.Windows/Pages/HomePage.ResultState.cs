@@ -8,25 +8,28 @@ namespace BiliDownload_Windows.Pages;
 public sealed partial class HomePage
 {
     private sealed record LinkResults(
-        string? Key, string? VideoQualityReference, string? NeteaseQualityReference, bool ClipboardMode, bool LastParseFailed,
+        string? Key, string? DownloadedKey, string? VideoQualityReference, string? NeteaseQualityReference,
+        bool ClipboardMode, bool LastParseFailed,
         MediaItem[] Items, ResultRow[] Rows, HashSet<string> Selection, PlaylistCursor[] Pages,
         IReadOnlyDictionary<string, IReadOnlyList<MediaVariant>> Estimates,
         IReadOnlyDictionary<string, IReadOnlyList<AudioTrack>> Tracks,
         IReadOnlyDictionary<string, string> TrackIds, IReadOnlyDictionary<string, string> Names, string[] GifExports,
         int Mode, int Export, int Rate, object? QualityOptions, object? Quality,
-        object? NeteaseQualityOptions, object? NeteaseQuality, double ScrollOffset);
+        object? NeteaseQualityOptions, object? NeteaseQuality, double ScrollOffset, bool QuickFabHiddenForScroll);
 
     private LinkResults? savedLinkResults;
     private bool showingCollections;
     private bool closingResults;
+    private string? quickCloseInput;
 
-    private LinkResults CaptureLinkResults() => new(activeParsedKey, videoQualityReference, neteaseQualityReference, clipboardMode, lastParseFailed,
+    private LinkResults CaptureLinkResults() => new(activeParsedKey, downloadedParsedKey, videoQualityReference, neteaseQualityReference,
+        clipboardMode, lastParseFailed,
         resolvedItems, Results.Items.OfType<ResultRow>().ToArray(),
         Results.SelectedItems.OfType<ResultRow>().Select(row => row.Id).ToHashSet(), pages.ToArray(),
         new Dictionary<string, IReadOnlyList<MediaVariant>>(estimates), new Dictionary<string, IReadOnlyList<AudioTrack>>(audioTracks),
         new Dictionary<string, string>(trackIds), new Dictionary<string, string>(names), gifExports.ToArray(),
         ModeBox.SelectedIndex, ExportBox.SelectedIndex, RateBox.SelectedIndex, QualityBox.ItemsSource, QualityBox.SelectedItem,
-        NeteaseQualityBox.ItemsSource, NeteaseQualityBox.SelectedItem, GetHomeScrollViewer()?.VerticalOffset ?? 0);
+        NeteaseQualityBox.ItemsSource, NeteaseQualityBox.SelectedItem, GetHomeScrollViewer()?.VerticalOffset ?? 0, hideQuickFabForScroll);
 
     private void RestoreLinkResults(LinkResults state)
     {
@@ -34,6 +37,7 @@ public sealed partial class HomePage
         try
         {
             activeParsedKey = state.Key;
+            downloadedParsedKey = state.DownloadedKey;
             videoQualityReference = state.VideoQualityReference;
             neteaseQualityReference = state.NeteaseQualityReference;
             clipboardMode = state.ClipboardMode;
@@ -62,8 +66,12 @@ public sealed partial class HomePage
         if (state.ScrollOffset > 0)
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (!searchMode && ReferenceEquals(Results.ItemsSource, state.Rows))
-                    GetHomeScrollViewer()?.ChangeView(null, state.ScrollOffset, null, disableAnimation: true);
+                if (searchMode || !ReferenceEquals(Results.ItemsSource, state.Rows) || closingResults) return;
+                // Restoring an offset is not a downward scroll gesture.
+                scrollDirectionOffset = state.ScrollOffset;
+                hideQuickFabForScroll = state.QuickFabHiddenForScroll;
+                GetHomeScrollViewer()?.ChangeView(null, state.ScrollOffset, null, disableAnimation: true);
+                RefreshQuickVisibility();
             });
     }
 
@@ -92,6 +100,7 @@ public sealed partial class HomePage
     {
         if (!closingResults) return;
         closingResults = false;
+        quickCloseInput = null;
         if (Results.ItemsPanelRoot is { } panel) UiMotion.AnimateReveal(panel, durationMs: 0);
     }
 
@@ -99,7 +108,15 @@ public sealed partial class HomePage
     private void FinishResultClose()
     {
         if (!closingResults) return;
+        var inputToClear = quickCloseInput;
         ResetResultClose();
+        // A paste or an import may have supplied the next link during the exit animation.
+        if (inputToClear != null && LinkInput.Text == inputToClear)
+        {
+            LinkInput.Text = "";
+            UpdateClearVisibility();
+            ClearSearchNotice();
+        }
         if (searchMode && expandedSearchCollection != null)
         {
             SearchBack_Click(this, null!);
@@ -132,8 +149,14 @@ public sealed partial class HomePage
             Results.SelectedItems.Clear();
             return;
         }
+        BeginResultClose();
+    }
 
+    private void BeginResultClose(string? inputToClear = null)
+    {
         CancelPending();
+        quickCloseInput = inputToClear;
+        downloadedParsedKey = null;
         closingResults = true;
         RefreshQuickActions();
         var panel = Results.ItemsPanelRoot;

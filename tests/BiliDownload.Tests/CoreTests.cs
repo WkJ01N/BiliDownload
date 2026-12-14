@@ -11,12 +11,19 @@ public sealed class CoreTests
 {
     [Theory]
     [InlineData("【视频】 https://b23.tv/abcd。", "b23.tv")]
+    [InlineData("【觉醒了前世记忆-哔哩哔哩】 https://bili2233.cn/gM621C5", "bili2233.cn")]
+    [InlineData("分享 https://bili22.cn/abc", "bili22.cn")]
+    [InlineData("分享 https://bili23.cn/abc", "bili23.cn")]
+    [InlineData("分享 https://bili33.cn/abc", "bili33.cn")]
+    [InlineData("分享 https://acg.tv/av123", "acg.tv")]
     [InlineData("https://www.bilibili.com/video/BV1xx411c7mD?p=2", "www.bilibili.com")]
     [InlineData("BV1xx411c7mD", "www.bilibili.com")]
     public void ExtractsShareText(string text, string host) => Assert.Equal(host, Assert.Single(LinkParser.Extract(text)).Host);
     [Theory]
     [InlineData("https://bilibili.com.attacker.test/video/BV1xx411c7mD")]
+    [InlineData("https://bili2233.cn.attacker.test/gM621C5")]
     [InlineData("https://b23.tv:1234/x")]
+    [InlineData("https://bili2233.cn:1234/gM621C5")]
     [InlineData("https://example.com")]
     [InlineData("不是链接")]
     public void RejectsUnsupportedLinks(string text) => Assert.Empty(LinkParser.Extract(text));

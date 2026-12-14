@@ -11,7 +11,7 @@ public static class ClipboardPolicy
     public static string[] Links(string text) => LinkParser.ExtractSupported(text).Where(u => XLink.Parse(u) != null || XLink.IsShort(u) || YoutubeLink.Parse(u) != null ||
         NeteaseLink.Parse(u) != null || NeteaseLink.IsShort(u) || ExternalMediaLink.Parse(u) != null ||
         LinkParser.ParseBiliCollection(u) != null ||
-        u.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase) ||
+        LinkParser.IsBiliShortHost(u.Host) ||
         u.AbsolutePath.StartsWith("/video/", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/bangumi/play/", StringComparison.OrdinalIgnoreCase) ||
         u.AbsolutePath.StartsWith("/bangumi/media/", StringComparison.OrdinalIgnoreCase) ||
@@ -24,7 +24,7 @@ public static class ClipboardPolicy
             if (YoutubeLink.Parse(u) is { } youtube) return youtube.Canonical;
             if (ExternalMediaLink.Parse(u) is { } external) return external.RequestUrl;
             if (LinkParser.ParseBiliCollection(u) is { } collection) return collection.Canonical;
-            if (u.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)) return u.AbsoluteUri;
+            if (LinkParser.IsBiliShortHost(u.Host)) return u.AbsoluteUri;
             var page = BiliClient.ParseQuery(u).GetValueOrDefault("p");
             return "https://www.bilibili.com" + u.AbsolutePath.TrimEnd('/') + (page == null ? "" : "?p=" + Uri.EscapeDataString(page));
         }).Distinct(StringComparer.Ordinal).ToArray();

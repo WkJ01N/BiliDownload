@@ -118,6 +118,12 @@ private val savedText = Saver<String?, String>(
     restore = { it },
 )
 
+// Refreshing the same link also starts a new batch. An older enqueue may still be in flight.
+internal data class HomeResultBatch(val key: String, val revision: Int) {
+    fun acceptedKey(current: HomeResultBatch?, result: DownloadActions.BatchResult): String? =
+        key.takeIf { current == this && result.failed == 0 }
+}
+
 private val queueFilterSaver = listSaver<QueueFilterState, String>(
     save = { filter ->
         val platforms = if (filter.hasPlatformFilter) filter.platforms.map { it.name } else emptyList()
@@ -491,6 +497,16 @@ class MainActivity : ComponentActivity() {
             var savedLastInput by rememberSaveable(stateSaver = savedText) { mutableStateOf(prefs.getString("lastParsedInput", null)) }
             var parsedInput by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
             var activeParsedKey by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
+            var downloadedParsedKey by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
+            var resultRevision by remember { mutableIntStateOf(0) }
+            fun resetQuickClose() {
+                downloadedParsedKey = null
+                resultRevision++
+            }
+            fun currentLinkBatch(): HomeResultBatch? = activeParsedKey
+                ?.takeIf { !searchMode && media.isNotEmpty() }
+                ?.let { HomeResultBatch(it, resultRevision) }
+
             var sessionRevision by remember { mutableIntStateOf(0) }
             val parseCache = remember {
                 object : LinkedHashMap<String, ParsedCacheEntry>(16, 0.75f, true) {
@@ -700,13 +716,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun enqueueDownloads(build: () -> List<DownloadEntry>) = downloadCommand {
+            fun enqueueDownloads(homeBatch: HomeResultBatch? = null, build: () -> List<DownloadEntry>) = downloadCommand {
                 // Freeze the selection and naming preferences before moving the work off the UI thread.
                 val snapshot = androidx.compose.runtime.snapshots.Snapshot.takeSnapshot()
                 val requests = try {
                     withContext(Dispatchers.IO) { snapshot.enter(build) }
                 } finally { snapshot.dispose() }
+                if (requests.isEmpty()) return@downloadCommand
                 val result = DownloadActions.enqueue(this@MainActivity, requests)
+                homeBatch?.acceptedKey(currentLinkBatch(), result)?.let { downloadedParsedKey = it }
                 if (result.added > 0) onAddedToDownloadQueue()
                 if (result.failed > 0) {
                     message = "有 ${result.failed} 个任务未能启动，请重试。"
@@ -813,6 +831,7 @@ class MainActivity : ComponentActivity() {
             }
 
             fun resetHomeResults() {
+                resetQuickClose()
                 parseJob?.cancel()
                 parseJob = null
                 inFlightParseKey = null
@@ -840,6 +859,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 // Android restores smaller parsed results from saved state. Large batches can be parsed again from the last link input.
                 if (discardRestoredDetails) {
+                    resetQuickClose()
                     pages = emptyList()
                     selected = emptySet()
                     gifIds = emptySet()
@@ -972,6 +992,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val cached = parseCache[requestKey]
                     if (cached != null && nowMs - cached.cachedAtMs <= ttlMs && cached.sessionRevision == sessionRevision) {
+                        resetQuickClose()
                         parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
                         message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
                         gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null
@@ -994,6 +1015,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                resetQuickClose()
                 parseJob?.cancel()
                 if (forceRefresh) {
                     parseCache.remove(requestKey)
@@ -1896,6 +1918,8 @@ class MainActivity : ComponentActivity() {
                                         parsedInput = parsedInput,
                                         quickFabEnabled = quickFabEnabled,
                                         quickFabPosition = quickFabPosition,
+                                        showQuickClose = !searchMode && media.isNotEmpty() && activeParsedKey != null &&
+                                            downloadedParsedKey == activeParsedKey,
                                         onInputChange = { text ->
                                             if (searchMode) {
                                                 if (searchInput != text && searchSubmitted) resetHomeResults()
@@ -2019,7 +2043,7 @@ class MainActivity : ComponentActivity() {
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
                                         onDownloadSelected = {
-                                            enqueueDownloads {
+                                            enqueueDownloads(homeBatch = currentLinkBatch()) {
                                                 chosen.map { item ->
                                                     val audio = output(item)
                                                     val actual = sizes[item.id]

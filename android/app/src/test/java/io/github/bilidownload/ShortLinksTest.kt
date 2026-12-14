@@ -57,4 +57,17 @@ class ShortLinksTest {
         val work=async { resolver.expand("https://b23.tv/link") }; yield(); work.cancel()
         assertTrue(runCatching { work.await() }.exceptionOrNull() is CancellationException)
     }
+
+    @Test fun expandsBili2233AndPortableLinks() = runBlocking {
+        val hops = mutableListOf<String>()
+        val resolver = ShortLinks(request = { url ->
+            hops += url
+            if (url.contains("bili2233.cn")) RedirectResponse(302, "https://b23.tv/next")
+            else RedirectResponse(302, "https://www.bilibili.com/video/BV1hJ1vzjEs9?p=1")
+        })
+        val extracted = Links.extract("【觉醒了前世记忆-哔哩哔哩】 https://bili2233.cn/gM621C5").single()
+        assertEquals("https://www.bilibili.com/video/BV1hJ1vzjEs9?p=1", resolver.expand(extracted))
+        assertEquals(listOf("https://bili2233.cn/gM621C5", "https://b23.tv/next"), hops)
+        assertEquals("https://bili2233.cn/gM621C5", PortableLinks.canonical("https://bili2233.cn/gM621C5?share_medium=android", allowShort = true))
+    }
 }

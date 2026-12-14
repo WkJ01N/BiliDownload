@@ -790,6 +790,14 @@ internal fun SaltQuickActionFab(
 internal val LocalFloatingBarHeight = compositionLocalOf { 0.dp }
 private val FloatingActionGap = 10.dp
 private val ScrollToTopSize = 48.dp
+private val FloatingActionEnter = scaleIn(
+    initialScale = 0.72f,
+    animationSpec = spring(dampingRatio = 0.66f, stiffness = 460f),
+) + slideInVertically { it / 2 } + fadeIn(tween(180))
+private val FloatingActionExit = scaleOut(
+    targetScale = 0.72f,
+    animationSpec = tween(150, easing = FastOutSlowInEasing),
+) + slideOutVertically { it / 2 } + fadeOut(tween(140))
 
 @Composable
 internal fun saltPagePadding(hasFloatingBar: Boolean = true, showScrollToTop: Boolean = false): PaddingValues {
@@ -824,18 +832,63 @@ internal fun SaltBottomFloatingAction(
             .padding(start = 18.dp, end = 18.dp, bottom = LocalFloatingBarHeight.current + FloatingActionGap),
         contentAlignment = BiasAlignment(horizontalBias = horizontalBias, verticalBias = 1f),
     ) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = scaleIn(
-                initialScale = 0.72f,
-                animationSpec = spring(dampingRatio = 0.66f, stiffness = 460f),
-            ) + slideInVertically { it / 2 } + fadeIn(tween(180)),
-            exit = scaleOut(
-                targetScale = 0.72f,
-                animationSpec = tween(150, easing = FastOutSlowInEasing),
-            ) + slideOutVertically { it / 2 } + fadeOut(tween(140)),
-        ) {
+        AnimatedVisibility(visible = visible, enter = FloatingActionEnter, exit = FloatingActionExit) {
             content()
+        }
+    }
+}
+
+@Composable
+private fun SaltSecondaryFab(
+    visible: Boolean,
+    size: Dp,
+    label: String,
+    iconColor: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    icon: @Composable () -> Unit,
+) {
+    val salt = saltColors()
+    val interactionSource = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    val semanticsModifier = if (visible) Modifier.semantics {
+        role = Role.Button
+        contentDescription = label
+    } else Modifier.clearAndSetSemantics { }
+    Surface(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        modifier = Modifier.size(size).then(semanticsModifier).saltPressBounce(
+            interactionSource = interactionSource,
+            enabled = visible && enabled,
+            pressedScale = 0.86f,
+        ),
+        enabled = visible && enabled,
+        shape = CircleShape,
+        color = salt.card,
+        contentColor = iconColor,
+        border = BorderStroke(1.dp, salt.subtleBorder),
+        shadowElevation = 6.dp,
+        interactionSource = interactionSource,
+    ) {
+        Box(contentAlignment = Alignment.Center) { icon() }
+    }
+}
+
+@Composable
+internal fun SaltQuickCloseFab(visible: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    AnimatedVisibility(visible = visible, enter = FloatingActionEnter, exit = FloatingActionExit) {
+        SaltSecondaryFab(
+            visible = visible,
+            size = 44.dp,
+            label = "关闭解析结果",
+            iconColor = saltColors().error,
+            onClick = onClick,
+            enabled = enabled,
+        ) {
+            Icon(painterResource(R.drawable.ic_clear), contentDescription = null, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -848,38 +901,18 @@ fun SaltScrollToTopButton(
     modifier: Modifier = Modifier,
 ) {
     SaltBottomFloatingAction(visible = visible, position = position, modifier = modifier) {
-        val salt = saltColors()
-        val interactionSource = remember { MutableInteractionSource() }
-        val haptic = LocalHapticFeedback.current
-        val semanticsModifier = if (visible) Modifier.semantics {
-            role = Role.Button
-            contentDescription = "回到顶部"
-        } else Modifier.clearAndSetSemantics { }
-        Surface(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-            modifier = Modifier.size(ScrollToTopSize).then(semanticsModifier).saltPressBounce(
-                interactionSource = interactionSource,
-                enabled = visible,
-                pressedScale = 0.86f,
-            ),
-            enabled = visible,
-            shape = CircleShape,
-            color = salt.card,
-            contentColor = MaterialTheme.colorScheme.primary,
-            border = BorderStroke(1.dp, salt.subtleBorder),
-            shadowElevation = 6.dp,
-            interactionSource = interactionSource,
+        SaltSecondaryFab(
+            visible = visible,
+            size = ScrollToTopSize,
+            label = "回到顶部",
+            iconColor = MaterialTheme.colorScheme.primary,
+            onClick = onClick,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp).rotate(90f),
-                )
-            }
+            Icon(
+                painterResource(R.drawable.ic_arrow_back),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp).rotate(90f),
+            )
         }
     }
 }

@@ -5,7 +5,7 @@ namespace BiliDownload.Core;
 
 public static partial class LinkParser
 {
-    [GeneratedRegex(@"https?://(?:[a-z0-9-]+\.)*(?:bilibili\.com|b23\.tv|youtube\.com|youtu\.be|x\.com|twitter\.com|t\.co|163\.com|163cn\.tv|soundcloud\.com|douyin\.com|xiaohongshu\.com|xhslink\.com)(?::\d+)?(?=[/?#\s<>""，。；！？、）】]|$)(?:[/?#][^\s<>""，。；！？、）】]*)?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"https?://(?:[a-z0-9-]+\.)*(?:bilibili\.com|b23\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn|acg\.tv|youtube\.com|youtu\.be|x\.com|twitter\.com|t\.co|163\.com|163cn\.tv|soundcloud\.com|douyin\.com|xiaohongshu\.com|xhslink\.com)(?::\d+)?(?=[/?#\s<>""，。；！？、）】]|$)(?:[/?#][^\s<>""，。；！？、）】]*)?", RegexOptions.IgnoreCase)]
     private static partial Regex Links();
     [GeneratedRegex(@"(?<![a-zA-Z0-9])(?:BV[0-9a-zA-Z]{10}|av\d+)(?![a-zA-Z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex VideoIds();
@@ -47,8 +47,16 @@ public static partial class LinkParser
                 yield return new Uri("https://www.bilibili.com/video/" + match.Value);
     }
 
+    public static bool IsBiliShortHost(string host) =>
+        host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("bili2233.cn", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("bili22.cn", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("bili23.cn", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("bili33.cn", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("acg.tv", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsAllowed(Uri uri) => uri.Scheme is "http" or "https" && uri.IsDefaultPort &&
-        (uri.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase) ||
+        (IsBiliShortHost(uri.Host) ||
          uri.Host.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.EndsWith(".bilibili.com", StringComparison.OrdinalIgnoreCase));
 

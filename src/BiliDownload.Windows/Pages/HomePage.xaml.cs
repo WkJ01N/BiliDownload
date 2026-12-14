@@ -14,6 +14,7 @@ public sealed partial class HomePage : Page
     private CancellationTokenSource? parsing;
     private string? lastInput;
     private string? activeParsedKey;
+    private string? downloadedParsedKey;
     private bool clipboardMode;
     private readonly Dictionary<string, string> names = new();
     private MediaItem[] resolvedItems = [];
@@ -501,6 +502,8 @@ public sealed partial class HomePage : Page
                 && DateTime.UtcNow - cached.CachedAtUtc <= ParseCacheTtl
                 && cached.SessionRevision == sessionRevision)
             {
+                downloadedParsedKey = null;
+                RefreshQuickVisibility();
                 CancelPending();
                 noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null;
                 Notice.IsOpen = false; NoticeProgress.Visibility = Visibility.Collapsed; NoticeHost.Visibility = Visibility.Collapsed;
@@ -531,6 +534,8 @@ public sealed partial class HomePage : Page
             }
         }
 
+        downloadedParsedKey = null;
+        RefreshQuickVisibility();
         CancelPending(); using var current = new CancellationTokenSource(); parsing = current; var ct = current.Token;
         var selectedPlaylists = Results.SelectedItems.Cast<ResultRow>().Select(r => r.Item).Where(i => i.PlaylistId != null).ToArray();
         var sameInput = preserveSelection && activeParsedKey == requestKey;
@@ -788,6 +793,7 @@ public sealed partial class HomePage : Page
         preparingDownloads = true;
         LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = false;
         DownloadButton.IsEnabled = false;
+        RefreshQuickActions();
         UpdateImportedLinkControls();
         try
         {
@@ -842,6 +848,11 @@ public sealed partial class HomePage : Page
                     task.Format, task.Audio, allowCompletedDuplicate: true,
                     fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null);
             }
+            if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null)
+            {
+                downloadedParsedKey = activeParsedKey;
+                RefreshQuickActions();
+            }
             if (added > 0)
             {
                 Show("已加入下载队列", InfoBarSeverity.Success);
@@ -855,6 +866,7 @@ public sealed partial class HomePage : Page
             preparingDownloads = false;
             LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = true;
             UpdateImportedLinkControls();
+            RefreshQuickActions();
             Estimate_Changed(this, null!);
         }
     }
