@@ -4,16 +4,13 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import com.kyant.taglib.Picture
 import com.kyant.taglib.TagLib
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.TimeUnit
@@ -245,27 +242,12 @@ object AudioTags {
         }
     }
 
-    suspend fun write(file: File, tags: MusicTags, coverBytes: ByteArray? = null) = withContext(Dispatchers.IO) {
-        val cover = if (coverBytes != null && coverBytes.size > 8) {
-            coverBytes
-        } else {
-            val url = tags.cover.replaceFirst("http://", "https://")
-            if (url.startsWith("https://")) try {
-                val conn = BiliApplication.networkSettings.current.openConnection(URI(url))
-                try {
-                    conn.connectTimeout = 4000; conn.readTimeout = 4000
-                    conn.inputStream.use { input ->
-                        val bytes = ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                        while (true) {
-                            ensureActive(); val count = input.read(buffer); if (count < 0) break
-                            if (bytes.size() + count > 6 * 1024 * 1024) return@use null
-                            bytes.write(buffer, 0, count)
-                        }
-                        bytes.toByteArray()
-                    }
-                } finally { conn.disconnect() }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null
-        }
+    suspend fun write(file: File, tags: MusicTags, coverBytes: ByteArray? = null) {
+        writePrepared(file, tags, coverBytes?.takeIf { it.size > 8 } ?: downloadAudioCover(tags.cover))
+    }
+
+    // A null cover is final here, including after a timed-out prefetch.
+    internal suspend fun writePrepared(file: File, tags: MusicTags, cover: ByteArray?) = withContext(Dispatchers.IO) {
         ensureActive()
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
             val props = TagLib.getMetadata(fd.dup().detachFd(),false)?.propertyMap ?: hashMapOf()
@@ -273,10 +255,9 @@ object AudioTags {
             if(tags.artist.isNotBlank()) props["ARTIST"] = arrayOf(tags.artist)
             if(tags.album.isNotBlank()) props["ALBUM"] = arrayOf(tags.album)
             if(!TagLib.savePropertyMap(fd.dup().detachFd(),props)) throw BiliException("无法写入音频标签。")
-            if(cover != null && cover.size > 8) {
-                val type = when { cover[0] == 0xff.toByte() && cover[1] == 0xd8.toByte() -> "image/jpeg"
-                    cover[0] == 0x89.toByte() && cover[1] == 0x50.toByte() -> "image/png"; else -> null }
-                if(type != null) TagLib.savePictures(fd.dup().detachFd(), arrayOf(Picture(cover,"","Front Cover",type)))
+            val type = cover?.let(::audioCoverMime)
+            if (cover != null && type != null) {
+                TagLib.savePictures(fd.dup().detachFd(), arrayOf(Picture(cover, "", "Front Cover", type)))
             }
         }
     }

@@ -319,7 +319,7 @@ internal fun QueueScreen(
             }
             val (stateLabel, tone) = when (entry.state) {
                 "Downloading" -> "下载中" to BadgeTone.Info
-                "Merging" -> "合并中" to BadgeTone.Info
+                "Merging" -> (if (entry.audioOutput != null) "处理中" else "合并中") to BadgeTone.Info
                 "Queued" -> "等待中" to BadgeTone.Neutral
                 "Paused" -> "已暂停" to BadgeTone.Warning
                 "Completed" -> "已完成" to BadgeTone.Success

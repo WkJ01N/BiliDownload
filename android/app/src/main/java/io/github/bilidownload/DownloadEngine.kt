@@ -274,12 +274,15 @@ class DownloadEngine(private val context: Application) {
                         embedDanmaku = format == BiliDanmakuFormat.EmbedMkv,
                         onSaved = { uri, actualName -> complete(uri, actualName) }) { message -> update("Merging", .96f, message) }
                 } else {
-                    update("Merging", .96f, "处理音频")
                     val output = File(directory, "merged" + selection.extension)
-                    exportAudio(videos, output, selection, entry.item)
+                    exportAudio(videos, output, selection, entry.item) { progress, message ->
+                        update("Merging", progress, message)
+                    }
                     update("Merging", .99f, "保存音频")
-                    publisher.publish(output, filename, selection.mime, null, null,
-                        collectionDirectory = entry.collectionDirectory) { complete(it, filename) }
+                    timedAudioStage("save") {
+                        publisher.publish(output, filename, selection.mime, null, null,
+                            collectionDirectory = entry.collectionDirectory) { complete(it, filename) }
+                    }
                 }
             } catch (e: CancellationException) {
                 if (publication == null) update("Paused", message = "已暂停，可继续")
@@ -351,43 +354,59 @@ class DownloadEngine(private val context: Application) {
             if (!saved) tagged.delete()
         }
     }
-    internal suspend fun exportAudio(videos: List<File>, output: File, selection: AudioOutput, item: MediaItem) {
-        var finished = false
-        if (selection.mp3Kbps == 0) {
-            val source = videos.singleOrNull()?.takeUnless { selection.track.mixed }
-            val unchanged = source != null && when (selection.extension) {
-                ".mp3" -> {
-                    val head = ByteArray(8)
-                    val size = source.inputStream().use { it.read(head) }
-                    size > 0 && AudioSniff.knownExtension(head.copyOf(size)) == ".mp3"
-                }
-                ".flac", ".opus" -> {
-                    val head = ByteArray(4)
-                    source.inputStream().use { it.read(head) }
-                    String(head, Charsets.ISO_8859_1) == if (selection.extension == ".flac") "fLaC" else "OggS"
-                }
-                ".m4a" -> canSaveMp4Directly(source, audioOnly = true)
-                else -> false
-            }
-            if (unchanged) {
-                output.outputStream().use { copyMediaFile(source!!, it) }
-                finished = true
-            } else if (selection.extension == ".opus" || selection.extension == ".m4a") {
-                try {
-                    val format = if (selection.extension == ".opus") MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
-                        else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                    muxMedia(videos, null, MediaMuxer(output.path, format), audioOnly = true)
-                    finished = true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    output.delete()
-                }
-            }
+
+    private inline fun <T> timedAudioStage(stage: String, action: () -> T): T {
+        if (!BuildConfig.DEBUG) return action()
+        val start = android.os.SystemClock.elapsedRealtime()
+        return action().also {
+            Log.d("BiliDownload", "Audio $stage: ${android.os.SystemClock.elapsedRealtime() - start} ms")
         }
-        if(!finished) BiliApplication.audio.convert(videos,output,selection)
-        AudioTags.write(output, selection.track.tags ?: item.sourceTags
-            ?: MusicTags(if (item.partCount > 1) item.partTitle else item.title, cover = item.cover))
+    }
+
+    internal suspend fun exportAudio(
+        videos: List<File>, output: File, selection: AudioOutput, item: MediaItem,
+        loadCover: suspend (String) -> ByteArray? = { youtubeAudioCover(it) },
+        status: (Float, String) -> Unit = { _, _ -> },
+    ) = coroutineScope {
+        val youtubeOriginal = item.youtubeId != null && selection.mp3Kbps == 0
+        val tags = selection.track.tags ?: item.sourceTags
+            ?: MusicTags(if (item.partCount > 1) item.partTitle else item.title, cover = item.cover)
+        val coverUrl = tags.cover.ifBlank { item.cover }
+        val cover = if (youtubeOriginal && coverUrl.isNotBlank()) async(start = CoroutineStart.UNDISPATCHED) {
+            timedAudioStage("cover") { loadCover(coverUrl) }
+        } else null
+        val route = audioExportRoute(videos, selection, youtubeOriginal)
+        status(.96f, when {
+            route == AudioExportRoute.FFmpegFirst -> "正在封装 Opus"
+            youtubeOriginal && route == AudioExportRoute.Copy -> "复制原始音频"
+            else -> "处理音频"
+        })
+        val ffmpeg: suspend () -> Unit = {
+            timedAudioStage("FFmpeg") { BiliApplication.audio.convert(videos, output, selection) }
+        }
+        when (route) {
+            AudioExportRoute.Copy -> timedAudioStage("copy") {
+                output.outputStream().use { copyMediaFile(videos.single(), it) }
+            }
+            AudioExportRoute.FFmpegOnly -> ffmpeg()
+            AudioExportRoute.FFmpegFirst, AudioExportRoute.PlatformFirst ->
+                remuxAudio(output, route == AudioExportRoute.FFmpegFirst, ffmpeg) {
+                    timedAudioStage("MediaMuxer") {
+                        val format = if (selection.extension == ".opus") MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+                            else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                        muxMedia(videos, null, MediaMuxer(output.path, format), audioOnly = true)
+                    }
+                }
+        }
+        ensureActive()
+        if (youtubeOriginal) {
+            if (cover != null && !cover.isCompleted) status(.97f, "获取封面")
+            val bytes = cover?.await()
+            status(.98f, "写入音频标签")
+            timedAudioStage("tags") { AudioTags.writePrepared(output, tags, bytes) }
+        } else {
+            AudioTags.write(output, tags)
+        }
     }
 
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,

@@ -73,6 +73,8 @@ internal fun computeCoverSampleSize(
 
 internal fun coverCacheKey(url: String, decodeSize: CoverDecodeSize): String = "${decodeSize.name}|$url"
 
+internal fun cachedCoverBytes(url: String, maxBytes: Int): ByteArray? = CoverCache.readCached(url, maxBytes)
+
 private object CoverCache {
     private const val MAX_MEMORY_BYTES = 16 * 1024 * 1024 // 16 MiB
     private const val MAX_DISK_BYTES = 24L * 1024L * 1024L // 24 MiB
@@ -102,6 +104,14 @@ private object CoverCache {
             .joinToString("") { "%02x".format(it) }
         return File(dir, "$digest.img")
     }
+
+    fun readCached(url: String, maxBytes: Int): ByteArray? = readCached(diskFileFor(url), maxBytes)
+
+    private fun readCached(file: File?, maxBytes: Int): ByteArray? = runCatching {
+        if (file == null || !file.isFile || file.length() !in 1L..maxBytes.toLong()) return null
+        file.setLastModified(System.currentTimeMillis())
+        file.readBytes()
+    }.getOrNull()
 
     private fun schedulePruneIfNeeded() {
         if (diskWrites.incrementAndGet() % 24 != 0) return
@@ -180,14 +190,7 @@ private object CoverCache {
                     fetchLimiter.withPermit {
                         memory.get(key)?.let { return@withPermit it }
                         val file = diskFileFor(url)
-                        val bytes = if (file != null && file.isFile && file.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()) {
-                            runCatching {
-                                file.setLastModified(System.currentTimeMillis())
-                                file.readBytes()
-                            }.getOrNull()
-                        } else {
-                            null
-                        } ?: downloadRawBytes(url)?.also { downloaded ->
+                        val bytes = readCached(file, MAX_DOWNLOAD_BYTES) ?: downloadRawBytes(url)?.also { downloaded ->
                             if (file != null && downloaded.isNotEmpty()) {
                                 runCatching {
                                     // Thumb and banner loads for the same URL can finish concurrently.
