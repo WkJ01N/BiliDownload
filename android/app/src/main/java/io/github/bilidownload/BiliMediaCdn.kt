@@ -1,6 +1,7 @@
 package io.github.bilidownload
 
 import java.net.URI
+import java.net.InetAddress
 import java.net.URISyntaxException
 import java.util.Locale
 
@@ -10,9 +11,30 @@ private val biliUposMirrorHosts = listOf(
     "upos-sz-mirrorhw.bilivideo.com",
 )
 
+private fun isRemoteMediaHost(host: String): Boolean {
+    val name = host.lowercase(Locale.ROOT).trimEnd('.')
+    if (':' in name) {
+        // Only parse literals here. A DNS lookup could block and could differ from the proxy's answer.
+        if (!name.startsWith('[') || '%' in name) return false
+        val bytes = runCatching { InetAddress.getByName(name).address }.getOrNull() ?: return false
+        return bytes.size == 16 && (bytes[0].toInt() and 0xe0) == 0x20
+    }
+    if ('.' !in name || name.endsWith(".localhost") || name.endsWith(".local") || name.endsWith(".internal")) return false
+    val labels = name.split('.')
+    if (labels.any { it.startsWith("0x") } && labels.all { label ->
+            label.all { it in '0'..'9' } || label.startsWith("0x") && label.drop(2).all { it in "0123456789abcdef" }
+        }) return false
+    if (name.any { it !in '0'..'9' && it != '.' }) return true
+    if (labels.size != 4 || labels.any { it.length > 1 && it[0] == '0' || it.toIntOrNull() !in 0..255 }) return false
+    val a = labels[0].toInt()
+    val b = labels[1].toInt()
+    return a in 1..223 && a != 10 && a != 127 && !(a == 100 && b in 64..127 || a == 169 && b == 254 ||
+        a == 172 && b in 16..31 || a == 192 && b == 168)
+}
+
 internal fun biliMediaHttpsUri(uri: URI): URI? {
     if (uri.host == null || uri.rawUserInfo != null || uri.rawAuthority.endsWith(':') ||
-        (uri.port != -1 && uri.port !in 1..65535)
+        (uri.port != -1 && uri.port !in 1..65535) || !isRemoteMediaHost(uri.host)
     ) return null
 
     return when (uri.scheme?.lowercase(Locale.ROOT)) {

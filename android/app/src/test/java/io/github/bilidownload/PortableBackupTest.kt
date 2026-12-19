@@ -159,6 +159,21 @@ class PortableBackupTest {
         }
     }
 
+    @Test fun exportStripsTemplatePathsAndCredentialsFromBothVersions() {
+        val settings = read(v2Json).settings
+        for (template in listOf("C:\\Users\\canary\\{title}", "/home/canary/{name}", "SESSDATA=canary {name}",
+                "MUSIC_A=canary {name}", "SAPISID=canary {name}", "ct0=canary {name}",
+                "{artist} xsec_token=canary", "Authorization: Bearer canary")) {
+            val backup = PortableBackup.create(settings.copy(fileNameTemplate = template), emptyList())
+                .copy(pending = listOf("https://www.xiaohongshu.com/explore/6411cf99000000001300b6d9?xsec_token=canary"))
+            for (version in 1..2) {
+                val text = encode(backup, version)
+                assertFalse(text.contains("canary"))
+                assertEquals(FileNaming.DEFAULT, read(text).settings.fileNameTemplate)
+            }
+        }
+    }
+
     @Test fun rejectsCorruptCredentialsAndUnsupportedVersions() {
         for (bad in listOf(
             "{", crossPlatformJson + "{}", crossPlatformJson.dropLast(2) + ",}\n}",

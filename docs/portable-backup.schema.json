@@ -15,7 +15,11 @@
         "theme": { "enum": ["Default", "Light", "Dark"] },
         "accentColor": { "enum": ["Pink", "Blue", "Jade", "Amber", "Dynamic"] },
         "listDensity": { "enum": ["Compact", "Standard", "Comfortable"] },
-        "fileNameTemplate": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "fileNameTemplate": {
+          "type": "string", "minLength": 1, "maxLength": 256,
+          "description": "仅限可移植的文件名模板。客户端还会排除登录凭据、请求头和字面量赋值。导出时不安全的模板回退到默认值。",
+          "not": { "pattern": "[/\\\\]|=\\s*[^\\s{]" }
+        },
         "network": { "$ref": "#/$defs/network" },
         "downloads": { "$ref": "#/$defs/downloads" },
         "ui": { "$ref": "#/$defs/ui" }

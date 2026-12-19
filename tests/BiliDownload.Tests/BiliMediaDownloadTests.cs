@@ -24,10 +24,24 @@ public sealed class BiliMediaDownloadTests : IDisposable
         ]);
 
         Assert.Equal(new[] { "upos-test.bilivideo.com", "upos-sz-mirrorcos.bilivideo.com", "data.hdslb.com", "cdn.example",
-            "peer.mcdn.bilivideo.cn", "down.szbdyd.com", "node.pcdn.example", "127.0.0.1", "upos-test.bilivideo.com",
+            "peer.mcdn.bilivideo.cn", "down.szbdyd.com", "node.pcdn.example", "upos-test.bilivideo.com",
             "upos-sz-mirrorali.bilivideo.com", "upos-sz-mirrorhw.bilivideo.com" }, urls.Select(uri => uri.Host));
         Assert.All(urls.TakeLast(2), uri => Assert.Equal("/upgcxcode/a%2Fb?sign=x%2Fy%2Bz", uri.PathAndQuery));
         Assert.Single(BiliMediaCdn.Prioritize("https://upos-test.bilivideo.com/v1/resource/1", []));
+    }
+
+    [Theory]
+    [InlineData("localhost")]
+    [InlineData("10.1.2.3")]
+    [InlineData("127.1")]
+    [InlineData("169.254.1.2")]
+    [InlineData("[::ffff:192.168.1.1]")]
+    [InlineData("[fe80::1]")]
+    public void RejectsLocalMediaAtEntryAndRedirect(string host)
+    {
+        var target = new Uri($"https://{host}/a");
+        Assert.Empty(BiliMediaCdn.Prioritize(target.AbsoluteUri, []));
+        Assert.Null(BiliMediaCdn.ResolveRedirect(new Uri("https://cdn.example/a"), target));
     }
 
     [Fact]
@@ -103,6 +117,20 @@ public sealed class BiliMediaDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangingTheLimitResizesTheNextReadWithoutReconnecting()
+    {
+        var sizes = new List<int>();
+        var stream = new ObservedStream(sizes);
+        using var downloader = new MediaDownloader(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StreamContent(stream) }));
+        var transfer = new DownloadTransfer(() => sizes.Count == 0 ? 0 : 2, _ => { });
+        await downloader.DownloadPartAsync(new("v", "https://cdn.example/video", []), PartPath, _ => { }, default, transfer);
+        Assert.Equal(65536, sizes[0]);
+        Assert.Equal(1024, sizes[1]);
+        Assert.Equal("AB", await File.ReadAllTextAsync(PartPath));
+    }
+
+    [Fact]
     public async Task ResumesOnSameCdnAfterBodyIOExceptionWithoutTouchingBackup()
     {
         var calls = 0;
@@ -149,6 +177,7 @@ public sealed class BiliMediaDownloadTests : IDisposable
     [InlineData("broken")]
     [InlineData("empty")]
     [InlineData("range rejected")]
+    [InlineData("range on full response")]
     [InlineData("encoded")]
     public async Task KeepsOldPartAndCheckpointUntilReplacementHasFirstByte(string failure)
     {
@@ -163,6 +192,10 @@ public sealed class BiliMediaDownloadTests : IDisposable
                 {
                     "empty" => Ok(""),
                     "range rejected" => RangeRejected(3),
+                    "range on full response" => new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("DEF") { Headers = { ContentRange = new(3, 5, 6) } }
+                    },
                     "encoded" => EncodedBody(),
                     _ => BrokenBody("", 6)
                 };
@@ -475,6 +508,15 @@ public sealed class BiliMediaDownloadTests : IDisposable
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             send(request, cancellationToken);
+    }
+
+    private sealed class ObservedStream(List<int> sizes) : MemoryStream("AB"u8.ToArray())
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            sizes.Add(buffer.Length);
+            return base.ReadAsync(buffer[..1], cancellationToken);
+        }
     }
 
     private sealed class InterruptedStream(string received) : MemoryStream(Encoding.UTF8.GetBytes(received))

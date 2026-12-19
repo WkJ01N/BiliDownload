@@ -14,12 +14,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -405,17 +407,19 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
     /** Follow 163cn.tv redirects (research §C.4: never parse the SPA HTML, only the Location). */
     private suspend fun expandShortLink(url: String): String? {
-        var current = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
+        var current = upgradeToHttps(url)
+        val seen = mutableSetOf<String>()
         repeat(6) {
-            val response = fetch("GET", current, null, cookieHeader())
-            if (response.status !in 301..308) return null
+            if (!NeteaseLink.isShort(current) || !seen.add(current)) return null
+            val response = fetch("GET", current, null, "")
+            if (response.status !in setOf(301, 302, 303, 307, 308)) return null
             val location = response.location ?: return null
             val resolved = runCatching { URI(current).resolve(location).toString() }.getOrNull() ?: return null
             if (NeteaseLink.isShort(resolved)) {
-                current = resolved
+                current = upgradeToHttps(resolved)
                 return@repeat
             }
-            return resolved
+            return resolved.takeIf(NeteaseLink::isAllowed)
         }
         return null
     }
@@ -526,7 +530,10 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
         var file = target
         var decoded: DecodedAudioMeta? = null
         if (EncryptedAudio.isEncrypted(file.name, readHead(file, 16))) {
-            val (decodedFile, meta) = EncryptedAudio.decodeToFile(file, file.name, directory, "netease-${song.songId}-dec")
+            val coroutine = currentCoroutineContext()
+            val (decodedFile, meta) = EncryptedAudio.decodeToFile(file, file.name, directory, "netease-${song.songId}-dec") {
+                coroutine.ensureActive()
+            }
             if (file.absolutePath != decodedFile.absolutePath) file.delete()
             file = decodedFile
             extension = meta.extension
@@ -661,7 +668,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
 
     private fun isNeteaseHost(host: String?): Boolean {
         val value = host.orEmpty().lowercase(Locale.ROOT)
-        return value == "163.com" || value.endsWith(".163.com")
+        return value == "music.163.com" || value.endsWith(".music.163.com")
     }
 
     private fun HttpURLConnection.applyRealIp(network: NetworkSettings, uri: URI) {
@@ -705,7 +712,7 @@ class NeteaseClient(@Suppress("unused") private val context: Context, val sessio
             }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.let { input -> input.bufferedReader(Charsets.UTF_8).use { it.readText() } }.orEmpty()
+            val text = stream?.use { it.readApiText() }.orEmpty()
             HttpResponse(status, text, connection.contentType, connection.getHeaderField("Location"))
         }
     }
@@ -941,8 +948,23 @@ private fun upgradeMediaUrlToHttps(url: String): String =
 
 internal fun parseStrongEtag(value: String?): String? {
     val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (trimmed == "*" || trimmed.startsWith("W/", ignoreCase = true)) return null
+    if (trimmed.length < 2 || trimmed.first() != '"' || trimmed.last() != '"') return null
+    for (i in 1 until trimmed.lastIndex) {
+        val c = trimmed[i]
+        if (c != '!' && c !in '#'..'~' && c.code !in 0x80..0xff) return null
+    }
     return trimmed
+}
+
+internal fun parseLastModified(value: String?): String? {
+    val trimmed = value?.trim() ?: return null
+    if (trimmed.length !in 20..40 || trimmed.any { it !in ' '..'~' } || !trimmed.endsWith(" GMT")) return null
+    return try {
+        ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+        trimmed
+    } catch (_: DateTimeParseException) {
+        null
+    }
 }
 
 internal fun parseContentRangeHeader(value: String?): ParsedContentRange? {
@@ -955,15 +977,16 @@ internal fun parseContentRangeHeader(value: String?): ParsedContentRange? {
     val totalPart = spec.substring(slash + 1).trim()
     val dash = rangePart.indexOf('-')
     if (dash <= 0 || dash == rangePart.lastIndex) return null
-    val start = rangePart.substring(0, dash).trim().toLongOrNull() ?: return null
-    val end = rangePart.substring(dash + 1).trim().toLongOrNull() ?: return null
-    val total = totalPart.toLongOrNull() ?: return null
+    fun decimal(s: String) = s.takeIf { it.all { c -> c in '0'..'9' } }?.toLongOrNull()
+    val start = decimal(rangePart.substring(0, dash).trim()) ?: return null
+    val end = decimal(rangePart.substring(dash + 1).trim()) ?: return null
+    val total = decimal(totalPart) ?: return null
     if (start < 0 || end < start || end >= total) return null
     return ParsedContentRange(start, end, total)
 }
 
 private fun loadDownloadCheckpoint(metadata: File): NeteaseDownloadCheckpoint? = runCatching {
-    if (!metadata.isFile) return null
+    if (!metadata.isFile || metadata.length() > 64 * 1024) return null
     val root = JSONObject(metadata.readText(Charsets.UTF_8))
     val src = root.optJSONObject("source") ?: return null
     NeteaseDownloadCheckpoint(
@@ -975,8 +998,8 @@ private fun loadDownloadCheckpoint(metadata: File): NeteaseDownloadCheckpoint? =
             size = src.optLong("size", 0L),
             md5 = src.str("md5")
         ),
-        etag = root.str("etag").takeIf { it.isNotBlank() },
-        modified = root.str("modified").takeIf { it.isNotBlank() },
+        etag = parseStrongEtag(root.str("etag")),
+        modified = parseLastModified(root.str("modified")),
         total = if (root.has("total") && !root.isNull("total")) root.optLong("total", -1L).takeIf { it > 0 } else null
     )
 }.getOrNull()
@@ -1007,13 +1030,9 @@ private fun saveDownloadCheckpoint(metadata: File, checkpoint: NeteaseDownloadCh
 
 private fun moveReplacing(source: File, target: File) {
     try {
+        Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
         Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-    } catch (_: Exception) {
-        if (target.exists()) target.delete()
-        if (!source.renameTo(target)) {
-            source.copyTo(target, overwrite = true)
-            source.delete()
-        }
     }
 }
 
@@ -1038,8 +1057,10 @@ internal suspend fun downloadWithResume(
                     NeteasePartResult.Complete -> break
                     NeteasePartResult.Continue -> continue
                     NeteasePartResult.Reset -> {
-                        metadata.delete()
-                        partial.delete()
+                        localMediaFile {
+                            Files.deleteIfExists(metadata.toPath())
+                            Files.deleteIfExists(partial.toPath())
+                        }
                         if (reset) {
                             throw BiliException("音频服务器返回了无效的断点位置。", BiliErrorKind.RequestRestricted)
                         }
@@ -1048,7 +1069,7 @@ internal suspend fun downloadWithResume(
                 }
             }
             currentCoroutineContext().ensureActive()
-            moveReplacing(partial, destination)
+            localMediaFile { moveReplacing(partial, destination) }
             metadata.delete()
             return@withContext
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1057,6 +1078,9 @@ internal suspend fun downloadWithResume(
             currentCoroutineContext().ensureActive()
             val retryable = e.httpStatus == 408 || e.httpStatus == 429 || (e.httpStatus != null && e.httpStatus in 500..599)
             if (attempt >= maxRetries || !retryable) throw e
+        } catch (e: BiliMediaFileException) {
+            currentCoroutineContext().ensureActive()
+            throw BiliException("本地文件写入失败，请检查存储空间和目录权限。")
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             if (attempt >= maxRetries) {
@@ -1109,7 +1133,7 @@ private suspend fun downloadPart(
     var offset = 0L
     if (partial.isFile && metadata.isFile) {
         val loaded = loadDownloadCheckpoint(metadata)
-        if (loaded?.source == source) {
+        if (loaded?.source == source && (source.size <= 0 || loaded.total == null || loaded.total == source.size)) {
             checkpoint = loaded
             offset = partial.length()
             val knownTotal = loaded.total
@@ -1117,6 +1141,7 @@ private suspend fun downloadPart(
                 if (offset == knownTotal && offset > 0) return NeteasePartResult.Complete
                 if (offset > knownTotal) offset = 0L
             }
+            if (loaded.etag == null && loaded.modified == null && source.md5.isBlank()) offset = 0L
         }
     }
     if (offset == 0L) checkpoint = null
@@ -1124,7 +1149,15 @@ private suspend fun downloadPart(
     var currentUrl = if (upgradeToHttps) upgradeMediaUrlToHttps(url) else url
     for (hop in 0 until 5) {
         currentCoroutineContext().ensureActive()
-        val uri = URI(currentUrl)
+        val uri = runCatching { URI(currentUrl) }.getOrNull()
+            ?: throw BiliException("音频下载地址无效。", BiliErrorKind.RequestRestricted)
+        if (upgradeToHttps) {
+            val host = uri.host.orEmpty().lowercase(Locale.ROOT)
+            if (!uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port !in listOf(-1, 443) ||
+                uri.rawAuthority.orEmpty().endsWith(':') ||
+                !(host == "music.163.com" || host.endsWith(".music.163.com") || host.endsWith(".music.126.net"))
+            ) throw BiliException("音频下载地址不受支持。", BiliErrorKind.RequestRestricted)
+        }
         val result = useNeteaseConnection(openConnection(uri)) { conn ->
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("Accept-Encoding", "identity")
@@ -1140,7 +1173,8 @@ private suspend fun downloadPart(
                 if (location.isNullOrBlank()) {
                     throw BiliException("音频下载失败（HTTP $status），请稍后重试。", BiliErrorKind.RequestRestricted, status)
                 }
-                val resolved = uri.resolve(location)
+                val resolved = runCatching { uri.resolve(location) }.getOrNull()
+                    ?: throw BiliException("音频下载跳转地址无效。", BiliErrorKind.RequestRestricted)
                 val scheme = resolved.scheme?.lowercase(Locale.ROOT)
                 if (scheme != "http" && scheme != "https") {
                     throw BiliException("音频下载跳转到不支持的地址。", BiliErrorKind.RequestRestricted)
@@ -1170,13 +1204,15 @@ private suspend fun receivePart(
     if (status != 200 && status != 206) {
         throw BiliException("音频下载失败（HTTP $status），请稍后重试。", BiliErrorKind.RequestRestricted, status)
     }
+    if (status == 200 && active.getHeaderField("Content-Range") != null)
+        throw BiliException("音频服务器返回了无效的断点位置。", BiliErrorKind.RequestRestricted)
     val encoding = active.contentEncoding?.trim()
     if (!encoding.isNullOrEmpty() && !encoding.equals("identity", ignoreCase = true)) {
         throw BiliException("音频下载格式异常，请稍后重试。", BiliErrorKind.RequestRestricted)
     }
 
     var tag = parseStrongEtag(active.getHeaderField("ETag"))
-    var modified = active.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+    var modified = parseLastModified(active.getHeaderField("Last-Modified"))
     var expectedLength = active.contentLengthLong.takeIf { it >= 0 }
     var total = expectedLength
     if (status == 206) {
@@ -1190,7 +1226,7 @@ private suspend fun receivePart(
         val prevModified = checkpoint?.modified
         if ((prevTotal != null && prevTotal != range.total) ||
             (prevTag != null && tag != null && prevTag != tag) ||
-            (prevTag == null && prevModified != null && modified != null && prevModified != modified)
+            ((prevTag == null || tag == null) && prevModified != null && modified != null && prevModified != modified)
         ) {
             return NeteasePartResult.Reset
         }
@@ -1200,6 +1236,14 @@ private suspend fun receivePart(
         if (modified == null) modified = prevModified
     }
 
+    if (source.size > 0) {
+        if (total != null && total != source.size) throw BiliException("音频长度与歌曲信息不符，请重新解析。")
+        total = source.size
+        if (expectedLength == null) expectedLength = total
+    }
+    if (expectedLength != null && total != null && offset + expectedLength < total &&
+        tag == null && modified == null && source.md5.isBlank())
+        throw BiliException("音频服务器未提供可验证的续传信息。")
     val updated = NeteaseDownloadCheckpoint(source, tag, modified, total)
 
     val etaSize = total ?: source.size.takeIf { it > 0 } ?: -1L
@@ -1207,22 +1251,25 @@ private suspend fun receivePart(
     var lastEmit = 0L
     transfer?.report(0, (etaSize - offset).takeIf { etaSize > 0 && it >= 0 })
     active.inputStream.use { input ->
+        val buffer = ByteArray(64 * 1024)
+        fun readNext() = input.read(buffer, 0, transfer?.readSize(buffer.size) ?: buffer.size)
+        var count = readNext()
+        if (count <= 0 || expectedLength != null && count > expectedLength) throw IOException("音频下载意外中断。")
         currentCoroutineContext().ensureActive()
-        FileOutputStream(partial, offset > 0).use { output ->
+        MediaFileWriter(partial, offset > 0).use { output ->
             // A rejected Range request can return a different file. Never pair its metadata
             // with the old bytes if opening the replacement stream or truncation fails.
-            if (offset == 0L || updated != checkpoint) saveDownloadCheckpoint(metadata, updated)
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
+            if (offset == 0L || updated != checkpoint) localMediaFile { saveDownloadCheckpoint(metadata, updated) }
+            while (count > 0) {
                 currentCoroutineContext().ensureActive()
-                val count = input.read(buffer, 0, transfer?.readSize(buffer.size) ?: buffer.size)
-                if (count < 0) break
-                received += count
-                if (expectedLength != null && received > expectedLength) {
+                if (expectedLength != null && count > expectedLength - received) {
+                    localMediaFile { Files.deleteIfExists(metadata.toPath()) }
                     throw IOException("收到的音频长度与服务器声明不符。")
                 }
+                received += count
                 transfer?.pace(count)
-                output.write(buffer, 0, count)
+                currentCoroutineContext().ensureActive()
+                output.write(buffer, count)
                 val copied = offset + received
                 transfer?.report(count.toLong(), (etaSize - copied).takeIf { etaSize > 0 && it >= 0 })
                 val now = System.currentTimeMillis()
@@ -1231,14 +1278,13 @@ private suspend fun receivePart(
                     val fraction = (copied.toFloat() / total).coerceIn(0f, 1f)
                     onProgress(0.05f + 0.8f * fraction, "正在下载…")
                 }
+                currentCoroutineContext().ensureActive()
+                count = readNext()
             }
         }
     }
     if (expectedLength != null && received != expectedLength) {
         throw IOException("音频下载意外中断。")
-    }
-    if (received == 0L) {
-        throw BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted)
     }
     return if (total != null && offset + received < total) NeteasePartResult.Continue else NeteasePartResult.Complete
 }

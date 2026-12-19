@@ -9,7 +9,7 @@ public sealed record NeteaseLink(string? SongId = null, string? AlbumId = null,
     public bool HasTarget => Short || SongId != null || AlbumId != null || PlaylistId != null || ArtistId != null;
 
     /// <summary>网易云短链（163cn.tv），需要请求 302 Location 才能得到真实地址。</summary>
-    public static bool IsShort(Uri uri) => uri.Scheme is "http" or "https" && uri.IsDefaultPort &&
+    public static bool IsShort(Uri uri) => LinkParser.IsWebLink(uri) &&
         (uri.Host.Equals("163cn.tv", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.EndsWith(".163cn.tv", StringComparison.OrdinalIgnoreCase));
 
@@ -20,7 +20,7 @@ public sealed record NeteaseLink(string? SongId = null, string? AlbumId = null,
     /// <summary>解析歌曲 / 专辑 / 歌单 / 歌手链接，兼容分享链接、hash 路由和移动端路径。</summary>
     public static NeteaseLink? Parse(Uri uri)
     {
-        if (uri.Scheme is not ("http" or "https") || !uri.IsDefaultPort) return null;
+        if (!LinkParser.IsWebLink(uri)) return null;
         if (IsShort(uri)) return new NeteaseLink(Short: true);
         if (!IsMusicHost(uri.Host)) return null;
         foreach (var (segments, query) in Routes(uri))

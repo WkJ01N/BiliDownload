@@ -257,7 +257,8 @@ object AudioTags {
             if(!TagLib.savePropertyMap(fd.dup().detachFd(),props)) throw BiliException("无法写入音频标签。")
             val type = cover?.let(::audioCoverMime)
             if (cover != null && type != null) {
-                TagLib.savePictures(fd.dup().detachFd(), arrayOf(Picture(cover, "", "Front Cover", type)))
+                if (!TagLib.savePictures(fd.dup().detachFd(), arrayOf(Picture(cover, "", "Front Cover", type))))
+                    throw BiliException("无法写入封面。")
             }
         }
     }

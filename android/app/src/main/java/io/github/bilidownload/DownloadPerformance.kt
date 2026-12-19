@@ -134,6 +134,7 @@ internal class DownloadThrottle(
     // Credit is kept in thousandths of a byte so millisecond accounting remains exact.
     private var credit = 0L
     private var lastTick = clock()
+    private var previousRate = limitKbPerSecond().toLong() * 1024
 
     fun readSize(bufferSize: Int): Int {
         val limit = limitKbPerSecond()
@@ -146,11 +147,12 @@ internal class DownloadThrottle(
         while (pending > 0) {
             val now = clock()
             val rate = limitKbPerSecond().toLong() * 1024
-            if (rate <= 0) {
+            if (rate != previousRate) {
+                previousRate = rate
                 credit = 0
                 lastTick = now
-                return
             }
+            if (rate <= 0) return
             credit = minOf(rate * burstMillis, credit + (now - lastTick).coerceIn(0, burstMillis) * rate)
             lastTick = now
             val available = minOf(credit, pending)

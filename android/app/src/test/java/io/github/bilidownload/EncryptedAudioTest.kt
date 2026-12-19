@@ -16,6 +16,22 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 class EncryptedAudioTest {
+    @Test fun canceledStreamingDecodePreservesPriorOutputAndRemovesStaging() {
+        val root = Files.createTempDirectory("audio-cancel").toFile()
+        try {
+            val source = root.resolve("input.mp3").apply { writeBytes(ByteArray(512 * 1024)) }
+            val target = root.resolve("out.mp3").apply { writeText("prior") }
+            var reads = 0
+            assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+                EncryptedAudio.decodeToFile(source, source.name, root, "out") {
+                    if (++reads == 5) throw kotlinx.coroutines.CancellationException("stop")
+                }
+            }
+            assertEquals("prior", target.readText())
+            assertEquals(setOf(source, target), root.listFiles()?.toSet())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test
     fun replacesExistingDecodedFileWhenAtomicMoveIsUnsupported() {
         val directory = Files.createTempDirectory("audio-nonatomic-test").toFile()

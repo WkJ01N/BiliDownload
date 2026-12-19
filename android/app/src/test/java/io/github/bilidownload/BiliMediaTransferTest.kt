@@ -87,6 +87,7 @@ class BiliMediaTransferTest {
             MediaConnection(uri, 206, mapOf("Content-Range" to "bytes 3-5/6", "Last-Modified" to "Tue, 02 Dec 2025 00:00:00 GMT"), "xyz"),
             MediaConnection(uri, 206, mapOf("Content-Range" to "bytes 2-5/6"), "wxyz"),
             MediaConnection(uri, 200, mapOf("Content-Encoding" to "gzip"), "encoded"),
+            MediaConnection(uri, 200, mapOf("Content-Range" to "bytes 3-5/6"), "xyz"),
         )
         for (response in invalidResponses) {
             assertThrows(ProtocolException::class.java) {

@@ -22,12 +22,12 @@ private data class BiliMediaCheckpoint(val etag: String?, val modified: String?,
 private fun checkpointFile(file: File): File = File(file.path + ".json")
 
 private fun loadCheckpoint(key: String, metadata: File): BiliMediaCheckpoint? = runCatching {
-    if (!metadata.isFile) return null
+    if (!metadata.isFile || metadata.length() > 64 * 1024) return null
     val json = JSONObject(metadata.readText())
     if (json.optString("key") != key) return null
     BiliMediaCheckpoint(
         etag = parseStrongEtag(json.optString("etag")),
-        modified = json.optString("modified").trim().takeIf { it.isNotEmpty() },
+        modified = parseLastModified(json.optString("modified")),
         total = json.optLong("total", -1).takeIf { it > 0 },
     )
 }.getOrNull()
@@ -82,12 +82,14 @@ internal suspend fun transferBiliMediaUrl(
             }
             throw MediaHttpException(status, biliMediaEndpoint(uri))
         }
+        if (status == HttpURLConnection.HTTP_OK && conn.getHeaderField("Content-Range") != null)
+            throw ProtocolException("Unexpected Content-Range on full response")
         val encoding = conn.contentEncoding?.trim()
         if (!encoding.isNullOrEmpty() && !encoding.equals("identity", ignoreCase = true)) {
             throw ProtocolException("Unexpected media Content-Encoding")
         }
         var etag = parseStrongEtag(conn.getHeaderField("ETag"))
-        var modified = conn.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+        var modified = parseLastModified(conn.getHeaderField("Last-Modified"))
         val contentLength = conn.contentLengthLong.takeIf { it >= 0 }
         val offset: Long
         val responseLength: Long?
@@ -134,7 +136,7 @@ internal suspend fun transferBiliMediaUrl(
 
             // Keep the old checkpoint until a replacement response has actually delivered bytes.
             if (offset == 0L) localMediaFile { Files.deleteIfExists(metadata.toPath()) }
-            BiliMediaFileWriter(file, append = offset > 0).use { output ->
+            MediaFileWriter(file, append = offset > 0).use { output ->
                 if (offset == 0L || next != previous) saveCheckpoint(key, metadata, next)
                 do {
                     if (responseLength != null && read > responseLength - (count - offset)) {
@@ -180,7 +182,7 @@ private fun saveCheckpoint(key: String, metadata: File, checkpoint: BiliMediaChe
 
 internal class BiliMediaFileException(cause: Exception) : IOException("Could not write the local media file", cause)
 
-private inline fun <T> localMediaFile(operation: () -> T): T = try {
+internal inline fun <T> localMediaFile(operation: () -> T): T = try {
     operation()
 } catch (e: IOException) {
     throw BiliMediaFileException(e)
@@ -188,7 +190,7 @@ private inline fun <T> localMediaFile(operation: () -> T): T = try {
     throw BiliMediaFileException(e)
 }
 
-private class BiliMediaFileWriter(file: File, append: Boolean) : Closeable {
+internal class MediaFileWriter(file: File, append: Boolean) : Closeable {
     private val output = localMediaFile { FileOutputStream(file, append) }
 
     fun write(buffer: ByteArray, count: Int) = localMediaFile { output.write(buffer, 0, count) }

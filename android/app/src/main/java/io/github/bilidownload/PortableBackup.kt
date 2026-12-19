@@ -215,7 +215,12 @@ internal object PortableBackup {
             downloads.boolean("embedNeteaseLyrics"), downloads.boolean("downloadVideoSubtitles"), danmaku, count, speed, ui)
     }
 
-    private fun validTemplate(template: String): Boolean = template.length <= 256 &&
+    private val privateTemplate = Regex(
+        """[/\\]|=\s*[^\s{]|(?:cookies?|authorization|sessdata|music_[ua]|bili_jct|csrf|token|password|signature|(?:api|access)[_-]?key|session(?:id)?|sid)\s*[:=]|(?:^|\s)bearer\s+""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun validTemplate(template: String): Boolean = template.length <= 256 && !privateTemplate.containsMatchIn(template) &&
         template.none(Char::isISOControl) && Charsets.UTF_8.newEncoder().canEncode(template) &&
         runCatching { FileNaming.validate(template) }.isSuccess
 

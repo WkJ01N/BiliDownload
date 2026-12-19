@@ -69,7 +69,7 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             request.Headers.TryAddWithoutValidation("Origin", referer.GetLeftPart(UriPartial.Authority));
         }
         var generation = SessionGeneration;
-        using var response = await http.SendAsync(request, ct);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
         {
             var status = (int)response.StatusCode;
@@ -77,8 +77,10 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
             throw new BiliException(kind == BiliErrorKind.Unknown ? $"B 站请求失败（HTTP {status}），请稍后重试。" : AuthRecovery.Message(kind, SessionState), kind, status);
         }
+        await response.Content.LoadIntoBufferAsync(16 * 1024 * 1024, ct);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new BiliException("B 站接口响应格式发生变化。");
         var code = root.Num("code");
         if (code == -403) signingKeys = null;
         if (url.StartsWith("https://api.bilibili.com/x/web-interface/nav", StringComparison.Ordinal) && root.TryGetProperty("data", out var account) && account.ValueKind == JsonValueKind.Object)
@@ -100,7 +102,9 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 _ => $"B 站返回错误 {code}：{root.Str("message", "暂时无法获取内容") }"
             }, kind, apiCode: code);
         }
-        return (root.TryGetProperty("data", out var data) && data.ValueKind != JsonValueKind.Null ? data : root.GetProperty("result")).Clone();
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object) return data.Clone();
+        if (root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object) return result.Clone();
+        throw new BiliException("B 站接口响应格式发生变化。");
     }
 
     public async Task<IReadOnlyList<MediaCatalog>> ResolveAsync(string input, CancellationToken ct = default)
@@ -138,17 +142,20 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                 if (prefix == "md")
                 {
                     var media = await ApiAsync("https://api.bilibili.com/pgc/review/user?media_id=" + id, ct);
-                    id = media.GetProperty("media").Num("season_id").ToString(); prefix = "ss";
+                    if (!media.TryGetProperty("media", out var detail) || detail.Num("season_id") <= 0)
+                        throw new BiliException("没有找到对应的番剧。");
+                    id = detail.Num("season_id").ToString(); prefix = "ss";
                 }
                 var endpoint = kind == MediaKind.Course ? "pugv/view/web/season" : "pgc/view/web/season";
                 var data = await ApiAsync($"https://api.bilibili.com/{endpoint}?{(prefix == "ep" ? "ep_id" : "season_id")}={id}", ct);
                 var title = data.Str("title"); var cover = data.Str("cover");
                 var episodes = new List<JsonElement>();
-                if (data.TryGetProperty("episodes", out var main)) episodes.AddRange(main.EnumerateArray());
+                if (data.TryGetProperty("episodes", out var main) && main.ValueKind == JsonValueKind.Array) episodes.AddRange(main.EnumerateArray());
                 if (data.TryGetProperty("section", out var sections) && sections.ValueKind == JsonValueKind.Array)
                     foreach (var section in sections.EnumerateArray())
-                        if (section.TryGetProperty("episodes", out var eps)) episodes.AddRange(eps.EnumerateArray());
-                catalog = new(title, episodes.DistinctBy(e => e.Num("id")).Select((e, i) =>
+                        if (section.ValueKind == JsonValueKind.Object && section.TryGetProperty("episodes", out var eps) &&
+                            eps.ValueKind == JsonValueKind.Array) episodes.AddRange(eps.EnumerateArray());
+                catalog = new(title, episodes.Where(e => e.Num("id") > 0).DistinctBy(e => e.Num("id")).Select((e, i) =>
                 {
                     var ep = e.Num("id");
                     return new MediaItem($"{kind}:{ep}", title,
@@ -198,8 +205,9 @@ public sealed partial class BiliClient : IMediaService, IDisposable
                     if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
                     throw new BiliException(AuthRecovery.Message(kind, SessionState), kind, (int)response.StatusCode);
                 }
-                if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location)
-                    uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                if (BiliMediaCdn.IsRedirect(response.StatusCode) && response.Headers.Location is { } location &&
+                    Uri.TryCreate(uri, location, out var target))
+                    uri = target;
                 else throw new BiliException("短链接无法跳转，请使用完整视频链接。");
             }
             if (!LinkParser.IsAllowed(uri)) throw new BiliException("链接跳转到了不支持的网站。");
@@ -251,11 +259,17 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     {
         var title = data.Str("title");
         var bvid = data.Str("bvid");
-        var pages = data.GetProperty("pages").EnumerateArray().ToArray();
-        var items = pages.Select((part, i) => new MediaItem($"video:{part.Num("cid")}", title, part.Str("part"),
+        if (!data.TryGetProperty("pages", out var list) || list.ValueKind != JsonValueKind.Array)
+            throw new BiliException("没有找到可下载的分 P。");
+        var pages = list.EnumerateArray().ToArray();
+        var items = pages.Select((part, i) => (part, i)).Where(row => row.part.Num("cid") > 0).Select(row =>
+        {
+            var (part, i) = row;
+            return new MediaItem($"video:{part.Num("cid")}", title, part.Str("part"),
             data.Str("pic"), MediaKind.Video, data.Num("aid"), bvid, part.Num("cid"), 0, i + 1,
             $"https://www.bilibili.com/video/{bvid}?p={i + 1}", pages.Length,
-            CollectionTitle: pages.Length > 1 ? title : null)).ToArray();
+            CollectionTitle: pages.Length > 1 ? title : null);
+        }).ToArray();
         return new(title, items, items.FirstOrDefault(item => item.Index == page)?.Id);
     }
 
@@ -319,13 +333,25 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     public async Task<IReadOnlyList<(AudioTrack Track, StreamPart[] Parts)>> AudioAsync(MediaItem item, CancellationToken ct) =>
         AudioMedia.BiliTracks(await PlayInfoAsync(item, 127, ct), item.Cid);
 
-    public static IReadOnlyList<MediaVariant> Variants(JsonElement data)
+    private static bool CompatibleVideo(JsonElement v) => v.Num("id") is > 0 and <= int.MaxValue &&
+        v.Num("drm_tech_type") == 0 && (v.Num("codecid") == 7 || v.Str("codecs").StartsWith("avc"));
+
+    private static bool HasSource(StreamPart part) =>
+        part.Backups.Prepend(part.Url).Any(url => Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) && BiliMediaCdn.SecureUri(uri) != null);
+
+    public static IReadOnlyList<MediaVariant> Variants(JsonElement data, bool requireSource = false)
     {
-        if (data.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object && dash.TryGetProperty("video", out var videos))
-            return videos.EnumerateArray().Where(v => v.Num("codecid") == 7 || v.Str("codecs").StartsWith("avc"))
+        bool Eligible(JsonElement v) => CompatibleVideo(v) && (!requireSource || HasSource(Part(v, "")));
+        if (data.ValueKind != JsonValueKind.Object) throw new BiliException("B 站接口响应格式发生变化。");
+        if (data.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object &&
+            dash.TryGetProperty("video", out var videos) && videos.ValueKind == JsonValueKind.Array &&
+            videos.EnumerateArray().Any(Eligible))
+            return videos.EnumerateArray().Where(Eligible)
                 .Select(v => new MediaVariant((int)v.Num("id"), QualityLabel((int)v.Num("id")), (int)v.Num("height"), "H.264", MediaSize.Estimate(data, v)))
                 .DistinctBy(v => v.Quality).OrderBy(v => v.Quality).ToArray();
-        if (data.TryGetProperty("durl", out var durl) && durl.ValueKind == JsonValueKind.Array && durl.GetArrayLength() > 0)
+        if (data.TryGetProperty("durl", out var durl) && durl.ValueKind == JsonValueKind.Array && durl.GetArrayLength() > 0 &&
+            durl.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Object &&
+                (!requireSource || HasSource(ProgressivePart(row, "")))) && data.Num("quality") is > 0 and <= int.MaxValue)
             return [new((int)data.Num("quality"), QualityLabel((int)data.Num("quality")), 0, "H.264", MediaSize.Progressive(durl))];
         throw new BiliException("没有可导出的兼容视频流，请检查登录状态和观看权限。");
     }
@@ -333,17 +359,19 @@ public sealed partial class BiliClient : IMediaService, IDisposable
     public async Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default)
     {
         var data = await PlayInfoAsync(item, quality, ct);
-        var variants = Variants(data);
+        var variants = Variants(data, requireSource: true);
         var selected = variants.Where(v => v.Quality <= quality).MaxBy(v => v.Quality)
             ?? throw new BiliException("没有符合所选画质上限的 H.264 视频，请重新选择画质。");
-        if (data.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object)
+        if (data.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object &&
+            dash.TryGetProperty("video", out var videos) && videos.ValueKind == JsonValueKind.Array &&
+            videos.EnumerateArray().FirstOrDefault(v => v.Num("id") == selected.Quality && CompatibleVideo(v) && HasSource(Part(v, ""))) is
+                { ValueKind: JsonValueKind.Object } video)
         {
-            var video = dash.GetProperty("video").EnumerateArray().First(v => v.Num("id") == selected.Quality &&
-                (v.Num("codecid") == 7 || v.Str("codecs").StartsWith("avc")));
             StreamPart? audio = null;
             if (dash.TryGetProperty("audio", out var audioArray) && audioArray.ValueKind == JsonValueKind.Array && audioArray.GetArrayLength() > 0)
             {
-                var aac = audioArray.EnumerateArray().Where(a => a.Str("codecs").StartsWith("mp4a"));
+                var aac = audioArray.EnumerateArray().Where(a => a.Str("codecs").StartsWith("mp4a") &&
+                    a.Num("drm_tech_type") == 0 && HasSource(Part(a, "")));
                 if (!aac.Any()) throw new BiliException("没有兼容的 AAC 音频，无法生成默认格式。");
                 var a = aac.MaxBy(a => a.Num("bandwidth"));
                 audio = Part(a, $"audio-{a.Num("id")}");
@@ -351,8 +379,11 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             return new(selected, [Part(video, $"video-{item.Cid}-{selected.Quality}-avc")], audio);
         }
         return new(selected, data.GetProperty("durl").EnumerateArray()
-            .Select((v, i) => new StreamPart($"progressive-{item.Cid}-{selected.Quality}-{i}", v.Str("url"), v.StringArray("backup_url"))).ToArray(), null);
+            .Select((v, i) => ProgressivePart(v, $"progressive-{item.Cid}-{selected.Quality}-{i}")).ToArray(), null);
     }
+
+    private static StreamPart ProgressivePart(JsonElement value, string key) => new(key,
+        value.Str("url"), value.StringArray("backup_url").Concat(value.StringArray("backupUrl")).Distinct().ToArray());
 
     private static StreamPart Part(JsonElement value, string key) => new(key,
         value.Str("baseUrl", value.Str("base_url")), value.StringArray("backupUrl").Concat(value.StringArray("backup_url")).Distinct().ToArray());
@@ -375,6 +406,6 @@ public static class JsonFields
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? fallback : fallback;
     public static long Num(this JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) ?
         value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var n) ? n : value.ValueKind == JsonValueKind.True ? 1 : 0 : 0;
-    public static string[] StringArray(this JsonElement e, string name) => e.TryGetProperty(name, out var array) && array.ValueKind == JsonValueKind.Array ?
+    public static string[] StringArray(this JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var array) && array.ValueKind == JsonValueKind.Array ?
         array.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray() : [];
 }

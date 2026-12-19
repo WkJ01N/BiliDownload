@@ -42,6 +42,7 @@ class DownloadEngine(private val context: Application) {
     private data class ActiveRun(val generation: Long, val job: Job)
     private val documents = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val locks = DownloadLocks()
+    private val downloadCache = File(context.cacheDir, "downloads")
     private val running = ConcurrentHashMap<String, ActiveRun>()
 
     internal fun configureDownloads(change: (DownloadPerformanceSettings) -> DownloadPerformanceSettings) {
@@ -78,8 +79,7 @@ class DownloadEngine(private val context: Application) {
         locks.withLock(entry.id) {
             val latest = BiliApplication.store.get(entry.id)
             if (latest != null && (latest.state != "Canceled" || latest.runGeneration != entry.runGeneration)) return@withLock
-            File(context.cacheDir, "downloads/${entry.id}").deleteRecursively()
-            if (entry.item.usesBridge) BiliApplication.youtube.clean(entry.id)
+            discardTaskCache(downloadCache, entry.id)
         }
     }
 
@@ -145,7 +145,6 @@ class DownloadEngine(private val context: Application) {
                 lastProgressEmitMs = now
                 BiliApplication.store.updateProgress(id, entry.runGeneration, state, progress, message)?.let(notifications::offer)
             }
-            val directory = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
             var publication: Publication? = null
             fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
@@ -154,6 +153,8 @@ class DownloadEngine(private val context: Application) {
                 notifications.offer(result.entry)
             }
             try {
+                val directory = taskCacheDirectory(downloadCache, id) ?: throw BiliException("下载任务缓存目录无效。")
+                if (!directory.isDirectory && !directory.mkdirs()) throw BiliException("无法创建下载缓存，请检查存储空间。")
                 currentCoroutineContext().ensureActive(); update(message = "获取媒体源")
                 val selection = entry.audioOutput
                 if (entry.item.externalPlatform?.audioOnly == true && selection == null)
@@ -200,9 +201,9 @@ class DownloadEngine(private val context: Application) {
                         extension = selection.extension
                         mime = selection.mime
                     } else {
-                        optional {
+                        tagDecodedCopy(file) { copy ->
                             AudioTags.write(
-                                file,
+                                copy,
                                 selection?.track?.tags ?: download.output.track.tags
                                     ?: MusicTags(entry.item.title, artist = entry.item.partTitle, cover = entry.item.cover)
                             )
@@ -308,10 +309,7 @@ class DownloadEngine(private val context: Application) {
             finally {
                 metricTicker.cancel()
                 transfer.finish()
-                if (publication?.committed == true) {
-                    directory.deleteRecursively()
-                    if (entry.item.usesBridge) BiliApplication.youtube.clean(id)
-                }
+                if (publication?.committed == true) discardTaskCache(downloadCache, id)
             }
         }
     }

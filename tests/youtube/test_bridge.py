@@ -298,3 +298,41 @@ class EngineTests(unittest.TestCase):
         small = dict(base,format_id="small",filesize=3000,quality=1)
         self.assertEqual(bridge.audio_choices(dict(self.info,formats=[small,high]))[0][0]["format"],"small")
         self.assertEqual(bridge.byte_size({"abr":128,"vcodec":"none"},10),160000)
+
+    def test_wrong_video_identity_never_reuses_requested_task(self):
+        with self.assertRaisesRegex(bridge.EngineError, "^TrackChanged$"):
+            self.call([dict(self.info, id="AAAAAAAAAAA")])
+
+    def test_malformed_formats_do_not_hide_good_choices(self):
+        self.assertEqual(bridge.compatible({"formats": None}), [])
+        self.assertEqual(bridge.compatible({"formats": 5}), [])
+        self.info["formats"][:0] = [None, {}, dict(self.video, format_id=None),
+                                    dict(self.audio, url="https://localhost/media"),
+                                    dict(self.video, height=float("inf")), dict(self.audio, acodec=5)]
+        self.assertEqual([c["format"] for c, _ in bridge.compatible(self.info)], ["137+140"])
+        self.assertEqual([c["format"] for c, _ in bridge.audio_choices(self.info)], ["140"])
+
+    def test_bad_subtitle_tracks_and_out_of_range_events_are_skipped(self):
+        good = {"ext": "json3", "data": "{}"}
+        self.assertEqual(bridge.subtitle_candidates({"language": 42, "subtitles": {
+            "fr": [dict(good, url=[]), good]}}), [good])
+        bad = {"ext": "json3", "url": "https://127.0.0.1/s"}
+        self.assertEqual(bridge.subtitle_candidates({"subtitles": {"en": None, "zh": [None, bad, good]}}), [good])
+        self.assertEqual(bridge.subtitle_cues({"events": [
+            {"tStartMs": 10**400, "dDurationMs": 1, "segs": [{"utf8": "bad"}]},
+            {"tStartMs": 0, "dDurationMs": 1, "segs": 4}]}), [])
+
+    def test_completed_direct_track_must_have_its_exact_length(self):
+        module = MagicMock()
+        downloader = module.downloader.get_suitable_downloader.return_value.return_value
+        def download(name, data):
+            Path(name).write_bytes(b"short")
+            return True, True
+        downloader.download.side_effect = download
+        with tempfile.TemporaryDirectory() as temp, patch.object(bridge, "ydl_module", module, create=True):
+            with self.assertRaisesRegex(bridge.EngineError, "Network"):
+                bridge.fetch_tracks(MagicMock(), self.info, bridge.compatible(self.info),
+                                    {"height": 1080}, Path(temp), lambda **_: None)
+            self.assertFalse((Path(temp) / "video.track").exists())
+        self.assertIsNone(bridge.exact_size(dict(self.video, protocol="m3u8_native")))
+        self.assertIsNone(bridge.exact_size(dict(self.video, filesize=None, url="https://media.example/?clen=broken")))

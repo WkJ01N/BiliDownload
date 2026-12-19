@@ -197,31 +197,23 @@ public static class NcmDecoder
         var imageLength = ReadUInt32(input);
         var total = Math.Max(coverFrameLength, imageLength);
         if (total > 64 * 1024 * 1024) throw Damaged();
-        byte[] coverBuffer;
-        if (total > 0)
-        {
-            coverBuffer = new byte[total];
-            input.ReadExactly(coverBuffer);
-        }
-        else
-        {
-            coverBuffer = [];
-        }
-
-        var (cover, coverMime) = ExtractCover(coverBuffer, coverFrameLength, imageLength);
+        // Only retain artwork up to the toolbox limit. A large padded frame must not allocate its declared span.
+        var (cover, coverMime) = ReadCover(input, total, imageLength);
         var (tags, metaFormat, metaBitrate) = ParseMetadata(metadataJson, metadataLabel);
 
         var buffer = new byte[64 * 1024];
         long audioBytes = 0;
-        byte[]? head = null;
+        var head = new byte[16];
+        var headSize = 0;
         int read;
         while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
         {
             for (var i = 0; i < read; i++) buffer[i] ^= keyBox[(int)((audioBytes + i) & 0xFF)];
-            if (head is null && read > 0)
+            if (headSize < head.Length)
             {
-                var peek = Math.Min(read, 16);
-                head = buffer.AsSpan(0, peek).ToArray();
+                var peek = Math.Min(read, head.Length - headSize);
+                buffer.AsSpan(0, peek).CopyTo(head.AsSpan(headSize));
+                headSize += peek;
             }
 
             output.Write(buffer, 0, read);
@@ -229,7 +221,7 @@ public static class NcmDecoder
         }
 
         if (audioBytes <= 0) throw Damaged();
-        var extension = ExtensionFromFormat(metaFormat) ?? SniffExtension(head) ?? ".mp3";
+        var extension = ExtensionFromFormat(metaFormat) ?? SniffExtension(head.AsSpan(0, headSize)) ?? ".mp3";
         return new DecodedAudio(extension, CodecFromExtension(extension), metaBitrate, audioBytes, tags, cover, coverMime);
     }
 
@@ -332,20 +324,21 @@ public static class NcmDecoder
             ? element.GetString() ?? ""
             : "";
 
-    private static (byte[]? Cover, string Mime) ExtractCover(byte[] buffer, uint frameLength, uint imageLength)
+    private static (byte[]? Cover, string Mime) ReadCover(Stream input, uint span, uint imageLength)
     {
-        if (imageLength == 0 || imageLength > buffer.Length) return (null, "");
-        var cover = buffer.AsSpan(0, (int)imageLength).ToArray();
-        var mime = SniffImageMime(cover);
-        if (mime.Length > 0) return (cover, mime);
-        if (frameLength > 0 && frameLength + (long)imageLength <= buffer.Length)
+        if (input.CanSeek && span >= input.Length - input.Position) throw Damaged();
+        var cover = imageLength is > 0 and <= 8 * 1024 * 1024 ? new byte[imageLength] : [];
+        input.ReadExactly(cover);
+        var remaining = (int)span - cover.Length;
+        Span<byte> scratch = stackalloc byte[4096];
+        while (remaining > 0)
         {
-            var fallback = buffer.AsSpan((int)frameLength, (int)imageLength).ToArray();
-            var fallbackMime = SniffImageMime(fallback);
-            if (fallbackMime.Length > 0) return (fallback, fallbackMime);
+            var count = Math.Min(remaining, scratch.Length);
+            input.ReadExactly(scratch[..count]);
+            remaining -= count;
         }
-
-        return (null, "");
+        var mime = SniffImageMime(cover);
+        return (mime.Length == 0 ? null : cover, mime);
     }
 
     /// <summary>按文件头嗅探图片 MIME，无法识别返回空字符串。</summary>

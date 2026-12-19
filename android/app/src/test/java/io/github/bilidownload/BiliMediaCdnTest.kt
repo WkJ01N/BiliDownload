@@ -72,6 +72,9 @@ class BiliMediaCdnTest {
         assertNull(biliMediaHttpsUri(URI("https://user:pass@edge.example.net$resource")))
         assertNull(biliMediaHttpsUri(URI("ftp://edge.example.net$resource")))
         assertNull(biliMediaHttpsUri(URI("//edge.example.net$resource")))
+        for (host in listOf("localhost", "10.1.2.3", "127.1", "169.254.1.2", "[::ffff:192.168.1.1]", "[fe80::1]")) {
+            assertNull(biliMediaHttpsUri(URI("https://$host/a")))
+        }
 
         assertEquals(
             listOf(expected.toString(), "https://edge.example.net:8443$resource"),

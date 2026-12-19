@@ -51,12 +51,14 @@ internal suspend fun downloadAudioCover(
                     return@execute
                 }
                 if (!request.isActive) return@execute
-                val connection = open(URI(secure))
+                val uri = biliMediaHttpsUri(URI(secure)) ?: return@execute request.resume(null)
+                val connection = open(uri)
                 val closed = AtomicBoolean()
                 fun disconnect() {
                     if (closed.compareAndSet(false, true)) connection.disconnect()
                 }
                 try {
+                    connection.instanceFollowRedirects = false
                     connection.connectTimeout = COVER_TIMEOUT_MS
                     connection.readTimeout = COVER_TIMEOUT_MS
                     request.invokeOnCancellation { io.execute { runCatching { disconnect() } } }

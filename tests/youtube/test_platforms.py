@@ -21,7 +21,12 @@ class PlatformTests(unittest.TestCase):
     def setUp(self):
         self.module = MagicMock()
         self.client = self.module.YoutubeDL.return_value.__enter__.return_value
-        self.response = self.client.urlopen.return_value.__enter__.return_value
+        opener = patch.object(bridge.xpost, "https_opener")
+        self.open = opener.start().return_value.open
+        self.addCleanup(opener.stop)
+        self.response = self.open.return_value.__enter__.return_value
+        self.response.status = 302
+        self.response.headers = {}
         module = patch.object(bridge, "ydl_module", self.module, create=True)
         module.start()
         self.addCleanup(module.stop)
@@ -65,12 +70,14 @@ class PlatformTests(unittest.TestCase):
         self.assertNotIn("private", str(result))
 
     def test_douyin_short_expands_and_prefers_clean_video(self):
-        self.response.url = f"https://www.iesdouyin.com/share/video/{DOUYIN_ID}/?tracking=private"
+        self.response.headers["Location"] = f"https://www.iesdouyin.com/share/video/{DOUYIN_ID}/?tracking=private"
         self.client.extract_info.return_value = dict(id=DOUYIN_ID, title="Video", formats=[stream("play"),
             stream("download", height=1920, width=1080, format_note="watermarked", fps=60)])
         result = self.call("douyin", "https://v.douyin.com/Short-Code/?secret=ignored")
         url = f"https://www.douyin.com/video/{DOUYIN_ID}"
-        self.module.networking.Request.assert_called_once_with("https://v.douyin.com/Short-Code", method="HEAD")
+        self.open.assert_called_once()
+        request = self.open.call_args.args[0]
+        self.assertEqual((request.full_url, request.get_method()), ("https://v.douyin.com/Short-Code", "HEAD"))
         self.client.extract_info.assert_called_once_with(url, download=False)
         self.assertEqual(result["url"], url)
         self.assertEqual(result["variants"], [{"height": 720, "bytes": 243, "format": "play"}])
@@ -83,7 +90,7 @@ class PlatformTests(unittest.TestCase):
 
     def test_xiaohongshu_signed_share_uses_only_permitted_token(self):
         target = f"https://www.xiaohongshu.com/discovery/item/{XHS_ID}"
-        self.response.url = target + "?xsec_token=Allowed-token_123%3D&cookie=private"
+        self.response.headers["Location"] = target + "?xsec_token=Allowed-token_123%3D&cookie=private"
         self.client.extract_info.return_value = dict(id=XHS_ID, title="Note", formats=[stream("h264-normal"),
             stream("direct", width=None, height=None, vcodec=None, acodec=None)])
         result = self.call("xiaohongshu", "https://xhslink.com/a/ShareCode", cookies="unrelated-session")
@@ -100,13 +107,27 @@ class PlatformTests(unittest.TestCase):
                 self.assertEqual(bridge.platform_url("xiaohongshu", url + query), (url, url, False))
 
     def test_unrecognized_short_redirect_does_not_call_media_extractor(self):
-        self.response.url = f"https://other.example/video/{DOUYIN_ID}"
+        self.response.headers["Location"] = f"https://other.example/video/{DOUYIN_ID}"
         with self.assertRaisesRegex(bridge.EngineError, r"^PlatformUnavailable$"):
             self.call("douyin", "https://v.douyin.com/shareCode")
         self.client.extract_info.assert_not_called()
+        self.open.assert_called_once()
+
+    def test_each_short_link_hop_is_checked_before_open(self):
+        first = MagicMock()
+        first.__enter__.return_value.status = 307
+        first.__enter__.return_value.headers = {"Location": "/second/"}
+        self.response.headers["Location"] = "https://localhost/private"
+        self.open.side_effect = [first, self.open.return_value]
+        with self.assertRaisesRegex(bridge.EngineError, "^PlatformUnavailable$"):
+            self.call("douyin", "https://v.douyin.com/first")
+        self.assertEqual([call.args[0].full_url for call in self.open.call_args_list],
+                         ["https://v.douyin.com/first", "https://v.douyin.com/second"])
+        self.client.extract_info.assert_not_called()
+        self.client.urlopen.assert_not_called()
 
     def test_rejects_mismatched_short_redirect_for_existing_task(self):
-        self.response.url = f"https://www.douyin.com/video/{DOUYIN_ID}"
+        self.response.headers["Location"] = f"https://www.douyin.com/video/{DOUYIN_ID}"
         self.client.extract_info.return_value = dict(id=DOUYIN_ID, formats=[stream("play")])
         for op in ("inspect", "fetch", "subtitles"):
             with self.subTest(op=op), self.assertRaisesRegex(bridge.EngineError, r"^TrackChanged$"):
@@ -135,7 +156,7 @@ class PlatformTests(unittest.TestCase):
 
         self.module.downloader.get_suitable_downloader.return_value = Downloader
         self.client.extract_info.return_value = dict(id="42", title="Track", uploader="Performer",
-            thumbnail="https://i1.sndcdn.com/cover.jpg", formats=[stream("audio", vcodec="none", acodec="mp3", ext="mp3")])
+            thumbnail="https://i1.sndcdn.com/cover.jpg", formats=[stream("audio", vcodec="none", acodec="mp3", ext="mp3", filesize=5)])
         source = "https://soundcloud.com/performer/track"
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
@@ -165,16 +186,11 @@ class PlatformTests(unittest.TestCase):
         )
 
     def test_short_link_falls_back_to_get_on_403_head(self):
-        class FakeHttpError(Exception):
-            def __init__(self, status):
-                self.status = status
-        self.module.networking.exceptions.HTTPError = FakeHttpError
-        self.response.url = f"https://www.douyin.com/video/{DOUYIN_ID}"
+        self.response.headers["Location"] = f"https://www.douyin.com/video/{DOUYIN_ID}"
         context = MagicMock()
         context.__enter__.return_value = self.response
-        self.client.urlopen.side_effect = [FakeHttpError(403), context]
+        self.open.side_effect = [bridge.HTTPError("https://v.douyin.com/", 403, "Forbidden", {}, None), context]
         self.client.extract_info.return_value = dict(id=DOUYIN_ID, title="Video", formats=[stream("play")])
         result = self.call("douyin", "https://v.douyin.com/Short403")
         self.assertEqual(result["url"], f"https://www.douyin.com/video/{DOUYIN_ID}")
-        self.assertEqual(self.module.networking.Request.call_args_list[0].kwargs["method"], "HEAD")
-        self.assertEqual(self.module.networking.Request.call_args_list[1].kwargs["method"], "GET")
+        self.assertEqual([call.args[0].get_method() for call in self.open.call_args_list], ["HEAD", "GET"])

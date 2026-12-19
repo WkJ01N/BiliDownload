@@ -161,12 +161,13 @@ public static class LocalAudioToolbox
         try
         {
             var input = source;
+            string? tagWarning = null;
             if (unlock)
             {
                 var decoded = LocalAudioUnlock.DecodeToFile(source, staging, progress, ct);
                 decodedPath = staging + decoded.Extension;
                 File.Move(staging, decodedPath);
-                LocalAudioUnlock.ApplyTags(decodedPath, decoded, ct);
+                tagWarning = LocalAudioUnlock.ApplyTags(decodedPath, decoded, ct);
                 input = decodedPath;
             }
 
@@ -180,6 +181,7 @@ public static class LocalAudioToolbox
                 output = convertedPath;
             }
             var warning = options.WriteReplayGain ? await ApplyReplayGainAsync(ffmpeg, output, ct) : null;
+            if (tagWarning != null) warning = tagWarning + warning;
             ct.ThrowIfCancellationRequested();
             var name = FileNaming.Normalize(Path.GetFileNameWithoutExtension(source), Path.GetExtension(output));
             return new(source, FileNaming.MoveUnique(output, directory, name), warning);

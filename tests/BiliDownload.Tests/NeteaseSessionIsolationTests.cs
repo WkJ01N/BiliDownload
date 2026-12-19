@@ -36,8 +36,8 @@ public sealed class NeteaseSessionIsolationTests
             calls++;
             if (endpoint == "exception")
                 throw new HttpRequestException("Unauthorized", null, HttpStatusCode.Unauthorized);
-            if (endpoint == "audio" && request.RequestUri!.Host != "cdn.example")
-                return Task.FromResult(Response("""{"data":[{"url":"https://cdn.example/test.mp3","type":"mp3","br":128000}]}"""));
+            if (endpoint == "audio" && request.RequestUri!.Host != "m701.music.126.net")
+                return Task.FromResult(Response("""{"data":[{"url":"https://m701.music.126.net/test.mp3","type":"mp3","br":128000}]}"""));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
         }));
         client.RestoreSession("MUSIC_U=expired");

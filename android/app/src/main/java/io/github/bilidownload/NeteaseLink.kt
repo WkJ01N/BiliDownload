@@ -57,12 +57,13 @@ data class NeteaseLink(
             val uri = URI(url.trim())
             val host = uri.host.orEmpty().lowercase(Locale.ROOT)
             uri.scheme.orEmpty().lowercase(Locale.ROOT) in listOf("http", "https") && uri.port == -1 &&
+                uri.rawUserInfo == null && !uri.rawAuthority.orEmpty().endsWith(':') &&
                 (host == "163cn.tv" || host.endsWith(".163cn.tv") || host == "music.163.com" || host.endsWith(".music.163.com"))
         }.getOrDefault(false)
 
         fun isShort(url: String): Boolean = runCatching {
             val host = URI(url.trim()).host.orEmpty().lowercase(Locale.ROOT)
-            host == "163cn.tv" || host.endsWith(".163cn.tv")
+            isAllowed(url) && (host == "163cn.tv" || host.endsWith(".163cn.tv"))
         }.getOrDefault(false)
 
         /** First NetEase URL found inside pasted share text, if any. */

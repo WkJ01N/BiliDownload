@@ -10,7 +10,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
@@ -84,8 +83,7 @@ internal class LocalMediaEngine(
     private var idleJob: Job? = null
 
     fun taskDirectory(id: String): File {
-        require(UUID.fromString(id).toString() == id)
-        return File(context.cacheDir, "downloads/$id")
+        return requireNotNull(taskCacheDirectory(File(context.cacheDir, "downloads"), id))
     }
 
     companion object {

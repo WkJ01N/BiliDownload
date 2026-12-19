@@ -29,6 +29,20 @@ def tweet(items=(), **legacy):
 
 
 class XPostTests(unittest.TestCase):
+    def test_bad_rows_do_not_hide_valid_sibling_attachments(self):
+        video = dict(MOVIE["video_info"])
+        video["variants"] = [None, *video["variants"]]
+        post, _ = xpost.post_info(tweet([None, dict(MOVIE, video_info=video), PHOTO]), POST, False)
+        self.assertEqual([item["index"] for item in post["items"]], [2, 3])
+        self.assertEqual(len(post["items"][0]["variants"]), 2)
+        malformed = tweet([{"type": []}, dict(MOVIE, video_info=42), PHOTO])
+        malformed.update(core=3, note_tweet=["bad"])
+        post, _ = xpost.post_info(malformed, POST, False)
+        self.assertEqual(post["items"][-1]["index"], 3)
+        self.assertEqual(post["items"][0]["variants"], [])
+        with self.assertRaisesRegex(xpost.XError, "^Unavailable$"):
+            xpost.post_info({"legacy": [1]}, POST, False)
+
     def run_request(self, responses, **extra):
         req = dict({"platform": "x", "op": "inspect", "id": POST}, **extra)
         module = MagicMock()

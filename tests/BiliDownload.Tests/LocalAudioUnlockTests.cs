@@ -6,6 +6,32 @@ namespace BiliDownload.Tests;
 public sealed class LocalAudioUnlockTests
 {
     [Fact]
+    public void FailedOptionalTagsNeverPublishPartiallyModifiedAudio()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = Path.Combine(directory.FullName, "decoded.mp3");
+            File.WriteAllText(audio, "original");
+            Assert.False(LocalAudioUnlock.TryTagCopy(audio, default, copy =>
+            {
+                File.WriteAllText(copy, "truncated");
+                throw new IOException();
+            }));
+            Assert.Equal("original", File.ReadAllText(audio));
+            using var stop = new CancellationTokenSource();
+            Assert.ThrowsAny<OperationCanceledException>(() => LocalAudioUnlock.TryTagCopy(audio, stop.Token, copy =>
+            {
+                File.WriteAllText(copy, "changed");
+                stop.Cancel();
+            }));
+            Assert.Equal("original", File.ReadAllText(audio));
+            Assert.Single(directory.GetFiles());
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task RecursivelyFindsEncryptedFormatsAndDeduplicatesOverlappingSelections()
     {
         var workspace = Directory.CreateTempSubdirectory();

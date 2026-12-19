@@ -141,9 +141,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
             }
             val restored = journal.commit(saved, journaled = true, ::persistLocked)
             if (index >= 0) list[index] = restored.entry else list.add(0, restored.entry)
-            if (restored.committed && runCatching { UUID.fromString(saved.id).toString() == saved.id }.getOrDefault(false)) {
-                File(downloadCache, saved.id).deleteRecursively()
-            }
+            if (restored.committed) discardTaskCache(downloadCache, saved.id)
         }
         mutable.value = list
         loaded = true

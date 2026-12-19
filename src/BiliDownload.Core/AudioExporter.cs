@@ -9,7 +9,7 @@ public static class AudioExporter
 {
     private static readonly HttpClient covers = CreateCoverClient();
     internal static HttpClient CreateCoverClient(Func<NetworkSettings>? network = null) =>
-        new(NetworkSettings.CreateHandler(network)) { Timeout = TimeSpan.FromSeconds(8) };
+        new(NetworkSettings.CreateHandler(network, allowAutoRedirect: false)) { Timeout = TimeSpan.FromSeconds(8) };
     private static BiliException NeedTool() => new("此格式需要完整版 FFmpeg，请在设置的组件管理中安装后重试。", BiliErrorKind.AudioComponent);
 
     internal static async Task<bool> Supports(string executable, string option, string name, CancellationToken ct) =>
@@ -95,12 +95,24 @@ public static class AudioExporter
         }
         var tags = output.Track.Tags ?? new MusicTags(item.PartCount > 1 ? item.PartTitle : item.Title, Cover: item.Cover);
         byte[]? image = null;
-        if (Uri.TryCreate(tags.Cover, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
+        if (Uri.TryCreate(tags.Cover, UriKind.Absolute, out var raw) && BiliMediaCdn.SecureUri(raw) is { } url)
             try {
-                using var response = await (coverRequests ?? covers).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-                response.EnsureSuccessStatusCode();
-                await response.Content.LoadIntoBufferAsync(6 * 1024 * 1024, ct);
-                image = await response.Content.ReadAsByteArrayAsync(ct);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromSeconds(8));
+                for (var hop = 0; hop <= BiliMediaCdn.MaxRedirects; hop++)
+                {
+                    using var response = await (coverRequests ?? covers).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                    if (BiliMediaCdn.IsRedirect(response.StatusCode) &&
+                        BiliMediaCdn.ResolveRedirect(url, response.Headers.Location) is { } next)
+                    {
+                        url = next;
+                        continue;
+                    }
+                    if (response.StatusCode != HttpStatusCode.OK) break;
+                    await response.Content.LoadIntoBufferAsync(6 * 1024 * 1024, deadline.Token);
+                    image = await response.Content.ReadAsByteArrayAsync(deadline.Token);
+                    break;
+                }
             } catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or IOException) { }
         ct.ThrowIfCancellationRequested();
         using var tagged = TagLib.File.Create(path, TagLib.ReadStyle.None);

@@ -44,6 +44,23 @@ public sealed class ApiTests
         var plan = await client.GetPlanAsync(item, 80);
         Assert.Equal(80, plan.Variant.Quality); Assert.NotNull(plan.Audio); Assert.Single(plan.Video);
     }
+    [Fact] public async Task PlanFallsBackToValidBackupAndSkipsInvalidHigherQuality()
+    {
+        const string play = """
+            {"code":0,"data":{"dash":{"video":[
+                {"id":80,"codecid":7,"baseUrl":"https://127.0.0.1/video"},
+                {"id":64,"codecid":7},
+                {"id":64,"codecid":7,"backup_url":["https://cdn.example/video"]}],
+                "audio":[{"codecs":"mp4a","bandwidth":192000,"baseUrl":"file:///invalid"},
+                         {"codecs":"mp4a","bandwidth":128000,"backupUrl":["https://cdn.example/audio"]}]}}}
+            """;
+        using var client = Client(r => r.RequestUri!.AbsolutePath.EndsWith("/view") ? View : r.RequestUri.AbsolutePath.EndsWith("/nav") ? Nav : play);
+        var item = (await client.ResolveAsync("BV1xx411c7mD"))[0].Items[0];
+        var plan = await client.GetPlanAsync(item, 80);
+        Assert.Equal(64, plan.Variant.Quality);
+        Assert.Equal("https://cdn.example/video", Assert.Single(Assert.Single(plan.Video).Backups));
+        Assert.Equal("https://cdn.example/audio", Assert.Single(plan.Audio!.Backups));
+    }
     [Fact] public async Task MultipleLinksToSameVideoKeepBothRequestedParts()
     {
         using var client = Client(_ => View);

@@ -257,17 +257,24 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
 
     public async Task<string> ExpandShortLinkAsync(string url, CancellationToken ct = default)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return url;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !NeteaseLink.IsShort(uri)) return url;
         var session = _session;
-        using var request = NewRequest(HttpMethod.Get, uri.AbsoluteUri, session);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(RequestTimeout);
         try
         {
-            using var response = await SendAsync(_http, request, session, cts.Token);
-            var status = (int)response.StatusCode;
-            if (status is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
-                return location.IsAbsoluteUri ? location.AbsoluteUri : new Uri(uri, location).AbsoluteUri;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var hop = 0; hop < 6 && NeteaseLink.IsShort(uri); hop++)
+            {
+                if (uri.Scheme == "http") uri = new UriBuilder(uri) { Scheme = "https", Port = -1 }.Uri;
+                if (!seen.Add(uri.AbsoluteUri)) break;
+                using var request = NewRequest(HttpMethod.Get, uri.AbsoluteUri, session);
+                using var response = await SendAsync(_http, request, session, cts.Token);
+                if (!BiliMediaCdn.IsRedirect(response.StatusCode) || response.Headers.Location is not { } location ||
+                    !Uri.TryCreate(uri, location, out var target) || NeteaseLink.Parse(target) is not { } link) break;
+                if (!link.Short) return target.AbsoluteUri;
+                uri = target;
+            }
             return url;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -921,7 +928,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     {
         DownloadCheckpoint? checkpoint = null;
         var offset = 0L;
-        if (File.Exists(partial) && File.Exists(metadata))
+        if (File.Exists(partial) && File.Exists(metadata) && new FileInfo(metadata).Length <= 64 * 1024)
         {
             try
             {
@@ -929,11 +936,15 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 if (checkpoint?.Source == key)
                 {
                     offset = new FileInfo(partial).Length;
-                    if (checkpoint.Total is { } knownTotal)
+                    if (checkpoint.Total is { } knownTotal && (key.Size <= 0 || knownTotal == key.Size))
                     {
                         if (offset == knownTotal && offset > 0) return DownloadPartResult.Complete;
                         if (offset > knownTotal) offset = 0;
                     }
+                    else if (checkpoint.Total != null) offset = 0;
+                    if (checkpoint.Modified == null && string.IsNullOrEmpty(key.Md5) &&
+                        (!EntityTagHeaderValue.TryParse(checkpoint.ETag, out var parsed) || parsed.IsWeak || parsed.Tag == "*"))
+                        offset = 0;
                 }
             }
             catch (JsonException) { /* An interrupted write left no usable checkpoint. */ }
@@ -947,6 +958,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             return DownloadPartResult.Reset;
         response.EnsureSuccessStatusCode();
         var headers = response.Content.Headers;
+        if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent) ||
+            response.StatusCode == HttpStatusCode.OK && headers.Contains("Content-Range"))
+            throw new BiliException("音频服务器返回了无效的断点位置。", BiliErrorKind.RequestRestricted);
         if (headers.ContentEncoding.Any(encoding => !string.Equals(encoding, "identity", StringComparison.OrdinalIgnoreCase)))
             throw new BiliException("音频下载格式异常，请稍后重试。", BiliErrorKind.RequestRestricted);
 
@@ -964,7 +978,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                 return DownloadPartResult.Reset;
             if (checkpoint?.Total is { } previousTotal && previousTotal != fullSize ||
                 checkpoint?.ETag is { } previousTag && tag != null && previousTag != tag ||
-                checkpoint?.ETag == null && checkpoint?.Modified is { } previousDate && modified != null && previousDate != modified)
+                (checkpoint?.ETag == null || tag == null) && checkpoint?.Modified is { } previousDate && modified != null && previousDate != modified)
                 return DownloadPartResult.Reset;
             length = end - start + 1;
             total = fullSize;
@@ -976,27 +990,38 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             offset = 0;
         }
 
+        if (key.Size > 0)
+        {
+            if (total.HasValue && total != key.Size)
+                throw new BiliException("音频长度与歌曲信息不符，请重新解析。");
+            total = key.Size;
+            length ??= key.Size;
+        }
+        if (offset + length < total && tag == null && modified == null && string.IsNullOrEmpty(key.Md5))
+            throw new BiliException("音频服务器未提供可验证的续传信息。");
+
         using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+        var buffer = new byte[81920];
+        var read = await ReadMediaAsync(input, buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), deadline.Token);
+        if (read == 0 || read > length) throw new HttpRequestException("音频下载意外中断。");
+        ct.ThrowIfCancellationRequested();
         deadline.CancelAfter(Timeout.InfiniteTimeSpan);
         if (offset == 0) File.Delete(metadata);
         await using var output = new FileStream(partial, offset == 0 ? FileMode.Create : FileMode.Append,
             FileAccess.Write, FileShare.Read, bufferSize: 81920, useAsync: true);
         var updated = new DownloadCheckpoint(key, tag, modified, total);
         if (offset == 0 || updated != checkpoint) await SaveDownloadCheckpointAsync(metadata, updated, ct);
-        var buffer = new byte[81920];
         var etaSize = total ?? key.Size;
         var received = 0L;
         var reported = -1;
-        while (true)
+        while (read > 0)
         {
-            deadline.CancelAfter(DownloadTimeout);
-            var read = await ReadMediaAsync(input,
-                buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), deadline.Token);
-            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-            if (read == 0) break;
-            received += read;
-            if (length.HasValue && received > length.Value)
+            if (length.HasValue && read > length.Value - received)
+            {
+                File.Delete(metadata);
                 throw new HttpRequestException("收到的音频长度与服务器声明不符。");
+            }
+            received += read;
             var copied = offset + received;
             if (transfer != null)
                 await transfer.ReadAsync(read, etaSize > 0 && etaSize >= copied ? etaSize - copied : null, ct);
@@ -1010,9 +1035,12 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
                     progress?.Invoke(copied / (double)total.Value);
                 }
             }
+            deadline.CancelAfter(DownloadTimeout);
+            read = await ReadMediaAsync(input,
+                buffer.AsMemory(0, MediaDownloader.ReadSize(buffer.Length, transfer)), deadline.Token);
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
         }
         if (length.HasValue && received != length.Value) throw new HttpRequestException("音频下载意外中断。");
-        if (received == 0) throw new BiliException("音频下载失败：文件为空。", BiliErrorKind.RequestRestricted);
         return offset + received < total ? DownloadPartResult.Continue : DownloadPartResult.Complete;
     }
 
@@ -1038,6 +1066,10 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     {
         for (var hop = 0; hop < 5; hop++)
         {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var media) || !LinkParser.IsWebLink(media) ||
+                media.Scheme != "https" || !(NeteaseLink.IsMusicHost(media.IdnHost) ||
+                media.IdnHost.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase)))
+                throw new BiliException("音频下载地址不受支持。", BiliErrorKind.RequestRestricted);
             using var request = NewRequest(HttpMethod.Get, url, session);
             request.Headers.AcceptEncoding.ParseAdd("identity");
             if (offset > 0)
@@ -1052,10 +1084,9 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } location)
                 return response;
             response.Dispose();
-            var next = location.IsAbsoluteUri ? location : new Uri(request.RequestUri!, location);
-            if (next.Scheme is not ("http" or "https"))
+            if (!Uri.TryCreate(media, location, out var next) || !LinkParser.IsWebLink(next))
                 throw new BiliException("音频下载跳转到不支持的地址。", BiliErrorKind.RequestRestricted);
-            url = next.Scheme == "http" ? "https://" + next.AbsoluteUri[7..] : next.AbsoluteUri;
+            url = next.Scheme == "http" ? new UriBuilder(next) { Scheme = "https", Port = -1 }.Uri.AbsoluteUri : next.AbsoluteUri;
         }
         throw new BiliException("音频下载重定向次数过多，请稍后重试。", BiliErrorKind.RequestRestricted);
     }
@@ -1203,6 +1234,7 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
             if (!response.IsSuccessStatusCode)
                 throw new BiliException($"网易云音乐请求失败（HTTP {status}），请稍后重试。",
                     BiliErrorKind.RequestRestricted, status);
+            await response.Content.LoadIntoBufferAsync(16 * 1024 * 1024, cts.Token);
             var text = await response.Content.ReadAsStringAsync(cts.Token);
             if (text.Length == 0) throw new EmptyBodyException();
             return text;
@@ -1240,7 +1272,10 @@ public sealed class NeteaseClient : IDisposable, INeteaseService
     {
         try
         {
-            return JsonDocument.Parse(text);
+            var document = JsonDocument.Parse(text);
+            if (document.RootElement.ValueKind == JsonValueKind.Object) return document;
+            document.Dispose();
+            throw new JsonException();
         }
         catch (JsonException)
         {

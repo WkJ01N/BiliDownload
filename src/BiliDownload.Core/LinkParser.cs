@@ -55,7 +55,11 @@ public static partial class LinkParser
         host.Equals("bili33.cn", StringComparison.OrdinalIgnoreCase) ||
         host.Equals("acg.tv", StringComparison.OrdinalIgnoreCase);
 
-    public static bool IsAllowed(Uri uri) => uri.Scheme is "http" or "https" && uri.IsDefaultPort &&
+    internal static bool IsWebLink(Uri uri) => uri.IsAbsoluteUri && uri.Scheme is "http" or "https" &&
+        uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+        !uri.OriginalString.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\');
+
+    public static bool IsAllowed(Uri uri) => IsWebLink(uri) &&
         (IsBiliShortHost(uri.Host) ||
          uri.Host.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.EndsWith(".bilibili.com", StringComparison.OrdinalIgnoreCase));

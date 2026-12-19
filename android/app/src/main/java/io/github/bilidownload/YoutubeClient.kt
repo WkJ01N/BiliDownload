@@ -55,6 +55,7 @@ class YoutubeClient(context: Context, val session: Session) {
         "NoFormat" -> BiliException("没有符合画质上限的 H.264 和 AAC 格式。")
         "Engine" -> BiliException("下载组件无法运行，请在设置中检查组件。", BiliErrorKind.YoutubeComponent)
         "Network" -> BiliException("无法连接 YouTube 媒体服务，请检查网络后重试。")
+        "Storage" -> BiliException("本地文件写入失败，请检查存储空间和目录权限。")
         "InvalidProxy" -> BiliException("代理地址格式无效，请检查网络与代理设置。")
         else -> BiliException("YouTube 视频或播放列表不可用。")
     }
@@ -203,9 +204,5 @@ class YoutubeClient(context: Context, val session: Session) {
             else track("video.track") to if (result.getBoolean("audio")) track("audio.track") else null
         BiliApplication.store.updateRun(entry) { it.copy(formatId = result.getString("format")) }
         tracks
-    }
-    suspend fun clean(id: String) = withContext(Dispatchers.IO) {
-        engine.taskDirectory(id).deleteRecursively()
-        Unit
     }
 }

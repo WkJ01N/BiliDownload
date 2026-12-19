@@ -176,11 +176,11 @@ public static class LocalAudioUnlock
         {
             ct.ThrowIfCancellationRequested();
             var decoded = DecodeToFile(source, temporary, progress, ct);
-            ApplyTags(temporary, decoded, ct);
+            var warning = ApplyTags(temporary, decoded, ct);
             ct.ThrowIfCancellationRequested();
             var finalName = Path.GetFileNameWithoutExtension(source) + decoded.Extension;
             var outputPath = FileNaming.MoveUnique(temporary, directory, finalName);
-            return new LocalUnlockFileResult(source, outputPath, null);
+            return new LocalUnlockFileResult(source, outputPath, warning);
         }
         catch (BiliException exception)
         {
@@ -220,15 +220,15 @@ public static class LocalAudioUnlock
         return EncryptedAudio.Unlock(input, output, source);
     }
 
-    internal static void ApplyTags(string path, DecodedAudio decoded, CancellationToken ct)
+    internal static string? ApplyTags(string path, DecodedAudio decoded, CancellationToken ct)
     {
         var tags = decoded.Tags;
         if (string.IsNullOrWhiteSpace(tags.Title) && string.IsNullOrWhiteSpace(tags.Artist)
-            && string.IsNullOrWhiteSpace(tags.Album) && decoded.Cover is null) return;
+            && string.IsNullOrWhiteSpace(tags.Album) && decoded.Cover is null) return null;
 
-        try
+        return TryTagCopy(path, ct, copy =>
         {
-            using var file = TagLib.File.Create(new StagedAudio(path, decoded.Extension, ct));
+            using var file = TagLib.File.Create(new StagedAudio(copy, decoded.Extension, ct));
             if (!string.IsNullOrWhiteSpace(tags.Title)) file.Tag.Title = tags.Title;
             if (!string.IsNullOrWhiteSpace(tags.Artist))
                 file.Tag.Performers = tags.Artist.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -246,11 +246,31 @@ public static class LocalAudioUnlock
             }
 
             file.Save();
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        }) ? null : "未能写入音频标签，已保留原始音频。";
+    }
+
+    // An unsupported container may fail after TagLib has already modified the stream.
+    internal static bool TryTagCopy(string path, CancellationToken ct, Action<string> edit)
+    {
+        var staging = path + "." + Guid.NewGuid().ToString("N") + ".tags";
+        try
         {
-            // 标签写入失败不影响音频解锁结果。
+            using (var input = Open(path, FileMode.Open, FileAccess.Read, ct))
+            using (var output = Open(staging, FileMode.CreateNew, FileAccess.Write, ct))
+                input.CopyTo(output, BufferSize);
+            ct.ThrowIfCancellationRequested();
+            edit(staging);
+            ct.ThrowIfCancellationRequested();
+            if (new FileInfo(staging).Length == 0) return false;
+            File.Move(staging, path, true);
+            return true;
         }
+        catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+        finally { TryDelete(staging); }
     }
 
     private static Stream Open(string path, FileMode mode, FileAccess access, CancellationToken ct, Action<long>? progress = null) =>

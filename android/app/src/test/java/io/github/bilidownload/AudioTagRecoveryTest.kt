@@ -12,6 +12,17 @@ import java.io.File
 import java.io.IOException
 
 class AudioTagRecoveryTest {
+    @Test fun failedOptionalTagsDoNotReplaceDecodedAudio() = runBlocking {
+        val audio = storage.newFile("decoded.mp3").apply { writeBytes(original) }
+        assertTrue(!tagDecodedCopy(audio) { it.writeText("truncated"); throw IOException() })
+        assertArrayEquals(original, audio.readBytes())
+        assertTrue(!tagDecodedCopy(audio) { it.writeBytes(byteArrayOf()) })
+        assertArrayEquals(original, audio.readBytes())
+        assertTrue(tagDecodedCopy(audio) { it.writeBytes(edited) })
+        assertArrayEquals(edited, audio.readBytes())
+        assertEquals(listOf(audio), storage.root.listFiles()?.toList())
+    }
+
     @get:Rule val storage = TemporaryFolder()
     private val original = ByteArray(65_551) { (it * 37).toByte() }
     private val edited = original + byteArrayOf(1, 2, 3)

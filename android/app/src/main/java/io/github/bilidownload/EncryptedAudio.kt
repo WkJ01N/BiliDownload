@@ -146,33 +146,44 @@ object EncryptedAudio {
         return if (format != null) "暂不支持这种加密音频格式（$format）。" else UNSUPPORTED
     }
 
-    fun decode(file: File, fileName: String = file.name): DecodedAudio = decode(fileName, file.readBytes())
-
     /** Decode [source] with bounded buffers and publish the finished output under [outputDirectory]. */
-    fun decodeToFile(source: File, fileName: String, outputDirectory: File, baseName: String): Pair<File, DecodedAudioMeta> {
+    fun decodeToFile(source: File, fileName: String, outputDirectory: File, baseName: String,
+                     checkActive: () -> Unit = {}): Pair<File, DecodedAudioMeta> {
+        checkActive()
         val staging = File.createTempFile("decoded-", ".tmp", outputDirectory)
         try {
             val meta = source.inputStream().use { input ->
                 val length = input.channel.size()
+                val checked = object : java.io.FilterInputStream(input) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        checkActive()
+                        return super.read(b, off, len)
+                    }
+                }
                 fun readAt(offset: Long, count: Int): ByteArray {
+                    if (offset < 0 || count < 0 || offset > length - count) throw BiliException("音频文件不完整。")
                     input.channel.position(offset)
-                    return ByteArray(count).also { DataInputStream(input).readFully(it) }
+                    return ByteArray(count).also { DataInputStream(checked).readFully(it) }
                 }
                 val head = readAt(0, minOf(length, 0x3C).toInt())
                 staging.outputStream().buffered(64 * 1024).use { output ->
                     if (NcmDecoder.isNcm(head)) {
                         input.channel.position(0)
-                        NcmDecoder.decodeStream(input.buffered(64 * 1024), output)
+                        NcmDecoder.decodeStream(checked.buffered(64 * 1024), output)
                     } else {
                         val payload = audioPayload(fileName, head, length, ::readAt)
                         input.channel.position(payload.start)
-                        payload.decode(input, output)
+                        payload.decode(checked, output)
                     }
                 }
             }
+            checkActive()
+            if (staging.length() == 0L) throw BiliException("音频文件为空。")
             val finalFile = File(outputDirectory, baseName + meta.extension)
             moveDecodedAudio(staging.toPath(), finalFile.toPath())
             return finalFile to meta
+        } catch (_: java.io.EOFException) {
+            throw BiliException("音频文件不完整。")
         } finally {
             staging.delete()
         }

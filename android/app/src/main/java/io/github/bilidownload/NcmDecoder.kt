@@ -5,7 +5,8 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
-import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
@@ -29,8 +30,6 @@ internal object NcmDecoder {
 
     fun isNcm(head: ByteArray): Boolean = head.size >= 8 && ascii(head, 0, 8) == MAGIC
 
-    fun decode(file: File): DecodedAudio = decode(file.readBytes())
-
     fun decode(bytes: ByteArray): DecodedAudio {
         val output = ByteArrayOutputStream(bytes.size.coerceAtLeast(64))
         val meta = decodeStream(ByteArrayInputStream(bytes), output)
@@ -41,6 +40,12 @@ internal object NcmDecoder {
     fun decodeStream(input: InputStream, output: OutputStream): DecodedAudioMeta = try {
         decodeStreamInner(input, output)
     } catch (e: BiliException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: EOFException) {
+        throw BiliException(DAMAGED)
+    } catch (e: IOException) {
         throw e
     } catch (_: Exception) {
         throw BiliException(DAMAGED)
@@ -75,26 +80,32 @@ internal object NcmDecoder {
         val imageLen = u32(coverHeader, 9)
         val coverSpan = maxOf(frameLen, imageLen)
         if (coverSpan > 64L * 1024L * 1024L) throw BiliException(DAMAGED)
-        val cover = if (imageLen > 0L) readExact(input, imageLen.toInt()).takeIf { it.isNotEmpty() } else null
-        val padding = (coverSpan - imageLen).coerceAtLeast(0L)
+        val cover = if (imageLen in 1L..8L * 1024 * 1024) readExact(input, imageLen.toInt()) else null
+        val padding = coverSpan - (cover?.size ?: 0)
         if (padding > 0L) skipExact(input, padding)
 
         val buffer = ByteArray(64 * 1024)
         var offset = 0L
-        var head: ByteArray? = null
+        val head = ByteArray(16)
+        var headSize = 0
         while (true) {
             val read = input.read(buffer)
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) throw BiliException(DAMAGED)
             for (i in 0 until read) {
                 buffer[i] = (buffer[i].toInt() xor (keyBox[((offset + i) and 0xFFL).toInt()].toInt() and 0xFF)).toByte()
             }
-            if (head == null) head = buffer.copyOf(minOf(read, 16))
+            if (headSize < head.size) {
+                val count = minOf(read, head.size - headSize)
+                buffer.copyInto(head, headSize, 0, count)
+                headSize += count
+            }
             output.write(buffer, 0, read)
             offset += read
         }
         if (offset <= 0L) throw BiliException(DAMAGED)
 
-        val extension = normalizeExtension(meta?.format) ?: AudioSniff.extension(head ?: ByteArray(0))
+        val extension = normalizeExtension(meta?.format) ?: AudioSniff.extension(head.copyOf(headSize))
         val tags = MusicTags(
             title = meta?.title.orEmpty(),
             artist = meta?.artist.orEmpty(),
@@ -109,7 +120,7 @@ internal object NcmDecoder {
         var pos = 0
         while (pos < count) {
             val read = input.read(out, pos, count - pos)
-            if (read < 0) throw EOFException("unexpected EOF")
+            if (read <= 0) throw EOFException("unexpected EOF")
             pos += read
         }
         return out
@@ -120,7 +131,7 @@ internal object NcmDecoder {
         val scratch = ByteArray(8192)
         while (remaining > 0L) {
             val read = input.read(scratch, 0, minOf(remaining, scratch.size.toLong()).toInt())
-            if (read < 0) throw EOFException("unexpected EOF")
+            if (read <= 0) throw EOFException("unexpected EOF")
             remaining -= read
         }
     }

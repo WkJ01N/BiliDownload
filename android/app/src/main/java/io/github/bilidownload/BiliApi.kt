@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -67,7 +68,7 @@ class BiliApi(private val session: Session) {
         internal fun episodeItems(data: JSONObject, kind: String): List<MediaItem> {
             val episodes = (data.optJSONArray("episodes").objects() +
                 data.optJSONArray("section").objects().flatMap { it.optJSONArray("episodes").objects() })
-                .distinctBy { it.optLong("id") }
+                .filter { it.optLong("id") > 0 }.distinctBy { it.optLong("id") }
             if (episodes.isEmpty()) return emptyList()
             val title = data.getString("title")
             val route = if (kind == "course") "cheese/play/ep" else "bangumi/play/ep"
@@ -123,7 +124,11 @@ class BiliApi(private val session: Session) {
                 if(kind == BiliErrorKind.LoginRequired && cookieOverride == null) session.expire(sessionGeneration)
                 throw BiliException(if(kind == BiliErrorKind.Unknown) "B 站请求失败（HTTP $status），请稍后重试。" else AuthRecovery.message(kind, session.state), kind, httpStatus = status)
             }
-            val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val root = try {
+                JSONObject(conn.inputStream.use { it.readApiText() })
+            } catch (_: JSONException) {
+                throw BiliException("B 站接口响应格式发生变化。")
+            }
             val code = root.optInt("code")
             if(code == -403) signingKeys = null
             if(cookieOverride == null && sessionGeneration == session.generation && url.startsWith("https://api.bilibili.com/x/web-interface/nav") && root.optJSONObject("data") != null) {
@@ -201,12 +206,13 @@ class BiliApi(private val session: Session) {
                 api("https://api.bilibili.com/x/web-interface/view?" + if (id.startsWith("av")) "aid=${id.drop(2)}" else "bvid=$id")
             }
         }
-        val pages = data.getJSONArray("pages")
+        val pages = data.optJSONArray("pages") ?: throw BiliException("没有找到可下载的分 P。")
         val bvid = data.getString("bvid")
         val title = data.getString("title")
         val collectionTitle = title.takeIf { pages.length() > 1 }
-        return pages.objects().mapIndexed { index, part ->
-            val cid = part.getLong("cid")
+        return (0 until pages.length()).mapNotNull { index ->
+            val part = pages.optJSONObject(index) ?: return@mapNotNull null
+            val cid = part.optLong("cid").takeIf { it > 0 } ?: return@mapNotNull null
             MediaItem("video:$cid", title, part.optString("part"), "video", data.getLong("aid"), bvid, cid, 0, index + 1,
                 data.optString("pic"), pages.length(), sourceUrl = "https://www.bilibili.com/video/$bvid?p=${index + 1}", collectionTitle = collectionTitle)
         }
@@ -288,17 +294,10 @@ class BiliApi(private val session: Session) {
             conn.disconnect()
         }
     }
-    private fun variants(data: JSONObject): List<Variant> {
-        val dash = data.optJSONObject("dash")
-        if (dash != null) return dash.optJSONArray("video").objects().filter { it.optInt("codecid") == 7 || it.optString("codecs").startsWith("avc") }
-            .map { Variant(it.getInt("id"), label(it.getInt("id")), MediaSize.estimate(data, it)) }.distinctBy { it.quality }.sortedBy { it.quality }
-        if (data.optJSONArray("durl")?.length() ?: 0 > 0) return listOf(Variant(data.optInt("quality"), label(data.optInt("quality")), data.getJSONArray("durl").objects().map { it.optLong("size") }.let { sizes -> if(sizes.all { it > 0 }) sizes.sum() else null }))
-        throw BiliException("没有可下载的兼容视频源，请检查账号权限。")
-    }
     private suspend fun preview(item: MediaItem): Preview =
         previews.load(PreviewKey(item.id, session.generation, BiliApplication.networkSettings.current)) {
             val data = info(item, 127)
-            Preview(runCatching { variants(data) }, runCatching { AudioMedia.bili(data, item.cid).map { it.first } })
+            Preview(runCatching { data.biliVariants() }, runCatching { AudioMedia.bili(data, item.cid).map { it.first } })
         }
 
     suspend fun previewAudio(item: MediaItem): List<AudioTrack> = preview(item).audio.getOrThrow()
@@ -311,20 +310,68 @@ class BiliApi(private val session: Session) {
     }
     suspend fun plan(item: MediaItem, quality: Int): DownloadPlan {
         val data = info(item, quality)
-        val selected = variants(data).filter { it.quality <= quality }.maxByOrNull { it.quality } ?: throw BiliException("没有符合画质上限的 H.264 视频。")
-        fun part(v: JSONObject, key: String) = StreamPart(key, v.optString("baseUrl", v.optString("base_url")), v.biliBackupUrls())
+        val selected = data.biliVariants(requireSource = true).filter { it.quality <= quality }.maxByOrNull { it.quality } ?: throw BiliException("没有符合画质上限的 H.264 视频。")
+        fun part(v: JSONObject, key: String) = StreamPart(key, v.biliBaseUrl(), v.biliBackupUrls())
         val dash = data.optJSONObject("dash")
-        if (dash != null) {
-            val video = dash.getJSONArray("video").objects().first { it.getInt("id") == selected.quality && (it.optInt("codecid") == 7 || it.optString("codecs").startsWith("avc")) }
+        val video = data.biliVideos(requireSource = true).firstOrNull { it.optInt("id") == selected.quality }
+        if (dash != null && video != null) {
             val audios = dash.optJSONArray("audio").objects()
-            val audio = audios.filter { it.optString("codecs").startsWith("mp4a") }.maxByOrNull { it.optLong("bandwidth") }
-            if (audios.isNotEmpty() && audio == null) throw BiliException("没有可用的 AAC 兼容音频。")
-            return DownloadPlan(selected, listOf(part(video, "video-${item.cid}-${selected.quality}")), audio?.let { part(it, "audio-${it.getInt("id")}") })
+            val audio = audios.filter {
+                it.optString("codecs").startsWith("mp4a") && it.optInt("drm_tech_type") == 0 &&
+                    it.hasMediaUrl(it.biliBaseUrl())
+            }.maxByOrNull { it.optLong("bandwidth") }
+            if ((dash.optJSONArray("audio")?.length() ?: 0) > 0 && audio == null) throw BiliException("没有可用的 AAC 兼容音频。")
+            return DownloadPlan(selected, listOf(part(video, "video-${item.cid}-${selected.quality}")), audio?.let { part(it, "audio-${it.optInt("id")}") })
         }
         return DownloadPlan(selected, data.getJSONArray("durl").objects().mapIndexed { i, v -> StreamPart("progressive-${item.cid}-${selected.quality}-$i", v.getString("url"), v.biliBackupUrls()) }, null)
     }
 }
-fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+private fun JSONObject.biliBaseUrl() = (opt("baseUrl") as? String)?.takeIf { it.isNotBlank() }
+    ?: (opt("base_url") as? String).orEmpty()
+
+private fun JSONObject.hasMediaUrl(primary: String): Boolean =
+    prioritizeBiliMediaUrls(primary, biliBackupUrls()).isNotEmpty()
+
+private fun JSONObject.biliVideos(requireSource: Boolean) = optJSONObject("dash")?.optJSONArray("video").objects().filter {
+    it.optLong("id") in 1..Int.MAX_VALUE.toLong() && it.optInt("drm_tech_type") == 0 &&
+        (it.optInt("codecid") == 7 || it.optString("codecs").startsWith("avc")) &&
+        (!requireSource || it.hasMediaUrl(it.biliBaseUrl()))
+}
+
+internal fun JSONObject.biliVariants(requireSource: Boolean = false): List<Variant> {
+    val videos = biliVideos(requireSource)
+    if (videos.isNotEmpty()) return videos.map {
+        val id = it.optInt("id")
+        Variant(id, BiliApi.label(id), MediaSize.estimate(this, it))
+    }.distinctBy { it.quality }.sortedBy { it.quality }
+    val quality = optLong("quality")
+    val parts = progressiveParts()
+    if (quality in 1..Int.MAX_VALUE.toLong() && parts.isNotEmpty() &&
+        (!requireSource || parts.all { it.hasMediaUrl(it.getString("url")) }))
+        return listOf(Variant(quality.toInt(), BiliApi.label(quality.toInt()), MediaSize.progressive(parts)))
+    throw BiliException("没有可下载的兼容视频源，请检查账号权限。")
+}
+
+// Progressive entries are consecutive segments. Skipping a malformed row would remove part of the media.
+internal fun JSONObject.progressiveParts(): List<JSONObject> {
+    val array = optJSONArray("durl") ?: return emptyList()
+    val parts = array.objects()
+    if (parts.size != array.length() || parts.any { (it.opt("url") as? String).isNullOrBlank() }) return emptyList()
+    return parts
+}
+
+internal fun InputStream.readApiText(limit: Int = 16 * 1024 * 1024): String {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        val read = read(buffer)
+        if (read < 0) return output.toString("UTF-8")
+        if (read == 0 || read > limit - output.size()) throw BiliException("接口响应过大或不完整。")
+        output.write(buffer, 0, read)
+    }
+}
 fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
 internal fun JSONObject.biliBackupUrls(): List<String> = buildSet {

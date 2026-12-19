@@ -46,6 +46,18 @@ class DownloadPerformanceTest {
     }
 
     @Test
+    fun loweringTheLimitDiscardsCreditEarnedAtTheHigherRate() = runBlocking {
+        var now = 0L
+        var limit = 4
+        val throttle = DownloadThrottle({ limit }, { now }, { now += it })
+        now += 250
+        throttle.pace(1)
+        limit = 1
+        throttle.pace(256)
+        assertEquals(500L, now)
+    }
+
+    @Test
     fun throttlePacesSmallReadsAndAppliesLiveLimitChanges() = runBlocking {
         var now = 0L
         var limit = 2

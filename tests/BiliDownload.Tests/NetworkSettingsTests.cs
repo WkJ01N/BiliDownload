@@ -98,17 +98,18 @@ public sealed class NetworkSettingsTests
         var handler = new RealIpHandler();
         using var client = new NeteaseClient(handler, () => current);
 
-        await client.ExpandShortLinkAsync("https://music.163.com/");
-        await client.ExpandShortLinkAsync("https://interface3.music.163.com/");
-        await client.ExpandShortLinkAsync("http://music.163.com/");
-        await client.ExpandShortLinkAsync("https://m701.music.126.net/");
+        Assert.Equal("223.5.5.5", current.RealIpFor(new Uri("https://interface3.music.163.com/")));
+        Assert.Null(current.RealIpFor(new Uri("http://music.163.com/")));
+        Assert.Null(current.RealIpFor(new Uri("https://m701.music.126.net/")));
+        Assert.Null(current.RealIpFor(new Uri("https://music.163.com.example/")));
+        await client.FetchAccountAsync();
+        await client.ExpandShortLinkAsync("https://163cn.tv/example");
         await client.ExpandShortLinkAsync("https://music.163.com.example/");
         current = new NetworkSettings();
-        await client.ExpandShortLinkAsync("https://music.163.com/");
+        await client.FetchAccountAsync();
 
         Assert.Equal(new (string?, string?)[] {
-            ("223.5.5.5", "223.5.5.5"), ("223.5.5.5", "223.5.5.5"),
-            (null, null), (null, null), (null, null), (null, null)
+            ("223.5.5.5", "223.5.5.5"), (null, null), (null, null)
         }, handler.RealIpHeaders);
     }
 
@@ -119,7 +120,7 @@ public sealed class NetworkSettingsTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RealIpHeaders.Add((ReadHeader(request, "X-Real-IP"), ReadHeader(request, "X-Forwarded-For")));
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"code":200}""") });
         }
 
         private static string? ReadHeader(HttpRequestMessage request, string name) =>

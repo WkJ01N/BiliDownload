@@ -9,6 +9,17 @@ namespace BiliDownload.Tests;
 public sealed class BiliDanmakuTests
 {
     [Fact]
+    public void BothFormatsRejectExcessiveNestingEvenInsideAComment()
+    {
+        var input = "<i><d p=\"0,1,25,0\">first</d><d p=\"1,1,25,0\">" +
+            string.Concat(Enumerable.Repeat("<x>", 40)) + string.Concat(Enumerable.Repeat("</x>", 40)) + "</d></i>";
+        using var xml = Xml(input);
+        Assert.False(BiliDanmaku.IsValidXml(xml, default));
+        xml.Position = 0;
+        Assert.Null(BiliDanmaku.ToAss(xml));
+    }
+
+    [Fact]
     public void ConvertsTimesPositionsSizesColorsAndLiteralText()
     {
         using var xml = Xml("""

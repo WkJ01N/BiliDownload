@@ -30,7 +30,7 @@ data class AudioOutput(val track: AudioTrack, val mp3Kbps: Int = 0) {
 object AudioMedia {
     fun bili(data: JSONObject, cid: Long): List<Pair<AudioTrack, List<StreamPart>>> {
         val dash = data.optJSONObject("dash")
-        val duration = dash?.optDouble("duration", 0.0)?.takeIf { it > 0 } ?: data.optLong("timelength") / 1000.0
+        val duration = dash?.optDouble("duration", 0.0)?.takeIf { it.isFinite() && it > 0 } ?: data.optLong("timelength") / 1000.0
         val sources = buildList {
             addAll(dash?.optJSONArray("audio").objects())
             for(key in listOf("flac", "dolby")) {
@@ -48,16 +48,16 @@ object AudioMedia {
             if(url.isBlank() || raw.optInt("drm_tech_type") != 0) return@mapNotNull null
             val id = "${raw.optInt("id")}-$codec"
             val bits = raw.optLong("bandwidth")
-            val size = if(duration > 0 && bits > 0) ceil(duration * bits / 8).toLong() else null
+            val size = MediaSize.fromBitrates(duration, bits)
             AudioTrack(id, codec, (bits/1000.0).roundToInt(), raw.optString("lang"), raw.optInt("channels"), duration, false, size, size, container = raw.optString("mimeType",raw.optString("mime_type","audio/mp4"))) to
                 listOf(StreamPart("audio-$cid-$id", url, raw.biliBackupUrls()))
         }.distinctBy { it.first.id }.sortedWith(compareByDescending<Pair<AudioTrack,List<StreamPart>>> { it.first.codec == "FLAC" }
             .thenByDescending { it.first.codec == "E-AC-3" }.thenByDescending { it.first.bitrate })
         if(tracks.isNotEmpty()) return tracks
-        val rows = data.optJSONArray("durl").objects()
+        val rows = data.progressiveParts()
         if(rows.isEmpty()) return emptyList()
         val key = "mixed-${data.optInt("quality")}"
-        val size = rows.map { it.optLong("size") }.let { if(it.all { n -> n > 0 }) it.sum() else null }
+        val size = MediaSize.progressive(rows)
         return listOf(AudioTrack(key, "内置音轨", 0, "", 0, duration, true, size, null) to rows.mapIndexed { index, row ->
             StreamPart("audio-$cid-$key-$index", row.getString("url"), row.biliBackupUrls())
         })

@@ -231,6 +231,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
             check()
             depth++
+            if (depth > 33) throw SAXException("Excessive danmaku XML depth")
             if (depth == 1) {
                 if (qName != "i") throw SAXException("Unexpected danmaku XML root")
                 hasRoot = true

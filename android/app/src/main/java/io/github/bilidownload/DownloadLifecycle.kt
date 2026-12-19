@@ -5,8 +5,39 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.FileVisitResult
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+
+internal fun taskCacheDirectory(root: File, id: String): File? {
+    if (id.length != 36 || runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return null
+    val task = File(root, id)
+    if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(task.toPath())) return null
+    return task
+}
+
+internal fun discardTaskCache(root: File, id: String) {
+    val task = taskCacheDirectory(root, id) ?: return
+    try {
+        // walkFileTree does not follow links inside the task directory.
+        Files.walkFileTree(task.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+            override fun postVisitDirectory(dir: Path, error: java.io.IOException?): FileVisitResult {
+                if (error != null) throw error
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
+    } catch (_: java.io.IOException) {
+        // The cache can have been evicted. Cleanup cannot change a committed publication.
+    }
+}
 
 /** A waiter owns a reference too, so a third run cannot slip past it on a new mutex. */
 internal class DownloadLocks {

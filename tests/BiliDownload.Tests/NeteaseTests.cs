@@ -120,6 +120,27 @@ public sealed class NeteaseTests
     }
 
     [Fact]
+    public void NcmStreamsPaddedArtworkAndHandlesRepeatedShortReads()
+    {
+        var plain = "fLaCsmall-test-payload"u8.ToArray();
+        using var encoded = new MemoryStream();
+        NcmDecoder.EncryptNcm(new MemoryStream(plain), encoded, NcmKeyData, coverFrameLength: 4097);
+        using var shortReads = new OneByteStream(encoded.ToArray());
+        using var output = new MemoryStream();
+        var result = NcmDecoder.Decode(shortReads, output);
+        Assert.Equal(".flac", result.Extension);
+        Assert.Null(result.Cover);
+        Assert.Equal(plain, output.ToArray());
+        using var truncated = new MemoryStream(encoded.ToArray()[..^(plain.Length + 1)]);
+        Assert.Throws<BiliException>(() => NcmDecoder.Decode(truncated, Stream.Null));
+    }
+
+    private sealed class OneByteStream(byte[] data) : MemoryStream(data)
+    {
+        public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(1, count));
+    }
+
+    [Fact]
     public void NcmEncryptNcmRoundTripsWithoutMetadata()
     {
         var plain = Encoding.ASCII.GetBytes("ID3fake-mp3-audio-" + new string('y', 100));
@@ -1059,6 +1080,59 @@ public sealed class NeteaseTests
             Assert.Single(Directory.GetFiles(temp));
         }
         finally { Directory.Delete(temp, true); }
+    }
+
+    [Theory]
+    [InlineData("https://localhost/media")]
+    [InlineData("https://music.163.com.example/media")]
+    [InlineData("https://user@m701.music.126.net/media")]
+    [InlineData("https://m701.music.126.net:8443/media")]
+    public async Task RejectsUnexpectedMediaRedirectBeforeSendingRequest(string location)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var requests = 0;
+            using var client = new NeteaseClient(new DelegateHandler(request =>
+            {
+                if (request.RequestUri!.Host == "music.163.com")
+                    return PlayerDownloadResponse("https://m701.music.126.net/audio.mp3", 10);
+                requests++;
+                return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri(location) } };
+            }));
+            await Assert.ThrowsAsync<BiliException>(() => client.FetchAsync(SongItem(), 320, root.FullName));
+            Assert.Equal(1, requests);
+            Assert.Empty(root.GetFiles());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task UnvalidatedPartialRestartsAndRejectsSmallerFullResponse()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = MinimalMp3();
+            var calls = 0;
+            using var pause = new CancellationTokenSource();
+            using var client = new NeteaseClient(new DelegateHandler(request =>
+            {
+                if (request.RequestUri!.Host == "music.163.com")
+                    return PlayerDownloadResponse("https://m701.music.126.net/audio.mp3", audio.Length);
+                Assert.Null(request.Headers.Range);
+                var content = new ByteArrayContent(audio[..100]);
+                if (++calls == 1) content.Headers.ContentLength = audio.Length;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                client.FetchAsync(SongItem(), 320, root.FullName, _ => pause.Cancel(), pause.Token));
+            await Assert.ThrowsAsync<BiliException>(() => client.FetchAsync(SongItem(), 320, root.FullName));
+            Assert.Equal(2, calls);
+            Assert.False(File.Exists(Path.Combine(root.FullName, "song.mp3")));
+            Assert.Equal(100, new FileInfo(Path.Combine(root.FullName, "song.mp3.part")).Length);
+        }
+        finally { root.Delete(true); }
     }
 
     private static HttpResponseMessage PlayerDownloadResponse(string url, int size, string? md5 = null) =>

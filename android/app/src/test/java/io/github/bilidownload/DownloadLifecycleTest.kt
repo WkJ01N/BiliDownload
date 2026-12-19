@@ -7,6 +7,25 @@ import org.junit.Test
 import java.nio.file.Files
 
 class DownloadLifecycleTest {
+    @Test fun cacheCleanupStaysInTheSelectedTask() {
+        val root = Files.createTempDirectory("queue-cache").toFile()
+        try {
+            val keep = root.resolve("other").apply { mkdir() }.resolve("partial").apply { writeText("keep") }
+            val id = java.util.UUID.randomUUID().toString()
+            val task = requireNotNull(taskCacheDirectory(root, id)).apply { mkdir() }
+            task.resolve("track.part").writeText("remove")
+            for (bad in listOf("", ".", "..", "other", "$id/../other", "../$id")) {
+                assertNull(taskCacheDirectory(root, bad))
+                discardTaskCache(root, bad)
+            }
+            assertTrue(task.exists())
+            discardTaskCache(root, id)
+            discardTaskCache(root, id)
+            assertFalse(task.exists())
+            assertEquals("keep", keep.readText())
+        } finally { root.deleteRecursively() }
+    }
+
     private val media = MediaItem("video", "title", "", "video", 1, "", 0, 0, 1)
     private val entry = DownloadEntry("download", media, 80)
 

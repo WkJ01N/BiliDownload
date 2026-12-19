@@ -7,6 +7,29 @@ namespace BiliDownload.Tests;
 
 public sealed class PortableBackupTests
 {
+    [Theory]
+    [InlineData(@"C:\Users\canary\{title}")]
+    [InlineData("/home/canary/{name}")]
+    [InlineData("SESSDATA=canary {name}")]
+    [InlineData("MUSIC_A=canary {name}")]
+    [InlineData("SAPISID=canary {name}")]
+    [InlineData("ct0=canary {name}")]
+    [InlineData("{artist} xsec_token=canary")]
+    [InlineData("Authorization: Bearer canary")]
+    public async Task ExportDoesNotCopyPrivateLiteralsFromTemplates(string template)
+    {
+        var settings = new AppSettings("local", FileNameTemplate: template);
+        foreach (var v2 in new[] { true, false })
+        {
+            using var stream = new MemoryStream();
+            var task = new DownloadTaskData(Guid.NewGuid(), Item("https://www.xiaohongshu.com/explore/6411cf99000000001300b6d9?xsec_token=canary"), 80, "local");
+            await PortableBackup.Create(settings, [task], v2).WriteAsync(stream);
+            var json = Encoding.UTF8.GetString(stream.ToArray());
+            Assert.DoesNotContain("canary", json);
+            Assert.Equal(FileNaming.DefaultTemplate, (await ReadBackupAsync(json)).ApplyTo(settings).FileNameTemplate);
+        }
+    }
+
     [Fact]
     public async Task ExportKeepsNewestDistinctLinksInEachGroupAndRemainsImportable()
     {

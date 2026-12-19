@@ -12,6 +12,7 @@ class ShortLinks(private val request: suspend (String) -> RedirectResponse, priv
         ?: throw BiliException("短链接跳转到不支持的网站。")
 
     suspend fun expand(original: String): String = gate.withLock {
+        if (!Links.allowed(original)) throw BiliException("短链接跳转到不支持的网站。")
         var url = https(URI(original))
         if (!Links.isBiliShortHost(URI(url).host)) return@withLock url
         cache[url]?.takeIf { it.second > clock() }?.let { return@withLock it.first }
@@ -24,8 +25,11 @@ class ShortLinks(private val request: suspend (String) -> RedirectResponse, priv
                 if(!visited.add(url)) throw BiliException("短链接发生循环跳转。")
                 if(hops++ >= 6) throw BiliException("短链接跳转次数过多。")
                 val response = request(url)
-                if(response.status !in 300..399 || response.location == null) throw BiliException("短链接无法跳转，请使用完整视频链接。")
-                url = https(URI(url).resolve(response.location))
+                if(response.status !in setOf(301, 302, 303, 307, 308) || response.location == null)
+                    throw BiliException("短链接无法跳转，请使用完整视频链接。")
+                val target = runCatching { URI(url).resolve(response.location) }.getOrNull()
+                    ?: throw BiliException("短链接跳转地址无效。")
+                url = https(target)
             }
             if(!Links.allowed(url)) throw BiliException("短链接跳转到不支持的网站。")
             if(cache.size >= 128) cache.remove(cache.keys.first())

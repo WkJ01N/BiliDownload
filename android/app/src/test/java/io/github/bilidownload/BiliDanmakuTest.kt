@@ -81,6 +81,10 @@ class BiliDanmakuTest {
 
     @Test
     fun rejectsMalformedDocumentsAndIgnoresUnsupportedComments() {
+        val deep = ("<i><d p=\"0,1,25,0\">first</d><d p=\"1,1,25,0\">" +
+            "<x>".repeat(40) + "</x>".repeat(40) + "</d></i>").toByteArray()
+        assertFalse(BiliDanmaku.isXml(deep))
+        assertNull(BiliDanmaku.toAss(deep))
         assertFalse(BiliDanmaku.isXml("<html/>".toByteArray()))
         assertFalse(BiliDanmaku.isXml("<i><d></i>".toByteArray()))
         assertFalse(BiliDanmaku.isXml("<!DOCTYPE i [<!ENTITY x 'test'>]><i>&x;</i>".toByteArray()))

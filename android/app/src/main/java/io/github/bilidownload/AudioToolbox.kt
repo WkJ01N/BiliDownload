@@ -28,6 +28,31 @@ internal data class AudioFileSnapshot(val length: Long, val lastModified: Long?)
 
 internal data class LocalAudioTagEdit(val tags: LocalAudioTags, val snapshot: AudioFileSnapshot)
 
+// Decoded files are still private staging files. Keep an untouched fallback for unsupported tag formats.
+internal suspend fun tagDecodedCopy(file: File, edit: suspend (File) -> Unit): Boolean {
+    currentCoroutineContext().ensureActive()
+    val copy = try {
+        File.createTempFile("tags-", "." + file.extension, file.parentFile)
+    } catch (_: IOException) {
+        return false
+    }
+    try {
+        copy.outputStream().use { copyMediaFile(file, it) }
+        edit(copy)
+        currentCoroutineContext().ensureActive()
+        if (copy.length() == 0L) return false
+        moveDecodedAudio(copy.toPath(), file.toPath())
+        return true
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        return false
+    } finally {
+        copy.delete()
+    }
+}
+
 // Some providers only commit changes when the last write descriptor closes.
 private fun verifyAudioDocument(expected: File, read: () -> InputStream) {
     expected.inputStream().use { source ->
@@ -129,16 +154,14 @@ internal class AudioToolbox(private val context: Context) {
                 val sourceTitle = name.substringBeforeLast('.', name).ifBlank { "audio" }
                 var title = sourceTitle
                 val plain = if (unlock) {
-                    val (file, meta) = EncryptedAudio.decodeToFile(source, name, work, "unlocked")
+                    val coroutine = currentCoroutineContext()
+                    val (file, meta) = EncryptedAudio.decodeToFile(source, name, work, "unlocked") { coroutine.ensureActive() }
                     source.delete()
                     title = meta.tags.title.ifBlank { sourceTitle }
-                    try {
-                        AudioTags.write(file, MusicTags(title, meta.tags.artist, meta.tags.album), meta.cover)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        // Some decoded containers cannot store tags.
+                    val tagged = tagDecodedCopy(file) { copy ->
+                        AudioTags.write(copy, MusicTags(title, meta.tags.artist, meta.tags.album), meta.cover)
                     }
+                    if (!tagged) warnings += name + "：未能写入音频标签，已保留原始音频。"
                     file
                 } else source
                 var output = plain

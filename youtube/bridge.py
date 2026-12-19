@@ -4,6 +4,7 @@ stdin carries one request. stdout only carries public metadata, progress, or
 a classified error. Signed media URLs and account cookies stay in the process.
 """
 import io
+import ipaddress
 import json
 import math
 import os
@@ -12,7 +13,9 @@ import sys
 import time
 from contextlib import redirect_stderr
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request
 
 
 def _protocol_stream():
@@ -193,27 +196,57 @@ def classify(message, authenticated):
     return "Unavailable"
 
 
+def number(value):
+    return value if type(value) in (float, int) and -2**60 < value < 2**60 else 0
+
+
+def media_url(url):
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\]", url):
+        return False
+    try:
+        uri = urlsplit(url)
+        host = (uri.hostname or "").rstrip(".")
+        if (uri.scheme != "https" or uri.username is not None or uri.port not in (None, 443)
+                or not host or uri.netloc.endswith(":") or "%" in host):
+            return False
+    except ValueError:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return ("." in host and not host.endswith((".localhost", ".local", ".internal"))
+                and not re.fullmatch(r"(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*", host))
+
+
+def formats_of(info):
+    formats = info.get("formats")
+    if not isinstance(formats, (list, tuple)):
+        return
+    for fmt in formats:
+        if isinstance(fmt, dict):
+            yield fmt
+
+
 def byte_size(fmt, duration):
     for key in ("filesize", "filesize_approx"):
-        if (fmt.get(key) or 0) > 0:
+        if number(fmt.get(key)) > 0:
             return int(fmt[key])
-    bitrate = fmt.get("tbr") or (fmt.get("abr") if fmt.get("vcodec") == "none" else 0) or 0
-    estimate = bitrate * (duration or 0) * 125
+    bitrate = number(fmt.get("tbr")) or (number(fmt.get("abr")) if fmt.get("vcodec") == "none" else 0)
+    estimate = bitrate * number(duration) * 125
     return math.ceil(estimate) if 0 < estimate < 2**60 else None
 
 
 def watermarked(fmt):
-    notes = (fmt.get("format_note") or "").lower().split(",")
+    notes = str(fmt.get("format_note") or "").lower().split(",")
     return fmt.get("has_watermark") or any(note.strip() == "watermarked" for note in notes)
 
 
 def compatible(info, platform=None):
     """One shareable AVC/AAC combination per resolution (short edge for Shorts)."""
-    formats = [f for f in info.get("formats", []) if not f.get("has_drm") and f.get("url")
-               and media_protocol(f, platform)]
+    formats = [f for f in formats_of(info) if not f.get("has_drm") and media_protocol(f, platform)]
     aac = ("mp4a", "aac") if platform else ("mp4a",)
     tracks = [f for f in formats if f.get("vcodec") == "none" and (f.get("acodec") or "").startswith(aac)]
-    audio = max(tracks, key=lambda f: (f.get("language_preference") or 0, f.get("abr") or f.get("tbr") or 0), default=None)
+    audio = max(tracks, key=lambda f: (number(f.get("language_preference")), number(f.get("abr")) or number(f.get("tbr"))), default=None)
     by_height = {}
     for video in formats:
         if video.get("ext") != "mp4" or not (video.get("vcodec") or "").startswith(("avc", "h264")):
@@ -221,14 +254,14 @@ def compatible(info, platform=None):
         separate = video.get("acodec") == "none"
         if separate and not audio or not separate and not (video.get("acodec") or "").startswith(aac):
             continue
-        height = int(min(video.get("height") or 0, video.get("width") or video.get("height") or 0))
-        if height <= 0:
+        height = int(min(number(video.get("height")), number(video.get("width") or video.get("height"))))
+        if not 0 < height <= 2**31 - 1:
             continue
         parts = [video, audio] if separate else [video]
         sizes = [byte_size(f, info.get("duration")) for f in parts]
         choice = {"height": height, "bytes": sum(sizes) if all(sizes) else None,
                   "format": "+".join(f["format_id"] for f in parts)}
-        score = (not watermarked(video) if platform else True, video.get("protocol") == "https", video.get("fps") or 0, video.get("tbr") or 0)
+        score = (not watermarked(video) if platform else True, video.get("protocol") == "https", number(video.get("fps")), number(video.get("tbr")))
         if height not in by_height or score > by_height[height][0]:
             by_height[height] = (score, choice, parts)
     choices = [by_height[h] for h in sorted(by_height)]
@@ -238,6 +271,9 @@ def compatible(info, platform=None):
 
 
 def media_protocol(fmt, platform):
+    if (not isinstance(fmt.get("format_id"), str) or not fmt["format_id"] or not media_url(fmt.get("url"))
+            or not all(isinstance(fmt.get(field) or "", str) for field in ("vcodec", "acodec"))):
+        return False
     protocol = fmt.get("protocol")
     return protocol in ("https", "http_dash_segments", "m3u8", "m3u8_native") or (
         platform is not None and protocol == "http" and fmt["url"].startswith("https://"))
@@ -246,7 +282,7 @@ def media_protocol(fmt, platform):
 def audio_choices(info, platform=None):
     """Return selectable source tracks, best first, with no private URLs in metadata."""
     rows = []
-    for order, fmt in enumerate(info.get("formats") or []):
+    for order, fmt in enumerate(formats_of(info)):
         if fmt.get("has_drm") or not fmt.get("url") or not media_protocol(fmt, platform):
             continue
         if platform == "soundcloud" and (fmt.get("format_id") or "").endswith("_preview"):
@@ -258,16 +294,16 @@ def audio_choices(info, platform=None):
         if not codec:
             continue
         mixed = fmt.get("vcodec") != "none"
-        rate = fmt.get("abr") or (fmt.get("tbr") if not mixed else None)
-        duration = info.get("duration") or 0
+        rate = number(fmt.get("abr")) or (number(fmt.get("tbr")) if not mixed else 0)
+        duration = number(info.get("duration"))
         size = byte_size(fmt, duration)
         drc = bool(fmt.get("dynamic_range_compression")) or "drc" in (str(fmt.get("format_id")) + " " + str(fmt.get("format_note"))).lower()
         row = {"container": fmt.get("ext") or "", "drc": drc, "format": fmt["format_id"], "codec": codec, "bitrate": round(rate or 0),
                "language": fmt.get("language") or "", "channels": fmt.get("audio_channels") or 0,
                "duration": duration, "mixed": mixed, "bytes": size,
                "audioBytes": round(rate * duration * 125) if mixed and rate and duration else None if mixed else size}
-        grade = 0 if mixed else (fmt.get("quality") or 0)
-        rank = (fmt.get("language_preference") or 0, codec == "FLAC", grade, not drc, order)
+        grade = 0 if mixed else number(fmt.get("quality"))
+        rank = (number(fmt.get("language_preference")), codec == "FLAC", grade, not drc, order)
         rows.append((rank, row, [fmt]))
     if platform and any(not watermarked(r[2][0]) for r in rows):
         rows = [r for r in rows if not watermarked(r[2][0])]
@@ -296,7 +332,7 @@ def playlist_page(info, start):
     rows = list(info.get("entries") or [])
     entries = []
     for i, row in enumerate(rows[:PAGE_SIZE], start):
-        if not row or not VIDEO.fullmatch(row.get("id") or ""):
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not VIDEO.fullmatch(row["id"]):
             continue
         if row.get("title") in ("[Private video]", "[Deleted video]"):
             continue
@@ -305,11 +341,21 @@ def playlist_page(info, start):
             "next": start + PAGE_SIZE if len(rows) > PAGE_SIZE else 0}
 
 
+def exact_size(fmt):
+    # HLS/DASH byte estimates are not the size of the assembled file.
+    if fmt.get("protocol") != "https":
+        return None
+    size = fmt.get("filesize") or parse_qs(urlsplit(fmt["url"]).query).get("clen", [None])[0]
+    if type(size) is str and re.fullmatch(r"[0-9]{1,19}", size):
+        size = int(size)
+    return size if type(size) is int and 0 < size < 2**63 else None
+
+
 def checkpoint(info, fmt):
     query = parse_qs(urlsplit(fmt["url"]).query)
     modified = query.get("lmt", [None])[0] or fmt.get("last_modified")
-    size = fmt.get("filesize") or query.get("clen", [None])[0]
-    if not modified or not size or fmt.get("protocol") != "https":
+    size = exact_size(fmt)
+    if not modified or not size:
         return None
     return [info["id"], fmt["format_id"], str(modified), str(size)]
 
@@ -317,9 +363,10 @@ def checkpoint(info, fmt):
 def fetch_tracks(ydl, info, choices, request, work, report, tags=None):
     try:
         return _fetch_tracks(ydl, info, choices, request, work, report, tags)
-    except OSError:
+    except OSError as error:
         # Filesystem exceptions include both full paths when an atomic rename fails.
-        raise EngineError("Network") from None
+        code = xpost.transfer_error(error)
+    raise EngineError(code) from None
 
 
 def _fetch_tracks(ydl, info, choices, request, work, report, tags):
@@ -351,17 +398,24 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
             for old in work.glob(track.name + "*"):
                 if old.is_file():
                     old.unlink()
-        if identity and track.is_file() and track.stat().st_size != int(identity[-1]):
-            track.unlink()
+        exact = exact_size(fmt)
+        part = track.with_name(track.name + ".part")
+        if identity:
+            if track.is_file() and track.stat().st_size != exact:
+                track.unlink()
+            if part.is_file() and part.stat().st_size > exact:
+                part.unlink()
         staging = marker.with_suffix(".new")
-        staging.write_text(json.dumps(identity))
-        staging.replace(marker)
+        try:
+            staging.write_text(json.dumps(identity))
+            staging.replace(marker)
+        finally:
+            staging.unlink(missing_ok=True)
         last = 0.0
         future = sizes[index + 1:]
         future_bytes = sum(future) if all(future) else None
         expected = sizes[index]
         if transfer:
-            part = track.with_name(track.name + ".part")
             resumed = next((p.stat().st_size for p in (track, part) if p.is_file()), 0)
             transfer.remaining = max(0, expected - resumed) + future_bytes if expected and future_bytes is not None else None
             transfer.flush(force=True)
@@ -390,7 +444,11 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
             transfer.attach(downloader)
         downloader.add_progress_hook(progress)
         ok, _ = downloader.download(str(track), data)
-        if not ok or not track.is_file() or not track.stat().st_size:
+        if not ok or not track.is_file():
+            raise EngineError("Network")
+        size = track.stat().st_size
+        if not size or (exact is not None and size != exact):
+            track.unlink()
             raise EngineError("Network")
     return {"audio": audio_only or len(formats) == 2, "format": choice["format"], "height": choice.get("height", 0),
             "tags": tags if tags is not None else entry(info)}
@@ -398,17 +456,26 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
 
 def subtitle_candidates(info):
     def base(tag):
-        return tag.lower().replace('_', '-').split('-', 1)[0]
+        return tag.lower().replace('_', '-').split('-', 1)[0] if isinstance(tag, str) else ""
 
     original = base(info.get("language") or "")
     candidates = []
     for automatic, field in enumerate(("subtitles", "automatic_captions")):
-        for language, formats in (info.get(field) or {}).items():
+        tracks = info.get(field)
+        if not isinstance(tracks, dict):
+            continue
+        for language, formats in tracks.items():
+            if not isinstance(language, str) or not isinstance(formats, list):
+                continue
             for track in formats:
-                if track.get("ext") != "json3" or not (track.get("url") or track.get("data")):
+                if not isinstance(track, dict) or track.get("ext") != "json3":
+                    continue
+                if track.get("url") is not None and not media_url(track["url"]):
+                    continue
+                if not track.get("data") and not track.get("url"):
                     continue
                 code = base(language)
-                translated = "tlang" in parse_qs(urlsplit(track.get("url", "")).query)
+                translated = "tlang" in parse_qs(urlsplit(track.get("url") or "").query)
                 if code in ("zh", "cmn", "yue"):
                     preference = 0
                 elif code == "en":
@@ -430,7 +497,8 @@ def subtitle_cues(data):
             continue
         start = event.get("tStartMs")
         duration = event.get("dDurationMs")
-        if type(start) is not int or type(duration) is not int or start < 0 or duration <= 0:
+        if (type(start) is not int or type(duration) is not int or start < 0 or duration <= 0
+                or start + duration > 2**53 or not isinstance(event.get("segs"), list)):
             continue
         text = ''.join(segment["utf8"] for segment in event.get("segs") or []
                        if isinstance(segment, dict) and isinstance(segment.get("utf8"), str))
@@ -458,7 +526,7 @@ def fetch_subtitles(ydl, info):
             body = subtitle_cues(json.loads(data))
             if body:
                 return body
-        except (ValueError, TypeError, AttributeError, OSError, ydl_module.networking.exceptions.RequestError):
+        except (ValueError, TypeError, AttributeError, RecursionError, OSError, ydl_module.networking.exceptions.RequestError):
             continue
     return []
 
@@ -517,29 +585,48 @@ def platform_url(platform, value, from_share=False):
     return None
 
 
-def platform_source(ydl, platform, source):
+class ShareRedirects(HTTPRedirectHandler):
+    # Expose each redirect without requesting Location or reading the response body.
+    def http_error_302(self, req, fp, code, msg, headers):
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def platform_source(platform, source, proxy):
     if not source[2]:
         return source
-    def redirected_url(method):
-        request = ydl_module.networking.Request(source[1], method=method)
-        with ydl.urlopen(request) as response:
-            return response.url
-
-    # Consume only the final response URL. Media extraction only starts after checking its platform and route.
-    try:
-        target = redirected_url("HEAD")
-    except ydl_module.networking.exceptions.HTTPError as exc:
-        if exc.status not in (400, 403, 405, 501):
-            raise
-        target = source[1]
-    if platform_url(platform, target, from_share=True) == source:
-        target = redirected_url("GET")
-    resolved = platform_url(platform, target, from_share=True)
-    if resolved is None or resolved[2]:
-        if isinstance(target, str) and any(term in target.lower() for term in ("/login", "/website-login")):
-            raise EngineError("PlatformLogin")
-        raise EngineError("PlatformUnavailable")
-    return resolved
+    opener = xpost.https_opener(SHORT_HOSTS[platform], proxy, ShareRedirects())
+    for method in ("HEAD", "GET"):
+        current = source[1]
+        seen = set()
+        for _ in range(5):
+            if current in seen:
+                break
+            seen.add(current)
+            try:
+                request = Request(current, headers={"User-Agent": "Mozilla/5.0"}, method=method)
+                with opener.open(request, timeout=12) as response:
+                    if response.status not in (301, 302, 303, 307, 308):
+                        break
+                    location = response.headers.get("Location")
+            except HTTPError as exc:
+                exc.close()
+                if method == "HEAD" and exc.code in (400, 403, 405, 501):
+                    break
+                raise
+            if not location or re.search(r"[\x00-\x20\x7f\\]", location):
+                raise EngineError("PlatformUnavailable")
+            target = urljoin(current, location)
+            resolved = platform_url(platform, target, from_share=True)
+            if not resolved:
+                if any(term in target.lower() for term in ("/login", "/website-login")):
+                    raise EngineError("PlatformLogin")
+                raise EngineError("PlatformUnavailable")
+            if not resolved[2]:
+                return resolved
+            current = resolved[1]
+    raise EngineError("PlatformUnavailable")
 
 
 def platform_cover(platform, value):
@@ -564,9 +651,10 @@ def platform_entry(info, platform, public):
     names = ", ".join(artist for artist in artists if isinstance(artist, str) and artist) if isinstance(artists, list) else ""
     artist = info.get("artist") or names or info.get("uploader") or info.get("channel") or ""
     cover = platform_cover(platform, info.get("thumbnail"))
-    if not cover:
-        cover = next((url for thumbnail in reversed(info.get("thumbnails") or [])
-                      if (url := platform_cover(platform, thumbnail.get("url")))), "")
+    thumbnails = info.get("thumbnails")
+    if not cover and isinstance(thumbnails, list):
+        cover = next((url for thumbnail in reversed(thumbnails)
+                      if isinstance(thumbnail, dict) and (url := platform_cover(platform, thumbnail.get("url")))), "")
     identifier = str(info.get("id") or "")
     if not SHARE_CODE.fullmatch(identifier):
         raise EngineError("PlatformUnavailable")
@@ -612,9 +700,9 @@ def execute_platform(request, work, proxy):
         opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
     try:
         with ydl_module.YoutubeDL(opts) as ydl:
-            public, url, _ = platform_source(ydl, platform, source)
+            public, url, _ = platform_source(platform, source, proxy)
             info = ydl.extract_info(url, download=False)
-            if not info or info.get("_type") in ("playlist", "multi_video"):
+            if not isinstance(info, dict) or not info or info.get("_type") in ("playlist", "multi_video"):
                 raise EngineError("PlatformUnavailable")
             item = platform_entry(info, platform, public)
             if request.get("id") is not None and request["id"] != item["id"]:
@@ -630,7 +718,7 @@ def execute_platform(request, work, proxy):
             if not choices:
                 if info.get("availability") in ("subscriber_only", "needs_auth", "private", "premium_only"):
                     raise EngineError("PlatformLogin")
-                if any(fmt.get("has_drm") for fmt in info.get("formats", [])):
+                if any(fmt.get("has_drm") for fmt in formats_of(info)):
                     raise EngineError("Protected")
                 raise EngineError("NoAudio" if audio_only else "NoFormat")
             return fetch_tracks(ydl, info, choices, dict(request, mode="audio" if audio_only else "video"), work, emit, tags=item)
@@ -694,8 +782,12 @@ def execute_request(request, qjs, work, state, proxy):
                 info = ydl.extract_info(url, download=False)
                 if authenticated and opts["logger"].invalid_session:
                     raise EngineError("SessionExpired")
+                if not isinstance(info, dict):
+                    raise EngineError("Unavailable")
                 if listing:
                     return playlist_page(info, start)
+                if info.get("id") != identifier:
+                    raise EngineError("TrackChanged")
                 if info.get("live_status") == "post_live":
                     raise EngineError("ReplayProcessing")
                 if info.get("live_status") in ("is_live", "is_upcoming"):
@@ -713,7 +805,7 @@ def execute_request(request, qjs, work, state, proxy):
                 if not choices:
                     if info.get("availability") in ("subscriber_only", "needs_auth", "private"):
                         raise EngineError("Membership" if authenticated else "SessionRequired")
-                    if any(f.get("has_drm") for f in info.get("formats", [])):
+                    if any(f.get("has_drm") for f in formats_of(info)):
                         raise EngineError("Protected")
                     raise EngineError("NoAudio" if audio_only else "NoFormat")
                 if operation == "inspect":

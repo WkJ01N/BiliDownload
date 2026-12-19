@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace BiliDownload.Core;
 
@@ -12,6 +13,11 @@ public sealed class PortableBackup
     private const int MaxLinksPerGroup = 1000;
     private const int MaxTemplateLength = 256;
     private const int MaxProxyLength = 512;
+    // The local renderer accepts literal text and sanitizes it only when creating a file.
+    // Never serialize a pasted path, URL, authorization header or cookie assignment.
+    private static readonly Regex PrivateTemplate = new(
+        @"[/\\]|=\s*[^\s{]|(?:cookies?|authorization|sessdata|music_[ua]|bili_jct|csrf|token|password|signature|(?:api|access)[_-]?key|session(?:id)?|sid)\s*[:=]|(?:^|\s)bearer\s+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private const string InvalidFormat = "配置与清单文件格式无效。";
     private const string TooManyLinks = "待下载清单与已完成清单各最多 1000 条链接。";
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
@@ -152,7 +158,7 @@ public sealed class PortableBackup
 
     private static bool IsTemplateValid(string? template)
     {
-        if (template is not { Length: <= MaxTemplateLength } || template.Any(char.IsControl)) return false;
+        if (template is not { Length: <= MaxTemplateLength } || template.Any(char.IsControl) || PrivateTemplate.IsMatch(template)) return false;
         try
         {
             _ = Utf8.GetByteCount(template);

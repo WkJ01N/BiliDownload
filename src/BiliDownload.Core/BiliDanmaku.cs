@@ -16,6 +16,7 @@ public static class BiliDanmaku
     private const int Gap = 8;
     private const int MaximumComments = 100_000;
     private const int MaximumText = 256;
+    private const int MaximumDepth = 32;
 
     private const string AssHeader = """
         [Script Info]
@@ -44,10 +45,11 @@ public static class BiliDanmaku
         while (reader.Read())
         {
             ct.ThrowIfCancellationRequested();
+            if (reader.Depth > MaximumDepth) return null;
             if (comments.Count >= MaximumComments || reader.NodeType != XmlNodeType.Element || reader.Depth != 1 ||
                 reader.Name != "d" || reader.IsEmptyElement)
                 continue;
-            if (reader.GetAttribute("p") is { } attributes && ReadCommentText(reader) is { } text &&
+            if (reader.GetAttribute("p") is { } attributes && ReadCommentText(reader, ct) is { } text &&
                 ReadComment(attributes, text) is { } comment) comments.Add(comment);
         }
         if (comments.Count == 0) return null;
@@ -93,7 +95,11 @@ public static class BiliDanmaku
     {
         using var reader = CreateReader(xml);
         if (!IsDanmakuRoot(reader)) return false;
-        while (reader.Read()) ct.ThrowIfCancellationRequested();
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (reader.Depth > MaximumDepth) return false;
+        }
         return true;
     }
 
@@ -106,17 +112,17 @@ public static class BiliDanmaku
         MaxCharactersInDocument = MaximumXmlSize,
     });
 
-    private static string? ReadCommentText(XmlReader reader)
+    private static string? ReadCommentText(XmlReader reader, CancellationToken ct)
     {
-        using var element = reader.ReadSubtree();
-        element.Read();
         var text = new StringBuilder();
-        while (element.Read())
+        // Leave the reader on the closing tag, or the first nested element for the outer depth check.
+        while (reader.Read() && reader.Depth > 1)
         {
-            if (element.NodeType == XmlNodeType.Element) return null;
-            if (element.NodeType is not (XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace))
+            ct.ThrowIfCancellationRequested();
+            if (reader.NodeType == XmlNodeType.Element) return null;
+            if (reader.NodeType is not (XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace))
                 continue;
-            var value = element.Value;
+            var value = reader.Value;
             if (value.Length > MaximumText * 2 - text.Length) return null;
             text.Append(value);
         }

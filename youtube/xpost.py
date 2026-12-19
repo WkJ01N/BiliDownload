@@ -1,4 +1,5 @@
 """X post lookup using the packaged Twitter extractor's first-party transport."""
+import errno
 import hashlib
 import io
 import ipaddress
@@ -18,8 +19,15 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Requ
 
 X_ERRORS = frozenset({
     "InvalidLink", "InvalidProxy", "SessionRequired", "SessionExpired", "Forbidden", "Deleted",
-    "Unavailable", "Restricted", "Network", "TrackChanged", "NoFormat",
+    "Unavailable", "Restricted", "Network", "Storage", "TrackChanged", "NoFormat",
 })
+
+
+def transfer_error(error):
+    if (error.errno in (errno.ENOSPC, errno.EROFS, getattr(errno, "EDQUOT", -1))
+            or getattr(error, "winerror", None) in (39, 112)):
+        return "Storage"
+    return "Network"
 
 
 class XError(Exception):
@@ -87,13 +95,22 @@ def load_session(ydl, cookies):
         raise XError("SessionExpired")
 
 
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _rows(value):
+    return value if isinstance(value, list) else []
+
+
 def visible(result, signed):
+    result = _object(result)
     if result.get("__typename") == "TweetWithVisibilityResults":
-        result = result.get("tweet") or {}
-    if result.get("legacy"):
+        result = _object(result.get("tweet"))
+    if _object(result.get("legacy")):
         return result
     reason = str(result.get("reason") or "").lower()
-    notice = ((result.get("tombstone") or {}).get("text") or {}).get("text", "").lower()
+    notice = str(_object(_object(result.get("tombstone")).get("text")).get("text") or "").lower()
     if reason in ("nsfwloggedout", "nsfwviewerhasnostatedage", "protected") or any(
             word in notice for word in ("protected", "authorized", "authorised", "sign in", "log in")):
         raise XError("Forbidden" if signed else "SessionRequired")
@@ -118,11 +135,15 @@ def photo_source(media):
     return "." + extension, urlunsplit(parts._replace(path=path, query=urlencode(query), fragment=""))
 
 
+def _positive_int(value):
+    return value if type(value) is int and 0 < value <= 2**31 - 1 else 0
+
+
 def video_sources(media):
-    video = media.get("video_info") or {}
-    original = media.get("original_info") or {}
-    largest = (media.get("sizes") or {}).get("large") or {}
-    rows = [row for row in video.get("variants") or [] if row.get("content_type") == "video/mp4"
+    video = _object(media.get("video_info"))
+    original = _object(media.get("original_info"))
+    largest = _object(_object(media.get("sizes")).get("large"))
+    rows = [row for row in _rows(video.get("variants")) if isinstance(row, dict) and row.get("content_type") == "video/mp4"
             and cdn(row.get("url"), "video.twimg.com")]
     by_height = {}
     for row in rows:
@@ -133,13 +154,13 @@ def video_sources(media):
         if not (width and height) and len(rows) == 1:
             width = original.get("width") or largest.get("w")
             height = original.get("height") or largest.get("h")
-        short_edge = min(width or 0, height or 0)
+        short_edge = min(_positive_int(width), _positive_int(height))
         if not short_edge:
             continue
-        bitrate = row.get("bitrate") or row.get("bit_rate") or 0
+        bitrate = _positive_int(row.get("bitrate")) or _positive_int(row.get("bit_rate"))
         if short_edge in by_height and bitrate <= by_height[short_edge][0]:
             continue
-        duration_ms = video.get("duration_millis") or 0
+        duration_ms = _positive_int(video.get("duration_millis"))
         size = round(bitrate * duration_ms / 8000) if bitrate and duration_ms else None
         choice = {"height": short_edge, "bytes": size, "format": f"mp4-{width}x{height}-{bitrate}"}
         by_height[short_edge] = bitrate, choice, row["url"]
@@ -149,16 +170,18 @@ def video_sources(media):
 def post_info(result, requested, signed):
     root = visible(result, signed)
     if root["legacy"].get("retweeted_status_result"):
-        root = visible(root["legacy"]["retweeted_status_result"].get("result") or {}, signed)
+        root = visible(_object(root["legacy"]["retweeted_status_result"]).get("result"), signed)
     legacy = root["legacy"]
     post_id = str(root.get("rest_id") or legacy.get("id_str") or requested)
     if not POST_ID.fullmatch(post_id):
         raise XError("Unavailable")
-    author = (((root.get("core") or {}).get("user_results") or {}).get("result") or {})
-    person = {**(author.get("legacy") or {}), **(author.get("core") or {})}
-    note = (((root.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result") or {})
+    users = _object(_object(root.get("core")).get("user_results"))
+    author = _object(users.get("result"))
+    person = {**_object(author.get("legacy")), **_object(author.get("core"))}
+    notes = _object(_object(root.get("note_tweet")).get("note_tweet_results"))
+    note = _object(notes.get("result"))
     body = note.get("text") or legacy.get("full_text") or legacy.get("text") or ""
-    created = legacy.get("created_at") or ""
+    created = legacy.get("created_at") if isinstance(legacy.get("created_at"), str) else ""
     try:
         created = parsedate_to_datetime(created).isoformat()
     except (ValueError, TypeError, OverflowError):
@@ -171,19 +194,23 @@ def post_info(result, requested, signed):
     if POST_ID.fullmatch(quote):
         data["quotedUrl"] = "https://x.com/i/status/" + quote
     sources = {}
-    media_rows = (legacy.get("extended_entities") or legacy.get("entities") or {}).get("media") or []
+    entities = _object(legacy.get("extended_entities")) or _object(legacy.get("entities"))
+    media_rows = _rows(entities.get("media"))
     for index, media in enumerate(media_rows, 1):
+        if not isinstance(media, dict) or not isinstance(media.get("type"), str):
+            continue
         kind = {"photo": "image", "video": "video", "animated_gif": "gif"}.get(media.get("type"))
         if not kind:
             continue
         key = str(media.get("media_key") or media.get("id_str") or media.get("id") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", key):
-            path = urlsplit(media.get("media_url_https") or "").path
-            if not path:
+            preview = media.get("media_url_https")
+            if not cdn(preview, "pbs.twimg.com"):
                 continue
+            path = urlsplit(preview).path
             key = hashlib.sha256(path.encode()).hexdigest()[:24]
         item = {"id": key, "index": index, "kind": kind, "variants": [], "extension": ".mp4"}
-        available = (media.get("ext_media_availability") or {}).get("status") in (None, "Available")
+        available = _object(media.get("ext_media_availability")).get("status") in (None, "Available")
         if kind == "image":
             photo = photo_source(media) if available else None
             if not photo:
@@ -192,9 +219,9 @@ def post_info(result, requested, signed):
         else:
             sources[key] = video_sources(media) if available else []
             item["variants"] = [variant for variant, _ in sources[key]]
-            video = media.get("video_info") or {}
+            video = _object(media.get("video_info"))
             item["audio"] = bool(sources[key]) and kind == "video" and video.get("has_audio", True)
-            item["duration"] = (video.get("duration_millis") or 0) / 1000
+            item["duration"] = _positive_int(video.get("duration_millis")) / 1000
         data["items"].append(item)
     if not data["items"] and not body:
         raise XError("Unavailable")
@@ -317,14 +344,18 @@ class CdnProxy(HTTPSHandler):
 
 
 def cdn_opener(host, proxy):
+    return https_opener(host, proxy, CdnRedirects(host))
+
+
+def https_opener(host, proxy, redirects):
     if proxy is None:
         system = getproxies()
         proxy = normalize_proxy(next((system[key] for key in PROXY_KEYS if system.get(key)), ""))
         if proxy_bypass(host):
             proxy = ""
     if proxy == "":
-        return build_opener(CdnRedirects(host), ProxyHandler({}))
-    return build_opener(CdnRedirects(host), ProxyHandler({}), CdnProxy(proxy))
+        return build_opener(redirects, ProxyHandler({}))
+    return build_opener(redirects, ProxyHandler({}), CdnProxy(proxy))
 
 
 class _ShortResponse(Exception):
@@ -418,6 +449,8 @@ def download(url, extension, work, report, transfer=None, proxy=None):
         return {"extension": extension, "bytes": size}
     except XError as error:
         code = x_error(error, False)
+    except OSError as error:
+        code = transfer_error(error)
     except Exception:
         code = "Network"
     raise XError(code) from None

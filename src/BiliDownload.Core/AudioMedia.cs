@@ -22,10 +22,12 @@ public static class AudioMedia
     public static IReadOnlyList<(AudioTrack Track, StreamPart[] Parts)> BiliTracks(JsonElement data, long cid)
     {
         var tracks = new List<(AudioTrack Track, StreamPart[] Parts)>();
+        if (data.ValueKind != JsonValueKind.Object) return tracks;
         var seconds = data.Num("timelength") / 1000d;
         if (data.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object)
         {
-            if (dash.TryGetProperty("duration", out var duration) && duration.ValueKind == JsonValueKind.Number && duration.GetDouble() > 0) seconds = duration.GetDouble();
+            if (dash.TryGetProperty("duration", out var duration) && duration.ValueKind == JsonValueKind.Number &&
+                duration.TryGetDouble(out var value) && value > 0 && double.IsFinite(value)) seconds = value;
             void Add(JsonElement node)
             {
                 if (node.ValueKind == JsonValueKind.Array) { foreach (var child in node.EnumerateArray()) Add(child); return; }
@@ -36,7 +38,8 @@ public static class AudioMedia
                 var url = node.Str("baseUrl", node.Str("base_url"));
                 if (codec == "" || url == "") return;
                 var bits = node.Num("bandwidth");
-                long? size = bits > 0 && seconds > 0 ? (long)Math.Ceiling(bits * seconds / 8) : null;
+                var estimate = bits * seconds / 8;
+                long? size = estimate > 0 && estimate < long.MaxValue ? (long)Math.Ceiling(estimate) : null;
                 var track = new AudioTrack(key, codec, (int)Math.Round(bits / 1000d), node.Str("lang"), (int)node.Num("channels"), seconds, false, size, size, Container: node.Str("mimeType",node.Str("mime_type","audio/mp4")));
                 tracks.Add((track, [new($"audio-{cid}-{key}", url, node.StringArray("backupUrl").Concat(node.StringArray("backup_url")).Distinct().ToArray())]));
             }
@@ -49,6 +52,7 @@ public static class AudioMedia
         if (data.TryGetProperty("durl", out var list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0)
         {
             var key = $"mixed-{data.Num("quality")}";
+            if (list.EnumerateArray().Any(v => string.IsNullOrWhiteSpace(v.Str("url")))) return tracks;
             var parts = list.EnumerateArray().Select((v, i) => new StreamPart($"audio-{cid}-{key}-{i}", v.Str("url"), v.StringArray("backup_url"))).ToArray();
             tracks.Add((new(key, "内置音轨", 0, "", 0, seconds, true, MediaSize.Progressive(list), null), parts));
         }

@@ -103,6 +103,8 @@ public sealed class MediaDownloader : IDisposable
 
         if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
             throw HttpError(response.StatusCode);
+        if (response.StatusCode == HttpStatusCode.OK && response.Content.Headers.Contains("Content-Range"))
+            throw new MediaTransferException("服务器返回的断点范围不匹配，请重试。");
         if (response.Content.Headers.ContentEncoding.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
             throw new MediaTransferException("视频源返回了不受支持的压缩编码。");
 
@@ -141,11 +143,10 @@ public sealed class MediaDownloader : IDisposable
 
         var next = new Checkpoint(key, etag, lastModified, total);
         var buffer = new byte[65536];
-        var readSize = ReadSize(buffer.Length, transfer);
         const string stalled = "视频源数据读取超时，请检查网络后重试。";
         await using var source = await ReceiveAsync(token => new ValueTask<Stream>(response.Content.ReadAsStreamAsync(token)),
             deadline, readTimeout, stalled, ct);
-        ValueTask<int> ReadNextAsync() => ReceiveAsync(token => source.ReadAsync(buffer.AsMemory(0, readSize), token),
+        ValueTask<int> ReadNextAsync() => ReceiveAsync(token => source.ReadAsync(buffer.AsMemory(0, ReadSize(buffer.Length, transfer)), token),
             deadline, readTimeout, stalled, ct);
         var count = await ReadNextAsync();
         if (count == 0) throw new MediaTransferException(EarlyEnd);
@@ -271,7 +272,7 @@ public sealed class MediaDownloader : IDisposable
 
     private static async Task<Checkpoint?> LoadCheckpointAsync(string metadata, string key, CancellationToken ct)
     {
-        if (!File.Exists(metadata)) return null;
+        if (!File.Exists(metadata) || new FileInfo(metadata).Length > 64 * 1024) return null;
         try
         {
             var checkpoint = JsonSerializer.Deserialize<Checkpoint>(await File.ReadAllTextAsync(metadata, ct));

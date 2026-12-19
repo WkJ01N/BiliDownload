@@ -2,6 +2,15 @@ package io.github.bilidownload
 import org.json.JSONObject
 import java.util.Locale
 object MediaSize {
+    internal fun progressive(parts: List<JSONObject>): Long? {
+        var total = 0L
+        for (part in parts) {
+            val size = part.optLong("size")
+            if (size <= 0 || size > Long.MAX_VALUE - total) return null
+            total += size
+        }
+        return total.takeIf { it > 0 }
+    }
     fun estimate(data: JSONObject, video: JSONObject): Long? {
         val dash = data.getJSONObject("dash")
         val duration = dash.optDouble("duration", data.optDouble("timelength", 0.0) / 1000.0)

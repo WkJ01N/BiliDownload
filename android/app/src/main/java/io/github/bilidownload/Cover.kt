@@ -151,7 +151,7 @@ private object CoverCache {
 
     private fun downloadRawBytes(url: String): ByteArray? = runCatching {
         val secure = if (url.startsWith("//")) "https:$url" else url.replaceFirst("http://", "https://")
-        val uri = URI(secure)
+        val uri = biliMediaHttpsUri(URI(secure)) ?: return@runCatching null
         val conn = if (uri.host == "i.ytimg.com" || uri.host == "pbs.twimg.com") {
             BiliApplication.networkSettings.current.openConnection(uri).apply {
                 connectTimeout = 6000
@@ -159,7 +159,7 @@ private object CoverCache {
                 instanceFollowRedirects = false
             }
         } else {
-            BiliApplication.api.connection(secure)
+            BiliApplication.api.connection(uri.toString(), cookieOverride = "")
         }
         try {
             conn.inputStream.use { input ->

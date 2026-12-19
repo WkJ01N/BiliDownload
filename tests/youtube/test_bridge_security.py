@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -59,6 +60,21 @@ class ErrorBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(xpost.XError, "^Network$") as caught:
             xpost.execute_x(dict(op="inspect", id="123", proxy=""), Path.cwd(), factory, None, None)
         self.assertIsNone(caught.exception.__context__)
+
+    def test_full_disk_discards_uncommitted_marker_and_reports_only_storage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            fmt = dict(url="https://cdn.invalid/file", format_id="18", protocol="https")
+            choices = [({"height": 360, "format": "18"}, [fmt])]
+            with patch.object(Path, "replace", side_effect=OSError(errno.ENOSPC, PRIVATE)):
+                with self.assertRaisesRegex(bridge.EngineError, "^Storage$") as failure:
+                    bridge.fetch_tracks(None, {"id": VIDEO}, choices, {"height": 360}, work, None)
+            self.assertIsNone(failure.exception.__context__)
+            self.assertEqual(list(work.iterdir()), [])
+            with patch.object(xpost, "cdn_opener", side_effect=OSError(errno.ENOSPC, PRIVATE)):
+                with self.assertRaisesRegex(xpost.XError, "^Storage$") as failure:
+                    xpost.download("https://pbs.twimg.com/img.jpg", ".jpg", work, None)
+            self.assertIsNone(failure.exception.__context__)
 
     def test_file_and_cdn_errors_never_expose_a_local_path_or_signature(self):
         with tempfile.TemporaryDirectory() as temp:

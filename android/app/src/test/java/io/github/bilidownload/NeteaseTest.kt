@@ -190,6 +190,22 @@ class NeteaseTest {
     }
 
     @Test
+    fun ncmSniffingSurvivesShortReadsAndPreservesIoErrors() {
+        val audio = "fLaCsmall-test-payload".toByteArray()
+        val encoded = ncmFile(audio, metaJson = null, cover = null, keyData = ByteArray(16) { 0x0F })
+        val shortReads = object : java.io.ByteArrayInputStream(encoded) {
+            override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(len, 1))
+        }
+        val output = ByteArrayOutputStream()
+        assertEquals(".flac", NcmDecoder.decodeStream(shortReads, output).extension)
+        assertArrayEquals(audio, output.toByteArray())
+        val broken = object : java.io.OutputStream() {
+            override fun write(b: Int): Unit = throw java.io.IOException("full")
+        }
+        assertThrows(java.io.IOException::class.java) { NcmDecoder.decodeStream(encoded.inputStream(), broken) }
+    }
+
+    @Test
     fun ncmCorruptFileThrowsFriendlyError() {
         val error = assertThrows(BiliException::class.java) {
             NcmDecoder.decode("CTENFDAM".toByteArray())
