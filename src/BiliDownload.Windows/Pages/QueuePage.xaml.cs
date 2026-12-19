@@ -21,6 +21,8 @@ public sealed partial class QueuePage : Page
     private readonly DispatcherQueueTimer searchDelay;
     private readonly DispatcherQueueTimer fileCheckTimer;
     private DownloadTaskData[] pageTasks = [];
+    private readonly Dictionary<Guid, int> pagePositions = new();
+    private readonly Dictionary<Guid, int> progressOrder = new();
     private bool smoke;
     private bool selectionMode;
     private bool changingSelection;
@@ -102,7 +104,7 @@ public sealed partial class QueuePage : Page
     {
         if (!IsLoaded || smoke) return;
         var snapshot = App.Services.Queue.Snapshot();
-        RefreshRows(snapshot, QueueSummary.From(snapshot), force: true);
+        RefreshRows(snapshot, QueueSummary.From(snapshot));
     }
 
     private void Header_SizeChanged(object sender, SizeChangedEventArgs args)
@@ -127,42 +129,65 @@ public sealed partial class QueuePage : Page
     }
 
     // MainWindow supplies the same throttled snapshot used by the navigation badges and taskbar.
-    internal void RefreshRows(IReadOnlyList<DownloadTaskData> snapshot, QueueSummary summary, bool force = false)
+    internal void RefreshRows(IReadOnlyList<DownloadTaskData> snapshot, QueueSummary summary)
     {
         if (smoke) return;
         UpdateSpeed(summary);
-        if (!force && TryUpdateProgress(snapshot)) return;
         pageTasks = snapshot.Where(task => completed == (task.State == DownloadState.Completed)).ToArray();
-        var ids = pageTasks.Select(task => task.Id).ToHashSet();
-        foreach (var id in knownRows.Keys.Where(id => !ids.Contains(id)).ToArray())
+        pagePositions.Clear();
+        for (var i = 0; i < pageTasks.Length; i++) pagePositions[pageTasks[i].Id] = i;
+        foreach (var id in knownRows.Keys.Where(id => !pagePositions.ContainsKey(id)).ToArray())
         {
             knownRows[id].SelectionChanged -= Row_SelectionChanged;
             knownRows.Remove(id);
         }
-        foreach (var id in searchIndex.Keys.Where(id => !ids.Contains(id)).ToArray()) searchIndex.Remove(id);
-        foreach (var id in checkedFiles.Keys.Where(id => !ids.Contains(id)).ToArray()) checkedFiles.Remove(id);
+        foreach (var id in searchIndex.Keys.Where(id => !pagePositions.ContainsKey(id)).ToArray()) searchIndex.Remove(id);
+        foreach (var id in checkedFiles.Keys.Where(id => !pagePositions.ContainsKey(id)).ToArray()) checkedFiles.Remove(id);
         if (pageTasks.Length == 0 && selectionMode) SetSelectionMode(false);
         ApplyVisibleRows();
         UpdateBatchActions();
     }
 
-    // Progress samples leave filter membership and every ordering except ProgressDesc intact.
-    private bool TryUpdateProgress(IReadOnlyList<DownloadTaskData> snapshot)
+    internal void RefreshProgress(ReadOnlySpan<DownloadTaskData> running, QueueSummary summary)
     {
-        var index = 0;
-        foreach (var task in snapshot)
+        if (completed || smoke) return;
+        UpdateSpeed(summary);
+        ApplyProgress(running);
+    }
+
+    private void ApplyProgress(ReadOnlySpan<DownloadTaskData> running)
+    {
+        foreach (var task in running)
         {
-            if (completed != (task.State == DownloadState.Completed)) continue;
-            if (index >= pageTasks.Length) return false;
-            var previous = pageTasks[index++];
-            if (ReferenceEquals(previous, task)) continue;
-            if (criteria.SortOrder == QueueSortOrder.ProgressDesc && previous.Progress != task.Progress) return false;
-            if ((previous with { Progress = task.Progress, Transfer = task.Transfer, Message = task.Message }) != task)
-                return false;
-            pageTasks[index - 1] = task;
-            if (knownRows.TryGetValue(task.Id, out var row)) row.Update(task);
+            if (!pagePositions.TryGetValue(task.Id, out var index)) { Refresh(); return; }
+            UpdateRow(index, task);
         }
-        return index == pageTasks.Length;
+        // Check both neighbours after applying the whole sample. Most ticks do not change the order.
+        if (progressOrder.Count == 0) return;
+        foreach (var task in running)
+        {
+            if (!progressOrder.TryGetValue(task.Id, out var index)) continue;
+            if (index > 0 && OutOfOrder(index - 1) || index + 1 < rows.Count && OutOfOrder(index))
+            {
+                ApplyVisibleRows();
+                return;
+            }
+        }
+    }
+
+    private void UpdateRow(int index, DownloadTaskData task)
+    {
+        if (ReferenceEquals(pageTasks[index], task)) return;
+        pageTasks[index] = task;
+        if (knownRows.TryGetValue(task.Id, out var row)) row.Update(task);
+    }
+
+    private bool OutOfOrder(int index)
+    {
+        var a = rows[index].Data;
+        var b = rows[index + 1].Data;
+        return a.Progress < b.Progress || a.Progress == b.Progress &&
+            (a.CreatedAt < b.CreatedAt || a.CreatedAt == b.CreatedAt && pagePositions[a.Id] > pagePositions[b.Id]);
     }
 
     private void TaskSearch_TextChanged(object sender, TextChangedEventArgs e)
@@ -270,6 +295,9 @@ public sealed partial class QueuePage : Page
         }
 
         ReconcileVisibleRows(next);
+        progressOrder.Clear();
+        if (criteria.SortOrder == QueueSortOrder.ProgressDesc)
+            for (var i = 0; i < next.Length; i++) progressOrder[next[i].Data.Id] = i;
 
         if (selectionMode)
         {

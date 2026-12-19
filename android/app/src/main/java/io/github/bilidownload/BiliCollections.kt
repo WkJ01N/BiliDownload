@@ -53,10 +53,14 @@ data class BiliCollectionLink internal constructor(
             }.toMap()
             val favorite = favoritePath.matchEntire(path)
             if (favorite != null) {
-                val owner = favorite.groupValues[1]
-                if (owner.isNotEmpty() && number(owner) == null) return null
+                val rawOwner = favorite.groupValues[1]
+                val owner = when {
+                    rawOwner.isEmpty() -> 0L
+                    host == "space.bilibili.com" -> number(rawOwner) ?: return null
+                    else -> return null
+                }
                 val id = number(query["fid"]) ?: return null
-                return BiliCollectionLink(Kind.Favorites, 0, id)
+                return BiliCollectionLink(Kind.Favorites, owner, id)
             }
             if (host != "space.bilibili.com") {
                 val id = mediaListPath.matchEntire(path)?.groupValues?.get(1)?.let(::number) ?: return null

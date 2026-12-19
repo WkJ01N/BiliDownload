@@ -160,10 +160,10 @@ internal fun SettingsScreen(
     onResetNaming: () -> Unit,
     onOpenGithub: () -> Unit,
 ) {
-    var showNamingVariables by remember { mutableStateOf(false) }
+    var showNamingVariables by rememberSaveable { mutableStateOf(false) }
     var namingPreviewSample by rememberSaveable { mutableStateOf("video") }
-    var showPageAnimParams by remember { mutableStateOf(false) }
-    var showNavAnimParams by remember { mutableStateOf(false) }
+    var showPageAnimParams by rememberSaveable { mutableStateOf(false) }
+    var showNavAnimParams by rememberSaveable { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
     var neteaseMenuOpen by remember { mutableStateOf(false) }
@@ -717,7 +717,7 @@ internal fun SettingsScreen(
                                 contentDescription = if (showNavAnimParams) "收起" else "展开",
                                 modifier = Modifier
                                     .size(18.dp)
-                                    .rotate(navChevronRotation),
+                                    .graphicsLayer { rotationZ = navChevronRotation },
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -1018,7 +1018,7 @@ internal fun SettingsScreen(
                                         contentDescription = null,
                                         modifier = Modifier
                                             .size(14.dp)
-                                            .rotate(namingChevronRotation),
+                                            .graphicsLayer { rotationZ = namingChevronRotation },
                                     )
                                 }
 
@@ -1676,7 +1676,7 @@ private fun SettingsParamExpander(
         Icon(
             painter = painterResource(R.drawable.ic_chevron_right),
             contentDescription = if (expanded) "收起" else "展开",
-            modifier = Modifier.size(18.dp).rotate(chevronRotation),
+            modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevronRotation },
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

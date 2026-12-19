@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,6 +137,7 @@ internal fun QueueScreen(
     entries: List<DownloadEntry>,
     visible: List<DownloadEntry>,
     progressFor: (DownloadEntry) -> StateFlow<DownloadEntry>?,
+    observeProgress: Boolean,
     query: String,
     filter: QueueFilterState,
     onQueryChange: (String) -> Unit,
@@ -312,7 +314,7 @@ internal fun QueueScreen(
 
         items(visible, key = { it.id }, contentType = { cardContentType }) { row ->
             val stream = remember(row, progressFor) { if (completedOnly) null else progressFor(row) }
-            val entry = stream?.collectAsStateWithLifecycle()?.value ?: row
+            val entry = if (observeProgress) stream?.collectAsStateWithLifecycle()?.value ?: row else stream?.value ?: row
             val fileMissing = completedOnly && (entry.uri.isNullOrBlank() || completedFileStates[entry.uri] == CompletedFileState.Missing)
             if (isActive && completedOnly && filter.fileFilter == CompletedFileFilter.All) {
                 LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
@@ -337,6 +339,8 @@ internal fun QueueScreen(
             }
             val progressProvider: () -> Float = if (completedOnly) {
                 remember { { 1f } }
+            } else if (!observeProgress) {
+                remember(entry.progress) { { entry.progress.coerceIn(0f, 1f) } }
             } else {
                 val animatedProgressState = animateFloatAsState(
                     targetValue = entry.progress.coerceIn(0f, 1f),
@@ -1620,7 +1624,7 @@ fun RedownloadFormatSheet(
             else -> emptyList()
         }
     }
-    var selectedMode by remember(entry.id) {
+    var selectedMode by rememberSaveable(entry.id) {
         mutableStateOf(
             when {
                 isGif -> if (entry.outputFileName?.endsWith(".gif", true) == true) "mp4" else "gif"
@@ -1632,9 +1636,9 @@ fun RedownloadFormatSheet(
     }
     var videoState by remember(entry.id) { mutableStateOf<FormatLoadState<List<Variant>>>(FormatLoadState.Idle) }
     var audioState by remember(entry.id) { mutableStateOf<FormatLoadState<List<AudioTrack>>>(FormatLoadState.Idle) }
-    var selectedQuality by remember(entry.id) { mutableStateOf<Int?>(null) }
-    var selectedTrackId by remember(entry.id) { mutableStateOf<String?>(null) }
-    var mp3Bitrate by remember(entry.id) { mutableIntStateOf(320) }
+    var selectedQuality by rememberSaveable(entry.id) { mutableStateOf<Int?>(null) }
+    var selectedTrackId by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    var mp3Bitrate by rememberSaveable(entry.id) { mutableIntStateOf(320) }
     var videoAttempt by remember(entry.id) { mutableIntStateOf(0) }
     var audioAttempt by remember(entry.id) { mutableIntStateOf(0) }
     var sheetSettled by remember(entry.id) { mutableStateOf(false) }
@@ -1663,7 +1667,7 @@ fun RedownloadFormatSheet(
         try {
             val loaded = onLoadVariants(item)
             if (loaded.isEmpty()) throw BiliException("没有可用视频画质，可切换到音频。")
-            if (selectedQuality == null) {
+            if (loaded.none { it.quality == selectedQuality }) {
                 selectedQuality = preferredQuality(loaded, null)
             }
             videoState = FormatLoadState.Ready(loaded)
@@ -1684,7 +1688,7 @@ fun RedownloadFormatSheet(
         try {
             val loaded = onLoadAudio(item)
             if (loaded.isEmpty()) throw BiliException("当前没有可用音轨。")
-            if (selectedTrackId == null) {
+            if (loaded.none { it.id == selectedTrackId }) {
                 val preferredId = if (item.netease != null) {
                     "netease-" + (entry.quality.takeIf { it > 0 } ?: NeteaseQuality.defaultCode(item))
                 } else null
@@ -2143,23 +2147,19 @@ fun RedownloadFormatSheet(
     }
 }
 
-@Stable
-class RedownloadSheetHostState {
-    var target by mutableStateOf<DownloadEntry?>(null)
-}
-
 @Composable
 fun RedownloadSheetHost(
-    hostState: RedownloadSheetHostState,
+    targetEntry: DownloadEntry?,
+    onDismiss: () -> Unit,
     onLoadVariants: suspend (MediaItem) -> List<Variant>,
     onLoadAudio: suspend (MediaItem) -> List<AudioTrack>,
     onOpenInParse: (DownloadEntry, Boolean) -> Unit,
     onEnqueue: (item: MediaItem, cap: Int, formatId: String?, audio: AudioOutput?, extension: String) -> Unit,
 ) {
-    val targetEntry = hostState.target ?: return
+    if (targetEntry == null) return
     RedownloadFormatSheet(
         entry = targetEntry,
-        onDismiss = { hostState.target = null },
+        onDismiss = onDismiss,
         onLoadVariants = onLoadVariants,
         onLoadAudio = onLoadAudio,
         onOpenInParse = { preferAudio -> onOpenInParse(targetEntry, preferAudio) },

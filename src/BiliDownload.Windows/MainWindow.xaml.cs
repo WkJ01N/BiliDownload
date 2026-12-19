@@ -29,6 +29,9 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer queueRefreshTimer;
     private readonly TaskbarProgress taskbarProgress;
     private int queueRefreshPending;
+    private long queueRevision;
+    private QueueSummary? queueSummary;
+    private DownloadTaskData[] runningTasks = [];
     private readonly HashSet<Guid> pendingCompletedNavigation = new();
     private long suppressCompletedNavigationUntil;
     private DropPreview? dragPreview;
@@ -134,6 +137,12 @@ public sealed partial class MainWindow : Window
                     PrimaryButtonText = "最小化到托盘", SecondaryButtonText = "退出应用", CloseButtonText = "取消",
                     DefaultButton = ContentDialogButton.Primary };
                 var result = await DialogCoordinator.ShowAsync(dialog);
+                if (exiting) return;
+                if (result == ContentDialogResult.Primary && tray?.IsAvailable != true)
+                {
+                    ShowMessage("托盘图标暂时不可用，窗口已保留。可以稍后重试或选择退出应用。");
+                    return;
+                }
                 if (remember.IsChecked == true && result != ContentDialogResult.None) {
                     try { App.Services.SaveSettings(App.Services.Settings with { CloseBehavior = result == ContentDialogResult.Primary ? "Tray" : "Exit" }); }
                     catch { ShowMessage("关闭偏好保存失败，下次仍会询问。"); }
@@ -184,12 +193,23 @@ public sealed partial class MainWindow : Window
     private void RefreshQueue()
     {
         if (Interlocked.CompareExchange(ref queueRefreshPending, 0, 1) < 0) return;
-        var tasks = App.Services.Queue.Snapshot();
-        var summary = QueueSummary.From(tasks);
+        var queue = App.Services.Queue;
+        var page = ContentFrame.Content as QueuePage;
+        var viewingQueue = foreground && currentPageIndex == PageIndexForTag("queue");
+        if (queueSummary != null && queue.TryReadProgress(queueRevision, runningTasks))
+        {
+            var progress = queueSummary.WithProgress(runningTasks);
+            taskbarProgress.Update(progress, viewingQueue);
+            if (page is { IsLoaded: true }) page.RefreshProgress(runningTasks, progress);
+            return;
+        }
+        var tasks = queue.Snapshot(out queueRevision);
+        runningTasks = tasks.Where(task => task.State is DownloadState.Downloading or DownloadState.Merging).ToArray();
+        var summary = queueSummary = QueueSummary.From(tasks);
         UpdateBadge(QueueBadge, summary.Running + summary.Waiting);
         UpdateBadge(CompletedBadge, summary.Completed);
-        taskbarProgress.Update(summary, foreground && currentPageIndex == PageIndexForTag("queue"));
-        if (ContentFrame.Content is QueuePage { IsLoaded: true } page) page.RefreshRows(tasks, summary);
+        taskbarProgress.Update(summary, viewingQueue);
+        if (page is { IsLoaded: true }) page.RefreshRows(tasks, summary);
     }
 
     private static void UpdateBadge(InfoBadge badge, int count)
@@ -283,6 +303,7 @@ public sealed partial class MainWindow : Window
     {
         if (exiting) return; exiting = true;
         StopQueueUpdates();
+        DialogCoordinator.DismissForExit();
         WebLoginWindow.CloseAll();
         (ContentFrame.Content as HomePage)?.CancelPending();
         watcher?.Dispose(); watcher = null;
@@ -292,6 +313,7 @@ public sealed partial class MainWindow : Window
 
     public void RestoreWindow()
     {
+        if (exiting) return;
         AppWindow.Show();
         (AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter)?.Restore();
         Activate(); SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
@@ -491,7 +513,8 @@ public sealed partial class MainWindow : Window
                 RestoreWindow();
                 if (activation.Action == "open") continue;
                 try {
-                    var request = activation.Id is { } id ? App.Services.ClipboardRequests.Consume(id) : null;
+                    var request = activation.Id is { } id ? await Task.Run(() => App.Services.ClipboardRequests.Consume(id)) : null;
+                    if (exiting) break;
                     if (request == null) { ShowMessage("此链接提示已处理或已超过 24 小时，请重新复制链接。"); continue; }
                     if (pendingClipboard == request.Id)
                     {
@@ -726,7 +749,15 @@ public sealed partial class MainWindow : Window
     private void InvalidateClipboardChecks()
     {
         ++clipboardRevision;
+        ClearClipboardSuggestion();
         (ContentFrame.Content as SettingsPage)?.SyncClipboardSettings();
+    }
+
+    private void ClearClipboardSuggestion()
+    {
+        lastClipboard = null;
+        pendingClipboard = null;
+        if (ViewClipboardButton.Visibility == Visibility.Visible) HideGlobalNotice(ClipboardNotice, ClipboardNoticeHost);
     }
 
     private void ClipboardChanged()
@@ -753,14 +784,23 @@ public sealed partial class MainWindow : Window
             await Task.Delay(120);
             if (!Current()) return;
             var content = Clipboard.GetContent();
-            if (!content.Contains(StandardDataFormats.Text)) { lastClipboard = null; return; }
+            if (!content.Contains(StandardDataFormats.Text)) { ClearClipboardSuggestion(); return; }
             if (!Current()) return;
             var text = await content.GetTextAsync();
             if (!Current()) return;
-            var links = ClipboardPolicy.Links(text); var signature = string.Join('\n', links);
+            if (text.Length > ClipboardPolicy.MaxAutomaticText) { ClearClipboardSuggestion(); return; }
+            var links = await Task.Run(() => ClipboardPolicy.Links(text));
+            var signature = string.Join('\n', links);
             if (signature == lastClipboard || !Current()) return;
-            if (links.Length == 0) { lastClipboard = null; return; }
-            var request = App.Services.ClipboardRequests.Create(links); pendingClipboard = request.Id;
+            if (links.Length == 0) { ClearClipboardSuggestion(); return; }
+            if (pendingClipboard != null) ClearClipboardSuggestion();
+            var request = await Task.Run(() => App.Services.ClipboardRequests.Create(links));
+            if (!Current())
+            {
+                await Task.Run(() => App.Services.ClipboardRequests.Consume(request.Id));
+                return;
+            }
+            pendingClipboard = request.Id;
             lastClipboard = signature;
             ClipboardNotice.Title = "发现可下载链接";
             ClipboardNotice.Message = "";

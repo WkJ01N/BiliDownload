@@ -156,6 +156,42 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task ProgressTicksReadOnlyWorkersUntilATaskChangesState()
+    {
+        var service = new MeasuredSong();
+        await using var queue = CreateQueue(service);
+        var empty = queue.Snapshot(out var emptyRevision);
+        Assert.Empty(empty);
+        await queue.AddAsync([Song], 320, root.FullName);
+        var report = await service.Started.Task.WaitAsync(Timeout);
+        Assert.False(queue.TryReadProgress(emptyRevision, []));
+        var rows = queue.Snapshot(out var revision).ToArray();
+        var original = Assert.Single(rows);
+        for (var step = 1; step <= 100; step++) report(step / 100d);
+        Assert.True(queue.TryReadProgress(revision, rows));
+        Assert.Equal(85, rows[0].Progress);
+        Assert.NotSame(original, rows[0]);
+        await queue.SetStateAsync(original.Id, DownloadState.Paused).WaitAsync(Timeout);
+        report(0.1);
+        Assert.False(queue.TryReadProgress(revision, rows));
+        Assert.Equal(DownloadState.Paused, Assert.Single(queue.Snapshot()).State);
+        await queue.RemoveAsync(original.Id);
+        Assert.False(queue.TryReadProgress(revision, rows));
+    }
+
+    private sealed class MeasuredSong : INeteaseService
+    {
+        public TaskCompletionSource<Action<double>> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<NeteaseDownload> FetchSongAsync(MediaItem item, int quality, string workDirectory,
+            Action<double>? progress, CancellationToken ct = default)
+        {
+            Started.TrySetResult(progress!);
+            await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Fact]
     public async Task RapidResumeWaitsForOldExecutionAndIgnoresItsLateFailure()
     {
         var service = new DelayedExit();

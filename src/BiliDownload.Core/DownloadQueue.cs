@@ -20,6 +20,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly HttpClient? coverRequests;
     private readonly string cache;
     private readonly object sync = new();
+    // Guarded by sync. Only Report may change a row without invalidating its position and state.
+    private long structureRevision;
     private sealed class TaskContext(DownloadTaskData data)
     {
         public DownloadTaskData Data = data;
@@ -114,7 +116,34 @@ public sealed class DownloadQueue : IAsyncDisposable
         lock (sync) return tasks.Values.Select(t => t.Data).ToArray();
     }
 
-    public IReadOnlyList<DownloadTaskData> Snapshot() => CaptureTasks().OrderByDescending(t => t.CreatedAt).ToArray();
+    public IReadOnlyList<DownloadTaskData> Snapshot() => Snapshot(out _);
+
+    public IReadOnlyList<DownloadTaskData> Snapshot(out long revision)
+    {
+        DownloadTaskData[] captured;
+        lock (sync)
+        {
+            revision = structureRevision;
+            captured = tasks.Values.Select(t => t.Data).ToArray();
+        }
+        return captured.OrderByDescending(t => t.CreatedAt).ToArray();
+    }
+
+    // A UI tick can reuse its ordering and filter membership and read only the running workers.
+    public bool TryReadProgress(long revision, Span<DownloadTaskData> running)
+    {
+        lock (sync)
+        {
+            if (revision != structureRevision) return false;
+            foreach (ref var row in running)
+            {
+                if (!tasks.TryGetValue(row.Id, out var context) || context.Data.State != row.State ||
+                    row.State is not (DownloadState.Downloading or DownloadState.Merging)) return false;
+                row = context.Data;
+            }
+            return true;
+        }
+    }
 
     // Only this FIFO consumer changes durable state. It validates revisions before doing
     // I/O and publishes committed results under sync. Progress samples need no disk write.
@@ -231,6 +260,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 {
                     var context = new TaskContext(data);
                     tasks.Add(data.Id, context);
+                    structureRevision++;
                     Schedule(context);
                 }
                 return true;
@@ -374,6 +404,7 @@ public sealed class DownloadQueue : IAsyncDisposable
 
     private Execution? ChangeStateLocked(DownloadTaskData task)
     {
+        structureRevision++;
         var context = tasks[task.Id];
         context.Revision++;
         context.Data = task;
@@ -386,6 +417,7 @@ public sealed class DownloadQueue : IAsyncDisposable
 
     private Execution? DetachTaskLocked(Guid id)
     {
+        structureRevision++;
         tasks.Remove(id, out var context);
         waitingForAttachments.Remove(id);
         WakeDocuments(id);
@@ -443,6 +475,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             {
                 var context = tasks[id];
                 context.Data = next;
+                structureRevision++;
                 context.Unsaved = !saved;
                 if (next.State is DownloadState.Completed or DownloadState.Failed) WakeDocuments(id);
             }
@@ -758,7 +791,7 @@ public sealed class DownloadQueue : IAsyncDisposable
         HttpRequestException { StatusCode: { } status } => $"网络请求失败（HTTP {(int)status}），请重试。",
         HttpRequestException => "网络请求失败，可稍后重试。",
         _ when IsNetworkFailure(ex) => "下载连接中断，请重试。",
-        IOException or UnauthorizedAccessException => "文件写入失败，请检查空间和目录权限。",
+        IOException or UnauthorizedAccessException => "本地文件写入失败，请检查存储空间和目录权限。",
         _ => "下载失败，请重试或检查源视频是否仍可播放。",
     };
 
@@ -1021,7 +1054,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                     .Select(t => t with { State = DownloadState.Paused, Message = "上次下载已暂停，可继续", Transfer = null }).ToArray();
                 if (paused.Length > 0) await store.SaveBatchAsync(paused);
                 lock (sync)
+                {
+                    structureRevision++;
                     foreach (var item in paused) tasks[item.Id].Data = item;
+                }
                 foreach (var context in tasks.Values.Where(t => t.Unsaved))
                 {
                     try { await store.SaveAsync(context.Data); }

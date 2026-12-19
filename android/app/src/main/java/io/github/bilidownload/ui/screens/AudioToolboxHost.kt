@@ -11,6 +11,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +39,7 @@ import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTonalButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -47,26 +52,30 @@ internal class AudioToolboxActions(
     val editTags: () -> Unit,
 )
 
-private data class AudioBatch(val files: List<Uri>, val unlock: Boolean)
-private data class AudioBatchProgress(val index: Int, val total: Int, val name: String)
+internal class ToolboxState : ViewModel() {
+    var batch by mutableStateOf<AudioBatch?>(null)
+}
+
+internal data class AudioBatchProgress(val index: Int, val total: Int, val name: String)
 
 @Composable
-internal fun rememberAudioToolbox(onTagsSaved: () -> Unit): AudioToolboxActions {
-    val context = LocalContext.current
+internal fun rememberAudioToolbox(state: ToolboxState, onTagsSaved: () -> Unit): AudioToolboxActions {
+    val context = LocalContext.current.applicationContext
     val toolbox = remember(context) { AudioToolbox(context) }
-    var batch by remember { mutableStateOf<AudioBatch?>(null) }
-    var tagFile by remember { mutableStateOf<Uri?>(null) }
+    var tagFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     val unlockPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
-        if (files.isNotEmpty()) batch = AudioBatch(files, unlock = true)
+        if (files.isNotEmpty() && state.batch == null) state.batch = AudioBatch(files, unlock = true)
     }
     val transcodePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
-        if (files.isNotEmpty()) batch = AudioBatch(files, unlock = false)
+        if (files.isNotEmpty() && state.batch == null) state.batch = AudioBatch(files, unlock = false)
     }
     val tagPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file ->
         tagFile = file
     }
 
-    batch?.let { AudioBatchDialog(toolbox, it) { batch = null } }
+    state.batch?.let { batch ->
+        batch.Dialog(toolbox, state.viewModelScope) { if (state.batch === batch && batch.job == null) state.batch = null }
+    }
     tagFile?.let { uri ->
         AudioTagDialog(toolbox, uri, onDismiss = { tagFile = null }, onSaved = {
             tagFile = null
@@ -74,37 +83,37 @@ internal fun rememberAudioToolbox(onTagsSaved: () -> Unit): AudioToolboxActions 
         })
     }
 
-    return AudioToolboxActions(
+    return remember(unlockPicker, transcodePicker, tagPicker) { AudioToolboxActions(
         // Some providers label encrypted formats as application/octet-stream.
         unlock = { unlockPicker.launch(arrayOf("*/*")) },
         transcode = { transcodePicker.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
         editTags = { tagPicker.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
-    )
+    ) }
 }
 
-@Composable
-private fun AudioBatchDialog(toolbox: AudioToolbox, batch: AudioBatch, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var format by remember(batch) { mutableStateOf(if (batch.unlock) LocalAudioFormat.Original else LocalAudioFormat.Mp3_320) }
-    var replayGain by remember(batch) { mutableStateOf(false) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var progress by remember(batch) { mutableStateOf(AudioBatchProgress(0, batch.files.size, "")) }
-    var outcome by remember(batch) { mutableStateOf<LocalAudioUnlock.Outcome?>(null) }
-    var error by remember(batch) { mutableStateOf<String?>(null) }
-    var canceled by remember(batch) { mutableStateOf(false) }
-    val choices = if (batch.unlock) LocalAudioFormat.entries.filter { it != LocalAudioFormat.Wav && it != LocalAudioFormat.Ogg }
+// The job belongs to the Activity's ViewModel and has no reference to a composition or window.
+internal class AudioBatch(val files: List<Uri>, val unlock: Boolean) {
+    var format by mutableStateOf(if (unlock) LocalAudioFormat.Original else LocalAudioFormat.Mp3_320)
+    var replayGain by mutableStateOf(false)
+    var job by mutableStateOf<Job?>(null)
+        private set
+    var progress by mutableStateOf(AudioBatchProgress(0, files.size, ""))
+    var outcome by mutableStateOf<LocalAudioUnlock.Outcome?>(null)
+    var error by mutableStateOf<String?>(null)
+    var canceled by mutableStateOf(false)
+    val choices = if (unlock) LocalAudioFormat.entries.filter { it != LocalAudioFormat.Wav && it != LocalAudioFormat.Ogg }
     else LocalAudioFormat.entries.filter { it != LocalAudioFormat.Original }
-    val running = job != null
 
-    fun start() {
+    fun start(toolbox: AudioToolbox, scope: CoroutineScope) {
         if (job != null) return
         error = null
         canceled = false
-        progress = AudioBatchProgress(0, batch.files.size, "")
+        progress = AudioBatchProgress(0, files.size, "")
         val request = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                outcome = toolbox.process(batch.files, batch.unlock, format, replayGain) { index, total, name ->
-                    scope.launch { progress = AudioBatchProgress(index, total, name) }
+                val current = coroutineContext[Job]
+                outcome = toolbox.process(files, unlock, format, replayGain) { index, total, name ->
+                    scope.launch { if (job === current) progress = AudioBatchProgress(index, total, name) }
                 }
             } catch (e: CancellationException) {
                 canceled = true
@@ -118,6 +127,12 @@ private fun AudioBatchDialog(toolbox: AudioToolbox, batch: AudioBatch, onDismiss
         job = request
         request.start()
     }
+}
+
+@Composable
+private fun AudioBatch.Dialog(toolbox: AudioToolbox, scope: CoroutineScope, onDismiss: () -> Unit) {
+    val batch = this
+    val running = job != null
 
     SaltDialog(
         onDismissRequest = onDismiss,
@@ -160,7 +175,7 @@ private fun AudioBatchDialog(toolbox: AudioToolbox, batch: AudioBatch, onDismiss
         confirmButton = {
             if (!running) {
                 val finished = outcome != null || canceled
-                SaltTextButton(onClick = { if (finished) dismissWithAnimation(onDismiss) else start() }) {
+                SaltTextButton(onClick = { if (finished) dismissWithAnimation(onDismiss) else start(toolbox, scope) }) {
                     Text(if (finished) "完成" else "开始")
                 }
             }
@@ -196,13 +211,20 @@ private fun AudioFormatChooser(format: LocalAudioFormat, choices: List<LocalAudi
     }
 }
 
+private val tagDraftSaver = Saver<String?, String>(save = { it?.takeIf { value -> value.length <= 4096 } }, restore = { it })
+
 @Composable
 private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Unit, onSaved: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var tags by remember(uri) { mutableStateOf<LocalAudioTags?>(null) }
     var snapshot by remember(uri) { mutableStateOf<AudioFileSnapshot?>(null) }
-    var image by remember(uri) { mutableStateOf<Uri?>(null) }
+    var image by rememberSaveable(uri) { mutableStateOf<Uri?>(null) }
+    var editedTitle by rememberSaveable(uri, stateSaver = tagDraftSaver) { mutableStateOf<String?>(null) }
+    var editedArtist by rememberSaveable(uri, stateSaver = tagDraftSaver) { mutableStateOf<String?>(null) }
+    var editedAlbum by rememberSaveable(uri, stateSaver = tagDraftSaver) { mutableStateOf<String?>(null) }
+    var originalLength by rememberSaveable(uri) { mutableStateOf<Long?>(null) }
+    var originalTime by rememberSaveable(uri) { mutableStateOf<Long?>(null) }
     var loading by remember(uri) { mutableStateOf(true) }
     var saving by remember(uri) { mutableStateOf(false) }
     var error by remember(uri) { mutableStateOf<String?>(null) }
@@ -212,8 +234,12 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
     LaunchedEffect(uri) {
         try {
             val edit = toolbox.readTags(uri)
+            originalLength?.let { AudioFileSnapshot(it, originalTime).requireUnchanged(edit.snapshot) }
+            originalLength = edit.snapshot.length
+            originalTime = edit.snapshot.lastModified
             snapshot = edit.snapshot
-            tags = edit.tags
+            tags = edit.tags.copy(title = editedTitle ?: edit.tags.title, artist = editedArtist ?: edit.tags.artist,
+                album = editedAlbum ?: edit.tags.album)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -235,11 +261,11 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 tags?.let { draft ->
-                    OutlinedTextField(draft.title, { tags = draft.copy(title = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.title, { editedTitle = it; tags = draft.copy(title = it) }, Modifier.fillMaxWidth(),
                         label = { Text("标题") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.artist, { tags = draft.copy(artist = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.artist, { editedArtist = it; tags = draft.copy(artist = it) }, Modifier.fillMaxWidth(),
                         label = { Text("歌手") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.album, { tags = draft.copy(album = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.album, { editedAlbum = it; tags = draft.copy(album = it) }, Modifier.fillMaxWidth(),
                         label = { Text("专辑") }, singleLine = true, enabled = !saving)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         preview?.let {

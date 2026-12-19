@@ -172,7 +172,17 @@ internal fun HomeScreen(
     onDownloadSelected: () -> Unit,
 ) {
     var toolboxOpen by remember(isActive) { mutableStateOf(false) }
-    val sortedMedia = remember(media, mode) { media.sortedBy { audioMode(it) } }
+    val sortedMedia = remember(media, mode) {
+        // This is a stable two-way partition. Avoid repeatedly calling audioMode from a comparator.
+        val (audio, other) = media.partition(audioMode)
+        if (audio.isEmpty() || other.isEmpty()) media else other + audio
+    }
+    val hasModeChoice = remember(media) {
+        media.any { it.netease == null && it.externalPlatform?.audioOnly != true && (it.x == null || it.x.audio) }
+    }
+    val hasAudio = remember(media, mode) { media.any(audioMode) }
+    val hasVideo = remember(media, mode) { media.any(videoMode) }
+    val hasNetease = remember(media) { media.any { it.netease != null } }
     val quickStep = when {
         input.isBlank() -> HomeQuickFabStep.Paste
         !loading && canDownload && media.isNotEmpty() && selected.isNotEmpty() &&
@@ -543,14 +553,14 @@ internal fun HomeScreen(
 
                         HomeResultOptions(
                             isActive = isActive,
-                            showModeMenu = media.any { it.netease == null && it.externalPlatform?.audioOnly != true && (it.x == null || it.x.audio) },
-                            showAudioFormat = media.any(audioMode),
+                            showModeMenu = hasModeChoice,
+                            showAudioFormat = hasAudio,
                             mode = mode,
                             mp3 = mp3,
                             bitrate = bitrate,
-                            variants = variants.takeIf { media.any(videoMode) }.orEmpty(),
+                            variants = variants.takeIf { hasVideo }.orEmpty(),
                             sizeLimit = sizeLimit,
-                            neteaseVariants = neteaseQualityOptions.takeIf { media.any { it.netease != null } }.orEmpty(),
+                            neteaseVariants = neteaseQualityOptions.takeIf { hasNetease }.orEmpty(),
                             neteaseQuality = neteaseQuality,
                             neteaseLoggedIn = neteaseLoggedIn,
                             onModeChange = onModeChange,
@@ -564,13 +574,10 @@ internal fun HomeScreen(
                             if (sizeLoading) {
                                 "正在估算选中内容的大小…"
                             } else {
-                                val chosen = media.filter { it.id in selected }
-                                val totals = chosen.map {
+                                val total = MediaSize.selectedLabel(media, selected) {
                                     if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
                                 }
-                                "选中 ${selected.size} 项 · " +
-                                    MediaSize.format(totals.filterNotNull().takeIf { it.isNotEmpty() }?.sum()) +
-                                    if (totals.any { it == null }) "（部分大小未知）" else ""
+                                "选中 ${selected.size} 项 · $total"
                             }
                         }
                         Text(

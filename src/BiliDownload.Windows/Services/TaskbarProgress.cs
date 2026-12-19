@@ -16,6 +16,7 @@ internal sealed partial class TaskbarProgress : IDisposable
     private (State State, ulong Value) target;
     private (State State, ulong Value)? displayed;
     private long lastUpdate;
+    private bool disposed;
 
     public TaskbarProgress(nint window, DispatcherQueue dispatcher)
     {
@@ -27,6 +28,11 @@ internal sealed partial class TaskbarProgress : IDisposable
         failureTimer.IsRepeating = false;
         failureTimer.Interval = TimeSpan.FromSeconds(6);
         failureTimer.Tick += ExpireFailures;
+        Connect();
+    }
+
+    private void Connect()
+    {
         try
         {
             taskbar = (ITaskbarList3)new TaskbarList();
@@ -37,15 +43,16 @@ internal sealed partial class TaskbarProgress : IDisposable
 
     public void Update(QueueSummary summary, bool viewingQueue)
     {
-        if (taskbar == null) return;
+        if (disposed) return;
         // The first snapshot includes restored failures. Only new failures warrant an alert.
-        recentFailures.IntersectWith(summary.Failed);
-        if (!viewingQueue && previousFailures != null)
+        if (!ReferenceEquals(previousFailures, summary.Failed))
         {
-            foreach (var id in summary.Failed)
-                if (!previousFailures.Contains(id) && recentFailures.Add(id)) failureTimer.Start();
+            recentFailures.IntersectWith(summary.Failed);
+            if (!viewingQueue && previousFailures != null)
+                foreach (var id in summary.Failed)
+                    if (!previousFailures.Contains(id) && recentFailures.Add(id)) failureTimer.Start();
+            previousFailures = summary.Failed;
         }
-        previousFailures = summary.Failed;
         if (failureTimer.IsRunning && (viewingQueue || recentFailures.Count == 0)) AcknowledgeFailures();
 
         var state = summary switch
@@ -86,6 +93,9 @@ internal sealed partial class TaskbarProgress : IDisposable
 
     public void Restore()
     {
+        if (disposed) return;
+        Release();
+        Connect();
         displayed = null;
         Apply();
     }
@@ -106,6 +116,8 @@ internal sealed partial class TaskbarProgress : IDisposable
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         updateTimer.Tick -= ApplyPending;
         failureTimer.Tick -= ExpireFailures;
         failureTimer.Stop();

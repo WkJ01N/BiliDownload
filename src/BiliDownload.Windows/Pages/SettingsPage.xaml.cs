@@ -75,7 +75,6 @@ public sealed partial class SettingsPage : Page
         NotificationStatus.Text = App.Services.Notifications.Status;
         ComponentChoice.ItemsSource = App.Services.ComponentPackages;
         ComponentChoice.SelectedIndex = 0;
-        RefreshComponents();
         RefreshYoutubeAccount();
         RefreshNeteaseAccount();
 
@@ -98,6 +97,7 @@ public sealed partial class SettingsPage : Page
             AccountLoginButton.IsEnabled = true;
             NeteaseLoginButton.IsEnabled = NeteaseMoreButton.IsEnabled = true;
             SyncClipboardSettings();
+            RefreshComponents();
             RefreshNeteaseAccount();
             RefreshYoutubeAccount();
             RefreshTheme();
@@ -739,22 +739,40 @@ public sealed partial class SettingsPage : Page
         syncingControls = false;
     }
 
-    private void RefreshComponents()
+    private int componentProbe;
+
+    private async void RefreshComponents()
     {
-        var resolved = App.Services.ResolveFfmpeg();
-        var package = ComponentChoice.SelectedItem as ComponentPackage;
-        if (package != null)
+        var revision = ++componentProbe;
+        if (pageLifetime == null) return;
+        var token = pageLifetime.Token;
+        InstallComponent.IsEnabled = RemoveComponent.IsEnabled = false;
+        if (ComponentChoice.SelectedItem is not ComponentPackage package) return;
+        var youtube = package.Id == "youtube";
+        CheckYoutube.Visibility = youtube ? Visibility.Visible : Visibility.Collapsed;
+        try
         {
-            CheckYoutube.Visibility = package.Id == "youtube" ? Visibility.Visible : Visibility.Collapsed;
-            var installed = App.Services.Components.InstalledPath(package);
-            bool enabled = installed != null && (package.Id == "youtube" ? App.Services.IsYoutubeActive(package) :
+            var (installed, resolved, status) = await Task.Run(() =>
+            {
+                var path = App.Services.Components.InstalledPath(package);
+                var tool = youtube ? "" : App.Services.ResolveFfmpeg();
+                var label = !Path.IsPathFullyQualified(tool) ? "使用系统 FFmpeg" :
+                    File.Exists(tool) ? "FFmpeg 已就绪" : "未找到 FFmpeg";
+                return (path, tool, label);
+            }, token);
+            if (revision != componentProbe || !IsActivePage(token)) return;
+            bool enabled = installed != null && (youtube ? App.Services.IsYoutubeActive(package) :
                 string.Equals(resolved, installed, StringComparison.OrdinalIgnoreCase));
-            ComponentStatus.Text = package.Id == "youtube" ? (enabled ? "下载组件已启用" : installed != null ? "组件已安装，等待启用" : "此版本尚未安装") :
-                Path.IsPathFullyQualified(resolved) ? File.Exists(resolved) ? "FFmpeg 已就绪" : "未找到 FFmpeg" : "使用系统 FFmpeg";
+            ComponentStatus.Text = youtube ? (enabled ? "下载组件已启用" : installed != null ? "组件已安装，等待启用" : "此版本尚未安装") : status;
             InstallComponent.Content = enabled ? "已启用" : installed != null ? "启用组件" : "下载并启用";
             InstallComponent.IsEnabled = componentDownload == null && !enabled;
+            RemoveComponent.IsEnabled = componentDownload == null && installed != null;
         }
-        RemoveComponent.IsEnabled = componentDownload == null && package != null && App.Services.Components.InstalledPath(package) != null;
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (revision == componentProbe && IsActivePage(token)) ComponentStatus.Text = "无法检查组件，请检查安装目录。";
+        }
     }
 
     private void ComponentChoice_Changed(object sender, SelectionChangedEventArgs e)
@@ -952,8 +970,13 @@ public sealed partial class SettingsPage : Page
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "FFmpeg 路径保存失败。", InfoBarSeverity.Error); }
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private bool savingPaths;
+    private async void Save_Click(object sender, RoutedEventArgs e) => await SavePathsAsync();
+
+    private async Task SavePathsAsync()
     {
+        if (savingPaths) return;
+        savingPaths = true;
         try
         {
             var directory = DirectoryBox.Text.Trim();
@@ -962,7 +985,9 @@ public sealed partial class SettingsPage : Page
             if (!Path.IsPathFullyQualified(directory)) throw new BiliException("请填写绝对保存路径。");
             if (ffmpegPath.Length == 0) throw new BiliException("请填写 FFmpeg 程序路径。");
             FileNaming.Validate(template);
-            Directory.CreateDirectory(directory);
+            await Task.Run(() => Directory.CreateDirectory(directory));
+            if (!IsLoaded || App.Main.IsExiting || directory != DirectoryBox.Text.Trim() ||
+                ffmpegPath != FfmpegBox.Text.Trim() || template != NamingTemplate.Text) return;
 
             var settings = App.Services.Settings;
             App.Services.SaveSettings(settings with
@@ -977,7 +1002,8 @@ public sealed partial class SettingsPage : Page
             if (settings.FfmpegPath != ffmpegPath) _ = RefreshBiliDanmakuHintAsync();
             Show("路径与命名设置已保存", InfoBarSeverity.Success);
         }
-        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "设置保存失败，请检查目录是否可写。", InfoBarSeverity.Error); }
+        catch (Exception ex) { if (IsLoaded && !App.Main.IsExiting) Show(ex is BiliException ? ex.Message : "设置保存失败，请检查目录是否可写。", InfoBarSeverity.Error); }
+        finally { savingPaths = false; }
     }
 
     private void Naming_Changed(object sender, TextChangedEventArgs e) => UpdateNamingPreview();

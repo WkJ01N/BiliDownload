@@ -20,8 +20,10 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         App.Services.Settings.EffectiveListDensity != "Compact" && !string.IsNullOrWhiteSpace(PartTitle)
             ? Visibility.Visible
             : Visibility.Collapsed;
-    public double Progress => Data.Progress;
-    public string ProgressText => $"{Math.Clamp((int)Math.Round(Data.Progress), 0, 100)}%";
+    private static double DisplayProgress(double value) => double.IsFinite(value) ? Math.Clamp(Math.Round(value, 2), 0, 100) : 0;
+    private static int Percent(double value) => double.IsFinite(value) ? (int)Math.Clamp(value, 0, 100) : 0;
+    public double Progress => DisplayProgress(Data.Progress);
+    public string ProgressText => $"{Percent(Data.Progress)}%";
     public string TransferText => Data.State == DownloadState.Downloading ? DownloadTelemetry.Format(Data.Transfer) ?? "" : "";
     public Visibility TransferVisibility => TransferText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string Message
@@ -95,7 +97,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     {
         DownloadState.Queued => "等待中",
         DownloadState.Downloading => "下载中",
-        DownloadState.Merging => "合并中",
+        DownloadState.Merging => Data.AudioOutput == null ? "合并中" : "处理中",
         DownloadState.Paused => "已暂停",
         DownloadState.Completed => "已完成",
         DownloadState.Failed => "失败",
@@ -265,20 +267,23 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         Data = value;
         if (previous.State != value.State || previous.FilePath != value.FilePath)
             FileStatus = CompletedFileStatus.Unknown;
-        if ((previous with { Progress = value.Progress, Transfer = value.Transfer }) != value)
+        if ((previous with { Progress = value.Progress, Transfer = value.Transfer, Message = value.Message }) != value)
         {
             PropertyChanged?.Invoke(this, new(null));
             return;
         }
-        if (previous.Progress != value.Progress)
-        {
+        if (previous.Message != value.Message)
+            PropertyChanged?.Invoke(this, new(nameof(Message)));
+        if (DisplayProgress(previous.Progress) != Progress)
             PropertyChanged?.Invoke(this, new(nameof(Progress)));
+        if (Percent(previous.Progress) != Percent(value.Progress))
             PropertyChanged?.Invoke(this, new(nameof(ProgressText)));
-        }
-        if (previous.Transfer != value.Transfer)
+        if (value.State == DownloadState.Downloading && previous.Transfer != value.Transfer)
         {
-            PropertyChanged?.Invoke(this, new(nameof(TransferText)));
-            PropertyChanged?.Invoke(this, new(nameof(TransferVisibility)));
+            var before = DownloadTelemetry.Format(previous.Transfer) ?? "";
+            var after = TransferText;
+            if (before != after) PropertyChanged?.Invoke(this, new(nameof(TransferText)));
+            if ((before.Length == 0) != (after.Length == 0)) PropertyChanged?.Invoke(this, new(nameof(TransferVisibility)));
         }
     }
 

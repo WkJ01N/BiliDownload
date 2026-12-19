@@ -1401,13 +1401,11 @@ fun SaltSegmentedControl(
         }
     }
 
-    // Permanent VSync 2nd-order Spring-Damper physics loop: fast launch, smooth ease-out & gentle Q-bounce settle
+    // A stationary finger needs no VSync. Moving the target wakes the same spring.
     LaunchedEffect(Unit) {
         while (true) {
             snapshotFlow {
-                isPressed ||
-                    isDragging ||
-                    abs(targetPos - pillPos) >= 0.0005f ||
+                abs(targetPos - pillPos) >= 0.0005f ||
                     abs(pillVel) >= 0.002f
             }.first { it }
 
@@ -1437,9 +1435,7 @@ fun SaltSegmentedControl(
                     pillPos = p
                     pillVel = v
 
-                    !isPressed &&
-                        !isDragging &&
-                        abs(targetPos - p) < 0.0005f &&
+                    abs(targetPos - p) < 0.0005f &&
                         abs(v) < 0.002f
                 }
                 if (done) {
@@ -1813,10 +1809,10 @@ fun SaltAnimatedAlertBanner(
 fun SaltEmptyState(
     @DrawableRes iconRes: Int,
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val salt = saltColors()
     SaltCard(modifier = modifier) {
@@ -2083,9 +2079,7 @@ fun SaltFloatingNavBar(
     LaunchedEffect(Unit) {
         while (true) {
             snapshotFlow {
-                isPressed ||
-                    isDragging ||
-                    abs(targetPos - lensPos) >= 0.0005f ||
+                abs(targetPos - lensPos) >= 0.0005f ||
                     abs(lensVel) >= 0.002f ||
                     abs(jellyDeform) >= 0.001f ||
                     abs(jellyVel) >= 0.003f
@@ -2144,8 +2138,7 @@ fun SaltFloatingNavBar(
                     jellyDeform = j
                     jellyVel = jv
 
-                    !activeTouch &&
-                        abs(targetPos - p) < 0.0005f &&
+                    abs(targetPos - p) < 0.0005f &&
                         abs(v) < 0.002f &&
                         abs(j) < 0.001f &&
                         abs(jv) < 0.003f

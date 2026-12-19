@@ -8,26 +8,11 @@ public static class ClipboardPolicy
         settings with { MonitorClipboard = true, ClipboardBehaviorVersion = 1 };
 
     // Clipboard inspection deliberately does not resolve short URLs or call any API.
-    public static string[] Links(string text) => LinkParser.ExtractSupported(text).Where(u => XLink.Parse(u) != null || XLink.IsShort(u) || YoutubeLink.Parse(u) != null ||
-        NeteaseLink.Parse(u) != null || NeteaseLink.IsShort(u) || ExternalMediaLink.Parse(u) != null ||
-        LinkParser.ParseBiliCollection(u) != null ||
-        LinkParser.IsBiliShortHost(u.Host) ||
-        u.AbsolutePath.StartsWith("/video/", StringComparison.OrdinalIgnoreCase) ||
-        u.AbsolutePath.StartsWith("/bangumi/play/", StringComparison.OrdinalIgnoreCase) ||
-        u.AbsolutePath.StartsWith("/bangumi/media/", StringComparison.OrdinalIgnoreCase) ||
-        u.AbsolutePath.StartsWith("/cheese/play/", StringComparison.OrdinalIgnoreCase))
-        .Select(u => {
-            if (NeteaseLink.IsShort(u)) return u.GetLeftPart(UriPartial.Path);
-            if (NeteaseLink.Parse(u) != null) return u.AbsoluteUri;
-            if (XLink.Parse(u) is {} post) return post.Canonical;
-            if (XLink.IsShort(u)) return u.GetLeftPart(UriPartial.Path);
-            if (YoutubeLink.Parse(u) is { } youtube) return youtube.Canonical;
-            if (ExternalMediaLink.Parse(u) is { } external) return external.RequestUrl;
-            if (LinkParser.ParseBiliCollection(u) is { } collection) return collection.Canonical;
-            if (LinkParser.IsBiliShortHost(u.Host)) return u.AbsoluteUri;
-            var page = BiliClient.ParseQuery(u).GetValueOrDefault("p");
-            return "https://www.bilibili.com" + u.AbsolutePath.TrimEnd('/') + (page == null ? "" : "?p=" + Uri.EscapeDataString(page));
-        }).Distinct(StringComparer.Ordinal).ToArray();
+    public const int MaxAutomaticText = 64 * 1024;
+    public static string[] Links(string text) => LinkParser.ExtractSupported(text)
+        .Select(u => ExternalMediaLink.Parse(u)?.RequestUrl ?? LinkParser.ParseBiliCollection(u)?.Canonical ??
+            PortableLinkImport.Normalize(u.AbsoluteUri, allowShort: true))
+        .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
     public static bool ShouldAutoDownload(AppSettings settings, int linkCount, IReadOnlyList<MediaCatalog> catalogs) =>
         settings.AutoDownloadOnNotificationClick && !settings.ExpandRelatedItems && linkCount == 1 && catalogs.Count == 1 &&

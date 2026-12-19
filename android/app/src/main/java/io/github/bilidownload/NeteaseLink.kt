@@ -56,7 +56,12 @@ data class NeteaseLink(
         fun isAllowed(url: String): Boolean = runCatching {
             val uri = URI(url.trim())
             val host = uri.host.orEmpty().lowercase(Locale.ROOT)
-            uri.scheme.orEmpty().lowercase(Locale.ROOT) in listOf("http", "https") && uri.port == -1 &&
+            val defaultPort = when (uri.scheme.orEmpty().lowercase(Locale.ROOT)) {
+                "https" -> 443
+                "http" -> 80
+                else -> return@runCatching false
+            }
+            (uri.port == -1 || uri.port == defaultPort) &&
                 uri.rawUserInfo == null && !uri.rawAuthority.orEmpty().endsWith(':') &&
                 (host == "163cn.tv" || host.endsWith(".163cn.tv") || host == "music.163.com" || host.endsWith(".music.163.com"))
         }.getOrDefault(false)

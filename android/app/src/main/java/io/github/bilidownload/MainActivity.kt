@@ -5,6 +5,7 @@ import android.content.*
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -47,10 +48,10 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.gson.reflect.TypeToken
 import io.github.bilidownload.ui.components.SaltAnimatedAlertBanner
 import io.github.bilidownload.ui.components.LocalFloatingBarHeight
 import io.github.bilidownload.ui.components.SaltBatchActionBar
@@ -64,18 +65,18 @@ import io.github.bilidownload.ui.screens.HomeScreen
 import io.github.bilidownload.ui.screens.PortableImportDialog
 import io.github.bilidownload.ui.screens.QueueScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
-import io.github.bilidownload.ui.screens.RedownloadSheetHostState
 import io.github.bilidownload.ui.screens.SettingsScreen
 import io.github.bilidownload.ui.screens.rememberAudioToolbox
+import io.github.bilidownload.ui.screens.ToolboxState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.UUID
 import kotlin.math.roundToInt
 
 private const val LINKS_PER_IMPORT_BATCH = 100
-private const val MAX_SAVED_PARSE_ITEMS = 200
-private const val MAX_SAVED_TEXT_LENGTH = 64 * 1024
 private const val DEFAULT_NAV_REALTIME_BLUR = true
 private val QUICK_FAB_POSITIONS = setOf("Left", "Center", "Right")
 
@@ -118,6 +119,19 @@ private val savedText = Saver<String?, String>(
     restore = { it },
 )
 
+private val savedDraft = Saver<String, String>(
+    save = { value -> value.takeIf { it.length <= 4096 } },
+    restore = { it },
+)
+
+private val pendingComponentSaver = Saver<Bundle?, Bundle>(
+    save = { request -> request?.takeIf {
+        it.getString("input").orEmpty().length <= MAX_SAVED_TEXT_LENGTH &&
+            (it.getStringArrayList("tasks")?.size ?: 0) <= MAX_SAVED_PARSE_ITEMS
+    } },
+    restore = { it },
+)
+
 // Refreshing the same link also starts a new batch. An older enqueue may still be in flight.
 internal data class HomeResultBatch(val key: String, val revision: Int) {
     fun acceptedKey(current: HomeResultBatch?, result: DownloadActions.BatchResult): String? =
@@ -140,6 +154,37 @@ private val queueFilterSaver = listSaver<QueueFilterState, String>(
         )
     },
 )
+
+private data class FilteredQueue(val rows: List<DownloadEntry>, val ready: Boolean = true)
+
+@Composable
+private fun rememberFilteredQueue(
+    entries: List<DownloadEntry>, query: String, filter: QueueFilterState,
+    states: Map<out String?, CompletedFileState> = emptyMap(),
+): FilteredQueue {
+    if (filter.isDefault && query.isBlank()) return FilteredQueue(entries)
+    if (entries.size < 200) {
+        val search = remember { QueueSearch() }
+        return remember(entries, query, filter, states) { FilteredQueue(search.filter(entries, query, filter, states)) }
+    }
+
+    // A cancelled search may still be normalizing a document. Serialize access to its mutable cache.
+    val search = remember { QueueSearch() }
+    val gate = remember { Mutex() }
+    val request = remember(entries, query, filter, states) { Any() }
+    var result by remember(entries) { mutableStateOf<Pair<Any, List<DownloadEntry>>?>(null) }
+    LaunchedEffect(request) {
+        val rows = withContext(Dispatchers.Default) {
+            gate.withLock {
+                ensureActive()
+                search.filter(entries, query, filter, states)
+            }
+        }
+        result = request to rows
+    }
+    // Retain the current viewport while typing, but never prune selections against an older query.
+    return FilteredQueue(result?.second.orEmpty(), result?.first === request)
+}
 
 // Keep each tab's Compose code in a separate method instead of inlining it into the shared surface.
 @Composable
@@ -166,14 +211,18 @@ class MainActivity : ComponentActivity() {
     private var incoming by mutableIntStateOf(0)
     private var clipboardIncoming by mutableIntStateOf(0)
     private var detectRequested = false
-    private var lastClipboard: String? = null
+    private val homeState by viewModels<HomeUiState>()
+    private val toolboxState by viewModels<ToolboxState>()
+    private var clipboardJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestHighRefreshRate()
-        if (savedInstanceState != null) input = savedInstanceState.getString("input").orEmpty()
-        else acceptIntent(intent)
+        if (savedInstanceState != null) {
+            input = savedInstanceState.getString("input").orEmpty()
+            if (homeState.items == null) homeState.pendingRestore = savedInstanceState.getString("parsedMedia")
+        } else acceptIntent(intent)
         setContent { BiliScreen() }
     }
 
@@ -203,6 +252,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("input", input.takeIf { it.length <= MAX_SAVED_TEXT_LENGTH })
+        outState.putString("parsedMedia", homeState.savedMedia())
         super.onSaveInstanceState(outState)
     }
 
@@ -213,7 +263,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acceptIntent(intent: Intent) {
+        clipboardJob?.cancel()
         if (intent.action == Intent.ACTION_SEND) {
+            homeState.lastSuggestion = null
             input = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             incoming++
         }
@@ -222,21 +274,36 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        clipboardJob?.cancel()
         if (!hasFocus) return
         requestHighRefreshRate()
-        if (detectRequested || getSharedPreferences("settings", MODE_PRIVATE).getBoolean("detect", false)) {
-            detectRequested = false
-            runCatching {
-                val clipboard = getSystemService(ClipboardManager::class.java)
-                val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-                if (text != lastClipboard && Links.supported(text).isNotEmpty()) {
-                    lastClipboard = text
-                    input = text
-                    clipboardIncoming++
-                }
-            }
+        val explicit = detectRequested
+        detectRequested = false
+        val settings = getSharedPreferences("settings", MODE_PRIVATE)
+        if (!explicit && (!settings.getBoolean("detect", false) || input.isNotBlank() && input != homeState.lastSuggestion)) return
+        val before = input
+        val text = clipboardText().firstOrNull().orEmpty()
+        clipboardJob = lifecycleScope.launch {
+            val links = if (!explicit && text.length > MAX_SAVED_TEXT_LENGTH) emptyList()
+                else withContext(Dispatchers.Default) { Links.clipboardLinks(text) }
+            if (!hasWindowFocus() || input != before || !explicit && !settings.getBoolean("detect", false)) return@launch
+            if (!explicit && links == homeState.clipboardSignature) return@launch
+            homeState.clipboardSignature = links
+            if (links.isEmpty()) return@launch
+            input = links.joinToString("\n")
+            homeState.lastSuggestion = input
+            clipboardIncoming++
         }
     }
+
+    // coerceToText may synchronously open a document through a remote content provider.
+    private fun clipboardText(): List<String> = runCatching {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip ?: return emptyList()
+        (0 until clip.itemCount).mapNotNull { index ->
+            val item = clip.getItemAt(index)
+            item.text?.toString() ?: item.uri?.takeIf { it.scheme == "https" || it.scheme == "http" }?.toString()
+        }
+    }.getOrDefault(emptyList())
 
     @Composable
     private fun BiliScreen() {
@@ -330,7 +397,7 @@ class MainActivity : ComponentActivity() {
             val netease = BiliApplication.netease
             val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
             var searchMode by rememberSaveable { mutableStateOf(false) }
-            var searchInput by rememberSaveable { mutableStateOf("") }
+            var searchInput by rememberSaveable(stateSaver = savedDraft) { mutableStateOf("") }
             var searchKind by rememberSaveable { mutableStateOf(NeteaseSearchKind.Song) }
             var searchSubmitted by remember { mutableStateOf(false) }
             var searchFinished by remember { mutableStateOf(false) }
@@ -361,12 +428,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var pendingComponent by rememberSaveable { mutableStateOf<Bundle?>(null) }
+            var pendingComponent by rememberSaveable(stateSaver = pendingComponentSaver) { mutableStateOf<Bundle?>(null) }
             var exitingComponentDialog by remember { mutableStateOf<Pair<Bundle, ComponentState>?>(null) }
             fun requestComponent(operation: String, taskId: String? = null, preferAudio: Boolean = false) {
                 pendingComponent = Bundle().apply {
                     putString("operation", operation)
-                    putString("input", input)
+                    if (operation == "parse" || operation == "details") putString("input", input)
                     putString("task", taskId)
                     putBoolean("audio", preferAudio)
                 }
@@ -375,7 +442,9 @@ class MainActivity : ComponentActivity() {
             var expand by remember { mutableStateOf(prefs.getBoolean("expandRelated", false)) }
             val pagesSaver = listSaver<List<PlaylistPage>, String>(
                 save = { list ->
-                    if (list.size > MAX_SAVED_PARSE_ITEMS) emptyList() else list.map {
+                    if (list.size > MAX_SAVED_PARSE_ITEMS ||
+                        list.sumOf { it.id.length + it.collectionTitle.orEmpty().length } > MAX_SAVED_TEXT_LENGTH
+                    ) emptyList() else list.map {
                         val source = if (it.bili != null) "bili" else it.music.toString()
                         "${it.id}:${it.start}:$source:${it.collectionTitle.orEmpty()}"
                     }
@@ -397,28 +466,29 @@ class MainActivity : ComponentActivity() {
             var backupExportVersion by rememberSaveable { mutableIntStateOf(2) }
             var remainingImportedLinks by remember { mutableStateOf(emptyList<String>()) }
             var importedParseInput by remember { mutableStateOf<String?>(null) }
-            var discardRestoredDetails by remember { mutableStateOf(false) }
-            val mediaSaver = Saver<List<MediaItem>, String>(
-                save = { items ->
-                    when {
-                        searchMode -> null
-                        items.size > MAX_SAVED_PARSE_ITEMS -> ""
-                        else -> BiliApplication.gson.toJson(items).takeIf { it.length <= MAX_SAVED_TEXT_LENGTH }.orEmpty()
+            var media by remember { mutableStateOf(homeState.items.orEmpty()) }
+            var restoringMedia by remember { mutableStateOf(homeState.pendingRestore != null) }
+            LaunchedEffect(media, searchMode) {
+                val items = media
+                if (!searchMode && items === homeState.encodedFor) return@LaunchedEffect
+                homeState.encodedFor = null
+                homeState.encoded = ""
+                if (!searchMode && items.isNotEmpty()) {
+                    val encoded = withContext(Dispatchers.Default) { HomeMediaCodec.encode(BiliApplication.gson, items) }
+                    if (media === items) {
+                        homeState.encoded = encoded
+                        homeState.encodedFor = items
                     }
-                },
-                restore = { json ->
-                    val restored = runCatching {
-                        BiliApplication.gson.fromJson<List<MediaItem>>(json, object : TypeToken<List<MediaItem>>() {}.type)
-                    }.getOrNull()
-                    discardRestoredDetails = restored == null
-                    restored.orEmpty()
-                },
-            )
-            var media by rememberSaveable(stateSaver = mediaSaver) { mutableStateOf(emptyList<MediaItem>()) }
+                }
+            }
             var selected by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
                 save = { if (searchMode || it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
                 restore = { it.toSet() },
-            )) { mutableStateOf(emptySet<String>()) }
+            )) { mutableStateOf(homeState.selection) }
+            SideEffect {
+                homeState.items = if (searchMode) null else media
+                homeState.selection = if (searchMode) emptySet() else selected
+            }
             var mode by rememberSaveable { mutableIntStateOf(0) }
             var mp3 by rememberSaveable { mutableStateOf(false) }
             var bitrate by rememberSaveable { mutableIntStateOf(320) }
@@ -467,11 +537,10 @@ class MainActivity : ComponentActivity() {
             var directory by remember { mutableStateOf(prefs.getString("directory", null)) }
             var namingTemplate by rememberSaveable { mutableStateOf(prefs.getString("filenameTemplate", FileNaming.DEFAULT) ?: FileNaming.DEFAULT) }
             var namingDraft by rememberSaveable { mutableStateOf(namingTemplate) }
-            val customNamesSaver = Saver<String, String>(save = { it.takeIf { text -> text.length <= MAX_SAVED_TEXT_LENGTH } }, restore = { it })
-            var customNamesJson by rememberSaveable(stateSaver = customNamesSaver) { mutableStateOf("{}") }
-            val customNamesMap = remember(customNamesJson) {
-                BiliApplication.gson.fromJson<Map<String, String>>(customNamesJson, object : TypeToken<Map<String, String>>() {}.type) ?: emptyMap()
+            val customNamesSaver = remember {
+                listSaver<Map<String, String>, String>(save = { savedNames(it) }, restore = ::restoredNames)
             }
+            var customNamesMap by rememberSaveable(stateSaver = customNamesSaver) { mutableStateOf(emptyMap()) }
 
             var sizeLoading by remember { mutableStateOf(false) }
             var detailRetry by remember { mutableStateOf(false) }
@@ -489,18 +558,18 @@ class MainActivity : ComponentActivity() {
                 removeRecordOnly = recordOnly
                 removeIds = ids
             }
-            val redownloadHostState = remember { RedownloadSheetHostState() }
+            var redownloadId by rememberSaveable { mutableStateOf<String?>(null) }
             var renameId by rememberSaveable { mutableStateOf<String?>(null) }
-            var renameText by rememberSaveable { mutableStateOf("") }
+            var renameText by rememberSaveable(stateSaver = savedDraft) { mutableStateOf("") }
             var failureKind by rememberSaveable { mutableStateOf<String?>(null) }
             var retryParse by rememberSaveable { mutableStateOf(false) }
-            var savedLastInput by rememberSaveable(stateSaver = savedText) { mutableStateOf(prefs.getString("lastParsedInput", null)) }
+            var savedLastInput by remember { mutableStateOf(prefs.getString("lastParsedInput", null)) }
             var parsedInput by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
             var activeParsedKey by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
-            var downloadedParsedKey by rememberSaveable(stateSaver = savedText) { mutableStateOf<String?>(null) }
+            var downloadedCurrentBatch by rememberSaveable { mutableStateOf(false) }
             var resultRevision by remember { mutableIntStateOf(0) }
             fun resetQuickClose() {
-                downloadedParsedKey = null
+                downloadedCurrentBatch = false
                 resultRevision++
             }
             fun currentLinkBatch(): HomeResultBatch? = activeParsedKey
@@ -513,13 +582,9 @@ class MainActivity : ComponentActivity() {
                     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedCacheEntry>?): Boolean = size > 12
                 }
             }
+            var prepareParseJob by remember { mutableStateOf<Job?>(null) }
             var parseJob by remember { mutableStateOf<Job?>(null) }
             var inFlightParseKey by remember { mutableStateOf<String?>(null) }
-            fun canonicalParseKey(raw: String, expandPlaylist: Boolean): String {
-                val extracted = Links.supported(raw)
-                val body = if (extracted.isNotEmpty()) extracted.joinToString("\n") else raw.trim()
-                return "$expandPlaylist|$body"
-            }
             fun invalidateParseCache() {
                 sessionRevision++
                 parseCache.clear()
@@ -543,8 +608,8 @@ class MainActivity : ComponentActivity() {
             val s3 = rememberLazyListState()
             val listStates = remember(s0, s1, s2, s3) { listOf(s0, s1, s2, s3) }
             val entriesSize by BiliApplication.store.entriesSize.collectAsStateWithLifecycle()
-            val completedIds by BiliApplication.store.completedIds.collectAsStateWithLifecycle()
-            val completedRows by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
+            val loadedCompleted by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
+            val completedRows = loadedCompleted.orEmpty()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
 
             LaunchedEffect(currentTab, autoJumpCompletedOnFinish) {
@@ -557,10 +622,13 @@ class MainActivity : ComponentActivity() {
                     }
                     store.entries.collect { entries ->
                         // Read both signals from the same store emission so the last task cannot race its completion.
-                        val completedNow = entries.asSequence().filter { it.state == "Completed" }.mapTo(HashSet()) { it.id }
-                        val justCompleted = completedNow.any { it !in previousCompletedIds }
-                        previousCompletedIds = completedNow
-                        if (justCompleted && entries.none { QueueTaskStateFilter.Active.accepts(it.state) } &&
+                        val finished = withContext(Dispatchers.Default) {
+                            val completedNow = entries.asSequence().filter { it.state == "Completed" }.mapTo(HashSet()) { it.id }
+                            val justCompleted = completedNow.any { it !in previousCompletedIds }
+                            previousCompletedIds = completedNow
+                            justCompleted && entries.none { QueueTaskStateFilter.Active.accepts(it.state) }
+                        }
+                        if (finished &&
                             autoJumpCompletedOnFinish && currentTab == 1 && lifecycle.currentState == Lifecycle.State.RESUMED
                         ) {
                             navigateToTab(2)
@@ -575,7 +643,10 @@ class MainActivity : ComponentActivity() {
                 if (currentTab == 2) completedFileRevision++
             }
             LaunchedEffect(completedRows) {
-                completedFileStates.keys.retainAll(completedRows.mapTo(HashSet()) { it.uri })
+                if (completedFileStates.isNotEmpty()) {
+                    val remaining = withContext(Dispatchers.Default) { completedRows.mapTo(HashSet()) { it.uri } }
+                    completedFileStates.keys.retainAll(remaining)
+                }
             }
             suspend fun checkCompletedFile(entry: DownloadEntry): CompletedFileState {
                 val status = completedFileProbe.check(entry.uri)
@@ -591,19 +662,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var queueQuery by rememberSaveable { mutableStateOf("") }
-            var completedQuery by rememberSaveable { mutableStateOf("") }
+            var queueQuery by rememberSaveable(stateSaver = savedDraft) { mutableStateOf("") }
+            var completedQuery by rememberSaveable(stateSaver = savedDraft) { mutableStateOf("") }
             var queueFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
             var completedFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
-            val queueSearch = remember { QueueSearch() }
-            val completedSearch = remember { QueueSearch() }
             val completedFileFilter = completedFilter.fileFilter
-            val fileFilterStates = if (completedFileFilter == CompletedFileFilter.All) emptyMap() else completedFileStates.toMap()
-            val visibleCompleted = remember(completedRows, completedQuery, completedFilter, fileFilterStates) {
-                completedSearch.filter(completedRows, completedQuery, completedFilter, fileFilterStates)
+            var probingFiles by remember(completedRows, completedFileFilter, completedFileRevision) {
+                mutableStateOf(completedFileFilter != CompletedFileFilter.All && completedRows.isNotEmpty())
             }
+            // A batch of file checks should not relaunch a full-history search after every 12 files.
+            val fileFilterStates = when {
+                completedFileFilter == CompletedFileFilter.All -> emptyMap()
+                probingFiles -> remember(completedRows, completedFileRevision) { completedFileStates.toMap() }
+                else -> completedFileStates.toMap()
+            }
+            val completedMatches = rememberFilteredQueue(completedRows, completedQuery, completedFilter, fileFilterStates)
+            val visibleCompleted = completedMatches.rows
+            val selectionReady = loadedCompleted != null && completedMatches.ready && !probingFiles
             LaunchedEffect(currentTab, completedRows, completedFileFilter, completedFileRevision) {
-                if (currentTab != 2 || completedFileFilter == CompletedFileFilter.All) return@LaunchedEffect
+                if (currentTab != 2 || !probingFiles) return@LaunchedEffect
 
                 // Filter results need statuses for items outside the lazy list's viewport as well.
                 val unchecked = completedRows.asSequence()
@@ -615,25 +692,27 @@ class MainActivity : ComponentActivity() {
                     }
                     completedFileStates.putAll(statuses.toMap())
                 }
+                probingFiles = false
             }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
             var selectedCompleted by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
                 save = { if (it.size > MAX_SAVED_PARSE_ITEMS) emptyList() else it.toList() },
                 restore = { it.toSet() },
-            )) { mutableStateOf(emptySet()) }
+            )) { mutableStateOf(homeState.completedSelection) }
+            SideEffect { homeState.completedSelection = selectedCompleted }
 
             fun exitCompletedSelection() {
                 completedSelectionMode = false
                 selectedCompleted = emptySet()
             }
 
-            LaunchedEffect(currentTab, completedIds, visibleCompleted) {
-                val visibleIds = visibleCompleted.mapTo(HashSet()) { it.id }
-                selectedCompleted = selectedCompleted.intersect(completedIds).intersect(visibleIds)
-                if (currentTab != 2 || completedIds.isEmpty()) {
-                    completedSelectionMode = false
-                    if (completedIds.isEmpty()) selectedCompleted = emptySet()
+            LaunchedEffect(currentTab, completedRows, visibleCompleted, selectionReady) {
+                if (currentTab != 2) completedSelectionMode = false
+                if (!selectionReady) return@LaunchedEffect
+                if (completedRows.isEmpty()) exitCompletedSelection()
+                else if (selectedCompleted.isNotEmpty()) {
+                    selectedCompleted = retainVisibleSelection(selectedCompleted, visibleCompleted)
                 }
             }
 
@@ -693,7 +772,7 @@ class MainActivity : ComponentActivity() {
                 neteaseCookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
             }
 
-            val localAudio = rememberAudioToolbox {
+            val localAudio = rememberAudioToolbox(toolboxState) {
                 message = "音频标签已保存。"
                 messageIsError = false
             }
@@ -724,13 +803,13 @@ class MainActivity : ComponentActivity() {
                 } finally { snapshot.dispose() }
                 if (requests.isEmpty()) return@downloadCommand
                 val result = DownloadActions.enqueue(this@MainActivity, requests)
-                homeBatch?.acceptedKey(currentLinkBatch(), result)?.let { downloadedParsedKey = it }
+                if (homeBatch?.acceptedKey(currentLinkBatch(), result) != null) downloadedCurrentBatch = true
                 if (result.added > 0) onAddedToDownloadQueue()
                 if (result.failed > 0) {
                     message = "有 ${result.failed} 个任务未能启动，请重试。"
                     messageIsError = true
                 } else if (result.added == 0) {
-                    message = "所选任务已在队列中"
+                    message = "所选任务已在下载队列中。"
                     messageIsError = false
                 }
             }
@@ -756,21 +835,24 @@ class MainActivity : ComponentActivity() {
 
             fun applyQueueBatch(action: QueueBatchAction, ids: Set<String>? = null) {
                 if (queueBatchInProgress) return
-                val targets = action.targets(BiliApplication.store.entries.value, ids)
-                if (targets.isEmpty()) return
-                val targetIds = targets.mapTo(HashSet()) { it.id }
-                val restarts = action == QueueBatchAction.Continue || action == QueueBatchAction.Retry
-                if (restarts && !components.state.value.ready && targets.any { it.item.requiresMediaComponent }) {
-                    pendingComponent = Bundle().apply {
-                        putString("operation", "queue_batch")
-                        putString("action", action.name)
-                        putStringArrayList("tasks", ArrayList(targetIds))
-                    }
-                    return
-                }
+                val rows = BiliApplication.store.entries.value
                 queueBatchInProgress = true
                 scope.launch {
                     try {
+                        val (targetIds, needsComponent) = withContext(Dispatchers.Default) {
+                            val targets = action.targets(rows, ids)
+                            val restarts = action == QueueBatchAction.Continue || action == QueueBatchAction.Retry
+                            targets.mapTo(HashSet()) { it.id } to (restarts && targets.any { it.item.requiresMediaComponent })
+                        }
+                        if (targetIds.isEmpty()) return@launch
+                        if (needsComponent && !components.state.value.ready) {
+                            pendingComponent = Bundle().apply {
+                                putString("operation", "queue_batch")
+                                putString("action", action.name)
+                                putStringArrayList("tasks", ArrayList(targetIds))
+                            }
+                            return@launch
+                        }
                         val unscheduled = DownloadActions.applyBatch(this@MainActivity, action, targetIds)
                         if (unscheduled > 0) {
                             message = "有 $unscheduled 个任务未能启动，请重试。"
@@ -779,7 +861,7 @@ class MainActivity : ComponentActivity() {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        message = "批量操作失败，请重试。"
+                        message = "批量操作未能完成，请重试。"
                         messageIsError = true
                     } finally {
                         queueBatchInProgress = false
@@ -832,6 +914,7 @@ class MainActivity : ComponentActivity() {
 
             fun resetHomeResults() {
                 resetQuickClose()
+                prepareParseJob?.cancel()
                 parseJob?.cancel()
                 parseJob = null
                 inFlightParseKey = null
@@ -839,7 +922,7 @@ class MainActivity : ComponentActivity() {
                 message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
                 media = emptyList(); selected = emptySet(); pages = emptyList()
                 parsedInput = null; activeParsedKey = null
-                gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null; trackIds = Bundle()
+                gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null; trackIds = Bundle()
                 audioCache.clear(); sizeCache.clear()
                 searchSubmitted = false
                 searchFinished = false
@@ -857,13 +940,21 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                // Android restores smaller parsed results from saved state. Large batches can be parsed again from the last link input.
-                if (discardRestoredDetails) {
+                val pending = homeState.pendingRestore ?: return@LaunchedEffect
+                val restored = withContext(Dispatchers.Default) { HomeMediaCodec.decode(BiliApplication.gson, pending) }
+                homeState.pendingRestore = null
+                restoringMedia = false
+                if (searchMode || loading || resultRevision != 0 || media.isNotEmpty() || incoming > 0) return@LaunchedEffect
+                if (restored != null) {
+                    homeState.encodedFor = restored
+                    homeState.encoded = pending
+                    media = restored
+                } else {
                     resetQuickClose()
                     pages = emptyList()
                     selected = emptySet()
                     gifIds = emptySet()
-                    customNamesJson = "{}"
+                    customNamesMap = emptyMap()
                     trackIds = Bundle()
                     activeParsedKey = null
                 }
@@ -950,7 +1041,7 @@ class MainActivity : ComponentActivity() {
                 showSearchSongs(emptyList())
                 audioCache.clear()
                 trackIds = Bundle()
-                customNamesJson = "{}"
+                customNamesMap = emptyMap()
                 message = ""; messageIsError = false; failureKind = null; detailRetry = false
             }
 
@@ -965,12 +1056,19 @@ class MainActivity : ComponentActivity() {
                 scope.launch { s0.animateScrollToItem(0) }
             }
 
-            fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
-                switchSearchMode(false)
-                val requestInput = if (forceRefresh && input.isBlank()) (parsedInput ?: savedLastInput).orEmpty() else input
-                val links = Links.supported(requestInput)
-                val requestKey = canonicalParseKey(requestInput, expand)
+            fun startParse(request: HomeParseInput, preferAudio: Boolean, forceRefresh: Boolean) {
+                val requestInput = request.text
+                val links = request.links
+                val requestKey = request.key
                 if (loading && !forceRefresh && inFlightParseKey == requestKey) return
+
+                suspend fun stillCurrent(): Boolean {
+                    if (expand != request.expand) return false
+                    val edited = input
+                    if (edited == requestInput) return true
+                    val key = withContext(Dispatchers.Default) { HomeParseInput(edited, request.expand).key }
+                    return input == edited && expand == request.expand && key == requestKey
+                }
 
                 val nowMs = System.currentTimeMillis()
                 val ttlMs = 10 * 60_000L
@@ -995,7 +1093,7 @@ class MainActivity : ComponentActivity() {
                         resetQuickClose()
                         parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
                         message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
-                        gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null
+                        gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null
                         sizeCache.clear(); sizeCache.putAll(cached.variants)
                         audioCache.clear(); audioCache.putAll(cached.audio)
                         mode = if (preferAudio) 2 else if (cached.items.all { it.music }) 2 else if (cached.items.none { it.music }) 1 else 0
@@ -1029,20 +1127,16 @@ class MainActivity : ComponentActivity() {
                 val previousPages = pages.takeIf { sameInput }.orEmpty()
                 inFlightParseKey = requestKey
                 loading = true
-                var currentJob: Job? = null
-                currentJob = scope.launch {
+                val currentJob = scope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        val needsComponent = links.any {
-                            YoutubeLink.parse(it) != null || XLink.parse(it) != null || XLink.short(it) || BridgeLink.parse(it) != null
-                        }
-                        if (needsComponent && !components.state.first { !it.checking }.ready) {
-                            if (canonicalParseKey(input, expand) == requestKey) requestComponent("parse", preferAudio = preferAudio)
+                        if (request.needsComponent && !components.state.first { !it.checking }.ready) {
+                            if (stillCurrent()) requestComponent("parse", preferAudio = preferAudio)
                             return@launch
                         }
                         message = ""; messageIsError = false; failureKind = null; retryParse = false
                         if (!sameInput) {
                             pages = emptyList(); media = emptyList(); selected = emptySet()
-                            gifIds = emptySet(); customNamesJson = "{}"; preferredCap = null
+                            gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null
                             sizeCache.clear(); audioCache.clear()
                         }
                         suspend fun resolveLink(url: String): YoutubeCatalog {
@@ -1052,9 +1146,9 @@ class MainActivity : ComponentActivity() {
                                 YoutubeCatalog(catalog.items, catalog.target, variants = catalog.variants, audio = catalog.audio)
                             } else if (XLink.short(url) || XLink.parse(url) != null) youtube.xPost(XLink.parse(url) ?: XLink.expand(url))
                             else YoutubeLink.parse(url)?.let { link ->
-                                val catalog = youtube.resolve(link, expand)
+                                val catalog = youtube.resolve(link, request.expand)
                                 val listId = link.playlist
-                                if (listId == null || link.video != null && !expand) catalog
+                                if (listId == null || link.video != null && !request.expand) catalog
                                 else {
                                     val retained = previousItems.filter { it.playlistId == listId && it.music == link.music }
                                     val indexedIds = retained.mapTo(mutableSetOf()) { it.id }
@@ -1074,24 +1168,29 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         val partial = requestInput == importedParseInput
-                        val results = links.mapMetadata { url ->
-                            try {
-                                val catalog = resolveLink(url)
-                                if (partial && catalog.items.isEmpty() && catalog.more == null) {
-                                    throw BiliException("链接指定的条目已不可用。")
+                        val results = withContext(Dispatchers.Default) {
+                            links.mapMetadata { url ->
+                                try {
+                                    val catalog = resolveLink(url)
+                                    if (partial && catalog.items.isEmpty() && catalog.more == null) {
+                                        throw BiliException("链接指定的条目已不可用。")
+                                    }
+                                    Result.success(catalog)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (!partial) throw e
+                                    Result.failure(e)
                                 }
-                                Result.success(catalog)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                if (!partial) throw e
-                                Result.failure(e)
                             }
                         }
                         val catalogs = results.mapNotNull { it.getOrNull() }
                         if (catalogs.isEmpty()) results.firstOrNull()?.getOrThrow()
-                        if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
-                        val resolved = catalogs.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.music }
+                        val resolved = withContext(Dispatchers.Default) {
+                            val (music, other) = catalogs.flatMap { it.items }.distinctBy { it.id }.partition { it.music }
+                            other + music
+                        }
+                        if (!forceRefresh && input.isNotBlank() && !stillCurrent()) return@launch
                         if (resolved.isEmpty() && catalogs.none { it.more != null }) throw BiliException("没有找到可下载的内容。")
                         if (forceRefresh || !sameInput) {
                             sizeCache.clear(); audioCache.clear()
@@ -1140,7 +1239,7 @@ class MainActivity : ComponentActivity() {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (!forceRefresh && input.isNotBlank() && canonicalParseKey(input, expand) != requestKey) return@launch
+                        if (!forceRefresh && input.isNotBlank() && !stillCurrent()) return@launch
                         failureKind = (e as? BiliException)?.kind?.name
                         if (!components.state.value.ready && failureKind in listOf("YoutubeComponent", "XComponent")) {
                             requestComponent("parse", preferAudio = preferAudio)
@@ -1150,7 +1249,7 @@ class MainActivity : ComponentActivity() {
                             message = if (e is BiliException) e.message.orEmpty() else "解析失败，请检查网络后重试。"
                         }
                     } finally {
-                        if (parseJob === currentJob) {
+                        if (parseJob === coroutineContext[Job]) {
                             parseJob = null
                             inFlightParseKey = null
                             loading = false
@@ -1158,6 +1257,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 parseJob = currentJob
+                currentJob.start()
+            }
+
+            fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
+                switchSearchMode(false)
+                val before = input
+                val text = if (forceRefresh && before.isBlank()) (parsedInput ?: savedLastInput).orEmpty() else before
+                val expandPlaylist = expand
+                prepareParseJob?.cancel()
+                prepareParseJob = scope.launch {
+                    val request = withContext(Dispatchers.Default) { HomeParseInput(text, expandPlaylist) }
+                    if (!searchMode && input == before && expand == expandPlaylist) startParse(request, preferAudio, forceRefresh)
+                }
             }
 
             fun parseImportedBatch(links: List<String>) {
@@ -1329,14 +1441,20 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            LaunchedEffect(componentState.ready, pendingComponent) {
+            LaunchedEffect(componentState.ready, pendingComponent, restoringMedia, loadedCompleted != null) {
                 val pending = pendingComponent ?: return@LaunchedEffect
                 if (!componentState.ready) return@LaunchedEffect
+                if (pending.getString("operation") == "details" && restoringMedia) return@LaunchedEffect
+                if (pending.getString("operation") == "queue_batch" && loadedCompleted == null) return@LaunchedEffect
+                val pendingEntry = pending.getString("task")?.let { id ->
+                    withContext(Dispatchers.IO) { BiliApplication.store.get(id) }
+                }
+                if (pending !== pendingComponent) return@LaunchedEffect
                 pendingComponent = null
                 when (pending.getString("operation")) {
-                    "task" -> pending.getString("task")?.let(BiliApplication.store::get)
+                    "task" -> pendingEntry
                         ?.takeIf { it.state == "Failed" || it.state == "Paused" }?.let(::retryTask)
-                    "redownload" -> pending.getString("task")?.let(BiliApplication.store::get)?.let(::redownloadCompleted)
+                    "redownload" -> pendingEntry?.takeIf { it.state == "Completed" }?.let(::redownloadCompleted)
                     "queue_batch" -> {
                         val action = QueueBatchAction.entries.firstOrNull { it.name == pending.getString("action") }
                         val ids = pending.getStringArrayList("tasks")?.toSet()
@@ -1446,7 +1564,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (confirmClearCompleted) {
+            if (confirmClearCompleted && loadedCompleted != null) {
                 val recordIds = remember(completedRows) { completedRows.mapTo(HashSet()) { it.id } }
                 var reviewedIds by remember { mutableStateOf<Set<String>?>(null) }
                 val clearStep = updateTransition(reviewedIds?.takeIf { it == recordIds }, label = "clearCompletedStep")
@@ -1500,7 +1618,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            if (removeIds.isNotEmpty()) {
+            if (removeIds.isNotEmpty() && loadedCompleted != null) {
                 data class RemovalReview(val completedIds: Set<String>, val localFiles: Map<String, String>)
 
                 val targetIds = removeIds
@@ -1639,7 +1757,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            renameId?.let { id ->
+            renameId?.takeUnless { restoringMedia }?.let { id ->
                 val targetItem = media.firstOrNull { it.id == id }
                 if (targetItem == null) {
                     LaunchedEffect(id) { renameId = null }
@@ -1649,7 +1767,7 @@ class MainActivity : ComponentActivity() {
                         val updated = customNamesMap.toMutableMap()
                         if (custom == null) updated.remove(id)
                         else updated[id] = FileNaming.normalize(custom, targetExt).substringBeforeLast('.')
-                        customNamesJson = BiliApplication.gson.toJson(updated)
+                        customNamesMap = updated
                         renameId = null
                     }
                     SaltDialog(
@@ -1684,8 +1802,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val redownloadTarget = remember(redownloadId, completedRows) {
+                redownloadId?.let { id -> completedRows.firstOrNull { it.id == id } }
+            }
+            LaunchedEffect(redownloadId, loadedCompleted) {
+                if (loadedCompleted != null && redownloadTarget == null) redownloadId = null
+            }
             RedownloadSheetHost(
-                hostState = redownloadHostState,
+                targetEntry = redownloadTarget,
+                onDismiss = { redownloadId = null },
                 onLoadVariants = { item ->
                     if (item.netease != null) {
                         NeteaseQuality.variants(item)
@@ -1919,7 +2044,7 @@ class MainActivity : ComponentActivity() {
                                         quickFabEnabled = quickFabEnabled,
                                         quickFabPosition = quickFabPosition,
                                         showQuickClose = !searchMode && media.isNotEmpty() && activeParsedKey != null &&
-                                            downloadedParsedKey == activeParsedKey,
+                                            downloadedCurrentBatch,
                                         onInputChange = { text ->
                                             if (searchMode) {
                                                 if (searchInput != text && searchSubmitted) resetHomeResults()
@@ -2012,28 +2137,20 @@ class MainActivity : ComponentActivity() {
                                         importingLinkFile = importingFile,
                                         remainingImportedLinks = remainingImportedLinks.size,
                                         onParseImportedBatch = { parseImportedBatch(remainingImportedLinks) },
-                                        onPaste = {
-                                            runCatching {
-                                                input = getSystemService(ClipboardManager::class.java)
-                                                    .primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
-                                            }
-                                        },
+                                        onPaste = { clipboardText().firstOrNull()?.let { input = it } },
                                         onQuickPaste = {
-                                            val link = runCatching {
-                                                val clipboard = getSystemService(ClipboardManager::class.java)
-                                                val clip = clipboard?.primaryClip
-                                                if (clip == null) null else (clip.itemCount - 1 downTo 0).firstNotNullOfOrNull { index ->
-                                                    val text = clip.getItemAt(index).coerceToText(this@MainActivity)?.toString().orEmpty()
-                                                    Links.supported(text).lastOrNull()
+                                            val before = input
+                                            val texts = clipboardText()
+                                            clipboardJob?.cancel()
+                                            clipboardJob = scope.launch {
+                                                val link = withContext(Dispatchers.Default) {
+                                                    texts.asReversed().firstNotNullOfOrNull { Links.clipboardLinks(it).lastOrNull() }
                                                 }
-                                            }.getOrNull()
-                                            if (link == null) {
-                                                message = "剪贴板中没有可解析的链接"
+                                                if (input != before || currentTab != 0 || searchMode || loading) return@launch
+                                                message = if (link == null) "剪贴板中没有可解析的链接。" else ""
                                                 messageIsError = false
-                                            } else {
+                                                if (link == null) return@launch
                                                 input = link
-                                                message = ""
-                                                messageIsError = false
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         },
@@ -2073,10 +2190,10 @@ class MainActivity : ComponentActivity() {
                                     val isCompletedTab = activeTab == 2
                                     val scopedEntries = if (isCompletedTab) completedRows
                                         else BiliApplication.store.queueEntries.collectAsStateWithLifecycle().value
-                                    val visible = if (isCompletedTab) visibleCompleted else remember(scopedEntries, queueQuery, queueFilter) {
-                                        queueSearch.filter(scopedEntries, queueQuery, queueFilter)
-                                    }
-                                    val downloadMetrics = if (isCompletedTab) null else
+                                    val visible = if (isCompletedTab) visibleCompleted
+                                        else rememberFilteredQueue(scopedEntries, queueQuery, queueFilter).rows
+                                    val observeProgress = isActive || (isLeaving && transitionRunning)
+                                    val downloadMetrics = if (isCompletedTab || !observeProgress) null else
                                         BiliApplication.engine.downloadMetrics.collectAsStateWithLifecycle()
                                     QueueScreen(
                                         isActive = isActive,
@@ -2085,7 +2202,8 @@ class MainActivity : ComponentActivity() {
                                         listState = listStates[activeTab],
                                         entries = scopedEntries,
                                         visible = visible,
-                                        progressFor = BiliApplication.store::progressFor,
+                                        progressFor = remember { BiliApplication.store::progressFor },
+                                        observeProgress = observeProgress,
                                         query = if (isCompletedTab) completedQuery else queueQuery,
                                         filter = if (isCompletedTab) completedFilter else queueFilter,
                                         onQueryChange = { if (isCompletedTab) completedQuery = it else queueQuery = it },
@@ -2150,7 +2268,7 @@ class MainActivity : ComponentActivity() {
                                             if (!entry.reparseAsAudio && entry.item.externalPlatform != null) mode = 1
                                             parseLinks(preferAudio = entry.reparseAsAudio, forceRefresh = true)
                                         },
-                                        onRedownloadOther = { entry -> redownloadHostState.target = entry },
+                                        onRedownloadOther = { entry -> redownloadId = entry.id },
                                         onRedownload = { redownloadCompleted(it) },
                                         onManageSession = { kind ->
                                             launchLogin(
@@ -2513,7 +2631,9 @@ class MainActivity : ComponentActivity() {
                     ) { modeState ->
                         when (modeState) {
                             "Batch" -> {
-                                val allIds = remember(visibleCompleted) { visibleCompleted.mapTo(HashSet()) { it.id } }
+                                val allIds = remember(visibleCompleted, selectionReady) {
+                                    if (selectionReady) visibleCompleted.mapTo(HashSet()) { it.id } else emptySet()
+                                }
                                 val selectedVisible = remember(selectedCompleted, allIds) { selectedCompleted.intersect(allIds) }
                                 val allSelected = allIds.isNotEmpty() && selectedVisible.size == allIds.size
                                 SaltBatchActionBar(

@@ -789,6 +789,8 @@ public sealed partial class HomePage : Page
         // Capture every choice before the first asynchronous probe. The controls stay editable.
         var selected = Results.SelectedItems.OfType<ResultRow>().Select(r => CaptureDownloadRequest(r.Item)).ToArray();
         if (selected.Length == 0) return;
+        var requestedBatch = resolvedItems;
+        var requestedKey = activeParsedKey;
         var settings = App.Services.Settings;
         preparingDownloads = true;
         LinkModeButton.IsEnabled = SearchModeButton.IsEnabled = false;
@@ -848,7 +850,8 @@ public sealed partial class HomePage : Page
                     task.Format, task.Audio, allowCompletedDuplicate: true,
                     fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null);
             }
-            if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null)
+            if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null &&
+                requestedKey == activeParsedKey && ReferenceEquals(requestedBatch, resolvedItems))
             {
                 downloadedParsedKey = activeParsedKey;
                 RefreshQuickActions();

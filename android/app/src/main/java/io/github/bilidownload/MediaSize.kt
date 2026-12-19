@@ -2,6 +2,19 @@ package io.github.bilidownload
 import org.json.JSONObject
 import java.util.Locale
 object MediaSize {
+    internal fun selectedLabel(items: List<MediaItem>, selected: Set<String>, bytes: (MediaItem) -> Long?): String {
+        var total = 0L
+        var partial = false
+        for (item in items) {
+            if (item.id !in selected) continue
+            val size = bytes(item)
+            if (size == null || size <= 0) partial = true
+            else if (size > Long.MAX_VALUE - total) return format(null)
+            else total += size
+        }
+        return format(total) + if (partial && total > 0) "（部分大小未知）" else ""
+    }
+
     internal fun progressive(parts: List<JSONObject>): Long? {
         var total = 0L
         for (part in parts) {

@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.onStart
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -100,24 +100,14 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         .map { list -> list.filter { it.state != "Completed" } }
         .distinctUntilChanged()
         .stateIn(storeScope, SharingStarted.Eagerly, emptyList())
-    val completedEntries: StateFlow<List<DownloadEntry>> = mutable
-        .map { list -> list.filter { it.state == "Completed" } }
-        .distinctUntilChanged()
-        .stateIn(storeScope, SharingStarted.Eagerly, emptyList())
-    val completedIds: StateFlow<Set<String>> = completedEntries
-        .map { list -> list.mapTo(mutableSetOf()) { it.id } as Set<String> }
-        .distinctUntilChanged()
-        .stateIn(storeScope, SharingStarted.Eagerly, emptySet())
     private var loaded = false
     private val lastPersistedAt = HashMap<String, Long>()
 
-    init {
-        storeScope.launch {
-            synchronized(this@TaskStore) {
-                ensureLoadedLocked()
-            }
-        }
-    }
+    // null means SQLite has not been loaded. An empty list is a confirmed empty history.
+    val completedEntries: StateFlow<List<DownloadEntry>?> = mutable
+        .onStart { ensureLoadedLocked() }
+        .map { list -> list.filter { it.state == "Completed" } }
+        .stateIn(storeScope, SharingStarted.Eagerly, null)
 
     @Synchronized private fun ensureLoadedLocked() {
         if (loaded) return

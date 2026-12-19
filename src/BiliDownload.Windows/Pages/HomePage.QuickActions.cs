@@ -98,7 +98,7 @@ public sealed partial class HomePage
     {
         if (string.IsNullOrWhiteSpace(LinkInput.Text)) return QuickAction.Paste;
         return activeParsedKey != null && activeParsedKey == CanonicalParseKey(LinkInput.Text) &&
-            Results.SelectedItems.OfType<ResultRow>().Any() ? QuickAction.Download : QuickAction.Parse;
+            Results.SelectedItems.Count != 0 ? QuickAction.Download : QuickAction.Parse;
     }
 
     private void RefreshQuickActions()
@@ -170,11 +170,11 @@ public sealed partial class HomePage
         try
         {
             var clipboard = Clipboard.GetContent();
-            var link = clipboard.Contains(StandardDataFormats.Text)
-                ? ClipboardPolicy.Links(await clipboard.GetTextAsync()).LastOrDefault() : null;
+            var text = clipboard.Contains(StandardDataFormats.Text) ? await clipboard.GetTextAsync() : "";
+            var link = text.Length == 0 ? null : await Task.Run(() => ClipboardPolicy.Links(text).LastOrDefault());
             if (link == null && clipboard.Contains(StandardDataFormats.WebLink) &&
                 await clipboard.GetWebLinkAsync() is { IsAbsoluteUri: true } webLink)
-                link = ClipboardPolicy.Links(webLink.AbsoluteUri).LastOrDefault();
+                link = await Task.Run(() => ClipboardPolicy.Links(webLink.AbsoluteUri).LastOrDefault());
             if (!CanUseHomeCommands() || searchMode != wasSearching || LinkInput.Text != previousText) return false;
             if (link == null)
             {

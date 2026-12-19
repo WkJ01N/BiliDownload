@@ -22,6 +22,27 @@ public sealed class ClipboardTests
         Assert.Single(ClipboardPolicy.Links("分享 https://b23.tv/123"));
         Assert.Single(ClipboardPolicy.Links("BV1xx411c7mD"));
     }
+    [Fact] public void ClipboardDeduplicatesShortSharesAndRejectsUnplayablePaths()
+    {
+        Assert.Equal(["https://bili2233.cn/abc"], ClipboardPolicy.Links(
+            "https://bili2233.cn/abc?share=one https://bili2233.cn/abc?share=two"));
+        Assert.Equal(["https://music.163.com/song?id=123"], ClipboardPolicy.Links(
+            "https://music.163.com:443/song?id=123&from=copy https://music.163.com/song?id=123"));
+        Assert.Empty(ClipboardPolicy.Links("https://b23.tv/ https://www.bilibili.com/video/junk https://music.163.com/"));
+        Assert.Equal(["https://www.bilibili.com/video/BV1xx411c7mD"], ClipboardPolicy.Links("bv1xx411c7mD"));
+        const string favorites = "https://space.bilibili.com/100/favlist?fid=501";
+        Assert.Equal([favorites], ClipboardPolicy.Links(favorites));
+    }
+
+    [Fact] public void ClipboardNormalizesSupportedShortLinksInShareOrder()
+    {
+        const string text = "https://b23.tv/Abc?from=copy https://youtu.be/dQw4w9WgXcQ?si=test https://163cn.tv/xyz " +
+            "https://t.co/ABC https://on.soundcloud.com/Ab_CD-0/ https://v.douyin.com/abc12/?region=CN https://www.xhslink.com/a/bCdEfG?share=1";
+        Assert.Equal(["https://b23.tv/Abc", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://163cn.tv/xyz",
+            "https://t.co/ABC", "https://on.soundcloud.com/Ab_CD-0", "https://v.douyin.com/abc12", "https://xhslink.com/a/bCdEfG"],
+            ClipboardPolicy.Links(text));
+    }
+
     [Fact] public void MigrationEnablesMonitoringOnceAndPreservesLaterChoice()
     {
         var old = JsonSerializer.Deserialize<AppSettings>("""{"DownloadDirectory":"D:/Videos","MonitorClipboard":false} """)!;

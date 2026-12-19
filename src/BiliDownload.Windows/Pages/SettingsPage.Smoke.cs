@@ -72,7 +72,7 @@ public sealed partial class SettingsPage
                 throw new InvalidOperationException("The clipboard toggle did not follow a settings change outside the page.");
             var beforeSave = App.Services.Settings;
             NamingTemplate.Text = "{title}-{id}";
-            Save_Click(this, new RoutedEventArgs());
+            await SavePathsAsync();
             if (App.Services.Settings != (beforeSave with { FileNameTemplate = NamingTemplate.Text }))
                 throw new InvalidOperationException("Saving storage did not preserve unrelated settings.");
         }

@@ -29,6 +29,12 @@ public sealed class TrayIcon : IDisposable
     }
     private nint WindowProc(nint hwnd, uint message, nuint wp, nint lp, nuint id, nuint reference)
     {
+        try { HandleMessage(hwnd, message, lp); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Tray callback failed ({0}).", ex.GetType().Name); }
+        return DefSubclassProc(hwnd, message, wp, lp);
+    }
+    private void HandleMessage(nint hwnd, uint message, nint lp)
+    {
         if (!disposed && taskbarButtonCreated != 0 && message == taskbarButtonCreated) TaskbarButtonCreated?.Invoke();
         if (!disposed && message == taskbarCreated)
         {
@@ -46,17 +52,18 @@ public sealed class TrayIcon : IDisposable
             else if ((long)lp == 0x205)
             {
                 var menu = CreatePopupMenu();
+                if (menu == 0) return;
                 try
                 {
                     AppendMenu(menu, 0, 1, "打开 BiliDownload"); AppendMenu(menu, 0, 2, "退出");
                     GetCursorPos(out var point); SetForegroundWindow(hwnd);
                     var command = TrackPopupMenu(menu, 0x102, point.X, point.Y, 0, hwnd, 0);
+                    if (disposed) return;
                     if (command == 1) open(); else if (command == 2) exit();
                 }
                 finally { DestroyMenu(menu); }
             }
         }
-        return DefSubclassProc(hwnd, message, wp, lp);
     }
     public void Dispose()
     {

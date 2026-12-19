@@ -66,22 +66,31 @@ object Links {
     private val biliShortHosts = setOf("b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn", "acg.tv")
     private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili33\\.cn|acg\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     fun isBiliShortHost(host: String?): Boolean = host?.lowercase() in biliShortHosts
-    private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])")
+    private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE)
     internal fun urlCandidates(text: String): Sequence<String> =
         pattern.findAll(text).map { it.value.trimEnd('.', ',', ';', ')', ']', '!', '?') }
     internal fun videoIdCandidates(text: String): Sequence<String> =
-        videoIds.findAll(text).map { "https://www.bilibili.com/video/${it.value}" }
+        videoIds.findAll(text).map {
+            val prefix = if (it.value.startsWith("bv", ignoreCase = true)) "BV" else "av"
+            "https://www.bilibili.com/video/$prefix${it.value.drop(2)}"
+        }
     fun allowed(url: String): Boolean = runCatching {
         val uri = java.net.URI(url); val host = uri.host.orEmpty().lowercase()
-        val defaultPort = when (uri.scheme) {
+        val defaultPort = when (uri.scheme?.lowercase()) {
             "http" -> 80
             "https" -> 443
             else -> return@runCatching false
         }
-        uri.userInfo == null && (uri.port == -1 || uri.port == defaultPort) &&
+        uri.userInfo == null && !uri.rawAuthority.orEmpty().endsWith(':') && (uri.port == -1 || uri.port == defaultPort) &&
             (isBiliShortHost(host) || host == "bilibili.com" || host.endsWith(".bilibili.com"))
     }.getOrDefault(false)
     fun extract(text: String): List<String> = supported(text).filter(::allowed)
+    // Clipboard detection accepts supported content, never a site homepage or an arbitrary path.
+    internal fun clipboardLinks(text: String): List<String> = supported(text).mapNotNull { url ->
+        val favorites = biliCollection(url)?.takeIf { it.kind == BiliCollectionLink.Kind.Favorites && it.owner > 0 }
+        if (favorites != null) "https://space.bilibili.com/${favorites.owner}/favlist?fid=${favorites.id}"
+        else BridgeLink.parse(url)?.requestUrl ?: PortableLinks.canonical(url)
+    }.distinct()
     internal fun biliCollection(url: String): BiliCollectionLink? = BiliCollectionLink.parse(url)
     fun supported(text: String): List<String> {
         val links = linkedMapOf<String, String>()

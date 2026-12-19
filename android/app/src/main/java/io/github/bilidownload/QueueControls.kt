@@ -88,6 +88,11 @@ internal data class QueueFilterState(
     val isDefault: Boolean get() = activeFilterCount == 0
 }
 
+internal fun retainVisibleSelection(selected: Set<String>, visible: List<DownloadEntry>): Set<String> {
+    if (selected.isEmpty()) return emptySet()
+    return visible.asSequence().map { it.id }.filter { it in selected }.toSet()
+}
+
 /** Search documents reuse normalized fields across progress snapshots. */
 internal class QueueSearch {
     private data class Fields(val title: String?, val part: String?, val artist: String?, val track: MusicTags?, val source: MusicTags?,
@@ -120,7 +125,7 @@ internal class QueueSearch {
         return when (filter.sortOrder) {
             QueueSortOrder.Newest -> matches
             QueueSortOrder.Oldest -> matches.asReversed()
-            QueueSortOrder.TitleAsc -> matches.sortedBy { normalized(it.item.title).trim() }
+            QueueSortOrder.TitleAsc -> matches.map { normalized(it.item.title).trim() to it }.sortedBy { it.first }.map { it.second }
         }
     }
 

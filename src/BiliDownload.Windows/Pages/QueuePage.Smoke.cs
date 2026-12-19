@@ -60,7 +60,8 @@ public sealed partial class QueuePage
         {
             pageTasks = [originalTasks[0]];
             var update = originalTasks[0] with { Message = "更新后的测试状态" };
-            if (!TryUpdateProgress([update]) || original.Data.Message != update.Message ||
+            UpdateRow(0, update);
+            if (original.Data.Message != update.Message ||
                 actions.Count != 0 || !ReferenceEquals(rows.Single(), original))
                 throw new InvalidOperationException("A task-only update changed the collection or recreated its row.");
 
@@ -83,6 +84,12 @@ public sealed partial class QueuePage
                 var second = recent with { Progress = 58, Transfer = new(8.2 * 1024 * 1024, null) };
                 var paused = second with { Id = Guid.NewGuid(), State = DownloadState.Paused, Progress = 50 };
                 var summary = QueueSummary.From([originalTasks[0], second, paused]);
+                var advanced = second with { Progress = 88, Transfer = null };
+                var tick = summary.WithProgress([originalTasks[0], advanced]);
+                var expected = QueueSummary.From([originalTasks[0], advanced, paused]);
+                if (tick.Progress != expected.Progress || tick.BytesPerSecond != expected.BytesPerSecond ||
+                    !ReferenceEquals(tick.Failed, summary.Failed))
+                    throw new InvalidOperationException("A progress tick did not preserve the paused contribution or latest transfer.");
                 UpdateSpeed(summary);
                 if (summary.Progress != 50 || summary.Running != 2 || TotalSpeedText.Text != "12.4 MB/s" ||
                     SpeedBadge.Visibility != Visibility.Visible)
@@ -90,6 +97,19 @@ public sealed partial class QueuePage
                 UpdateSpeed(QueueSummary.From([paused, second with { Transfer = new(0, null) }]));
                 if (SpeedBadge.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("An idle transfer retained the speed badge.");
+
+                criteria = originalCriteria with { SortOrder = QueueSortOrder.ProgressDesc };
+                pageTasks = [second, originalTasks[0]];
+                pagePositions[second.Id] = 0;
+                pagePositions[original.Data.Id] = 1;
+                ApplyVisibleRows();
+                var beforeTick = actions.Count;
+                ApplyProgress([advanced, originalTasks[0]]);
+                if (actions.Count != beforeTick || !ReferenceEquals(rows[1], original) || rows[0].Data.Progress != 88)
+                    throw new InvalidOperationException("Progress without a position change disturbed the list.");
+                ApplyProgress([advanced, originalTasks[0] with { Progress = 90 }]);
+                if (!ReferenceEquals(rows[0], original) || !actions.Skip(beforeTick).SequenceEqual([NotifyCollectionChangedAction.Move]))
+                    throw new InvalidOperationException("Crossing another progress value did not move exactly one row.");
             }
 
             if (completed && ActualWidth > 700)
@@ -117,6 +137,8 @@ public sealed partial class QueuePage
             rows.CollectionChanged -= Changed;
             criteria = originalCriteria;
             pageTasks = originalTasks;
+            pagePositions.Clear();
+            for (var i = 0; i < pageTasks.Length; i++) pagePositions[pageTasks[i].Id] = i;
             UpdateSpeed(QueueSummary.From(pageTasks));
             ApplyVisibleRows();
             Tasks.UpdateLayout();
