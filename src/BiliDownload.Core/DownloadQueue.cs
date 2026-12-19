@@ -101,8 +101,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             UpdateLimits(initial.ConcurrentDownloads, initial.TaskSpeedLimitKbPerSecond);
         foreach (var item in store.Load())
         {
-            tasks[item.Id] = new(item.State is DownloadState.Completed or DownloadState.Canceled or DownloadState.Failed ? item :
-                item with { State = DownloadState.Paused, Message = "上次下载已暂停，可继续" });
+            tasks[item.Id] = new(RestoreTask(item));
         }
         writer = Task.Run(async () =>
         {
@@ -115,6 +114,10 @@ public sealed class DownloadQueue : IAsyncDisposable
     {
         lock (sync) return tasks.Values.Select(t => t.Data).ToArray();
     }
+
+    internal static DownloadTaskData RestoreTask(DownloadTaskData item) =>
+        item.State is DownloadState.Completed or DownloadState.Canceled or DownloadState.Failed ? item :
+            item with { State = DownloadState.Paused, Message = "上次下载已暂停，可继续" };
 
     public IReadOnlyList<DownloadTaskData> Snapshot() => Snapshot(out _);
 
@@ -317,6 +320,15 @@ public sealed class DownloadQueue : IAsyncDisposable
             task.AudioOutput?.Track.Id == audio?.Track.Id && task.AudioOutput?.Mp3Kbps == audio?.Mp3Kbps;
     }
 
+    internal static DownloadTaskData? UserTransition(DownloadTaskData task, DownloadState state)
+    {
+        if (task.State is DownloadState.Completed or DownloadState.Canceled) return null;
+        // A queued pause click may arrive after the worker reported a failure.
+        if (state == DownloadState.Paused && !QueueBatch.CanApply(task, QueueBatchAction.PauseAll)) return null;
+        if (state == DownloadState.Queued && task.State is not (DownloadState.Paused or DownloadState.Failed)) return null;
+        return InState(task, state);
+    }
+
     public async Task SetStateAsync(Guid id, DownloadState state)
     {
         using var command = EnterCommand();
@@ -327,10 +339,9 @@ public sealed class DownloadQueue : IAsyncDisposable
             {
                 if (!tasks.TryGetValue(id, out var context)) return default;
                 old = context.Data;
-                if (old.State is DownloadState.Completed or DownloadState.Canceled) return default;
-                if (state == DownloadState.Queued && old.State is not (DownloadState.Paused or DownloadState.Failed)) return default;
             }
-            var data = InState(old, state);
+            var data = UserTransition(old, state);
+            if (data == null) return default;
             await store.SaveAsync(data);
             lock (sync) return (true, ChangeStateLocked(data));
         }).ConfigureAwait(false);
@@ -353,7 +364,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     {
         using var command = EnterCommand();
         var expected = selected?.DistinctBy(task => task.Id).ToDictionary(task => task.Id);
-        var clear = action is QueueBatchAction.ClearCanceled or QueueBatchAction.ClearCompleted;
+        var target = QueueBatch.TargetState(action);
         var affected = await CommitAsync(async () =>
         {
             var eligible = CaptureTasks().Where(task => QueueBatch.CanApply(task, action) && (expected == null ||
@@ -361,7 +372,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 .OrderBy(task => task.CreatedAt).ToArray();
             var changes = new List<(Guid Id, Execution? Running)>(eligible.Length);
             if (eligible.Length == 0) return changes;
-            if (clear)
+            if (target == null)
             {
                 await store.DeleteBatchAsync(eligible.Select(task => task.Id).ToArray());
                 lock (sync)
@@ -369,8 +380,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             }
             else
             {
-                var state = action == QueueBatchAction.PauseAll ? DownloadState.Paused : DownloadState.Queued;
-                var updated = eligible.Select(task => InState(task, state)).ToArray();
+                var updated = eligible.Select(task => InState(task, target.Value)).ToArray();
                 await store.SaveBatchAsync(updated);
                 lock (sync)
                     foreach (var task in updated) changes.Add((task.Id, ChangeStateLocked(task)));
@@ -382,7 +392,7 @@ public sealed class DownloadQueue : IAsyncDisposable
         await Task.WhenAll(affected.Select(change => change.Running).OfType<Execution>()
             .Select(running => running.CancelAsync())).ConfigureAwait(false);
         NotifyChanged();
-        if (clear)
+        if (target == null)
         {
             foreach (var (id, running) in affected)
             {

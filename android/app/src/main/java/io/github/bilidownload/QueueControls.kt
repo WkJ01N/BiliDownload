@@ -166,7 +166,7 @@ internal enum class QueueBatchAction(val label: String) {
 
     fun replacement(entry: DownloadEntry): DownloadEntry? = when (this) {
         Pause -> entry.copy(state = "Paused", message = "已暂停")
-        Continue, Retry -> entry.copy(state = "Queued", message = "等待下载", failureKind = null)
+        Continue, Retry -> entry.queuedAgain()
         ClearCanceled, ClearCompleted -> null
     }
 }

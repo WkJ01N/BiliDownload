@@ -61,7 +61,8 @@ PAGE_SIZE = 40
 RATE_CONTROL_FILE = ".bilidownload-rate"
 PLATFORMS = ("soundcloud", "douyin", "xiaohongshu")
 SHORT_HOSTS = {"soundcloud": "on.soundcloud.com", "douyin": "v.douyin.com", "xiaohongshu": "xhslink.com"}
-SHARE_CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+SHARE_CODE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PLATFORM_MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 XHS_SHARE_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,512}={0,2}")
 
 
@@ -656,7 +657,7 @@ def platform_entry(info, platform, public):
         cover = next((url for thumbnail in reversed(thumbnails)
                       if isinstance(thumbnail, dict) and (url := platform_cover(platform, thumbnail.get("url")))), "")
     identifier = str(info.get("id") or "")
-    if not SHARE_CODE.fullmatch(identifier):
+    if not PLATFORM_MEDIA_ID.fullmatch(identifier):
         raise EngineError("PlatformUnavailable")
     return {"id": identifier, "title": info.get("title") or identifier, "index": 1, "artist": artist,
             "album": info.get("album") or "", "trackTitle": info.get("track") or "", "cover": cover,

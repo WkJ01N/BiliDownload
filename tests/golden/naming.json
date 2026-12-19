@@ -1,0 +1,31 @@
+{
+  "variables": ["name", "title", "part", "index", "bvid", "id", "artist", "album", "platform", "quality", "collection"],
+  "normalize": [
+    {"id": "invalid-chars", "input": "  合集<甲>:a/b\\c|d?e*\"f  ", "extension": ".mp4", "expected": "合集_甲__a_b_c_d_e__f.mp4"},
+    {"id": "extension", "input": " 音轨.MP3 ", "extension": ".mp3", "expected": "音轨.mp3"},
+    {"id": "traversal", "input": "../目录/音轨...   ", "extension": ".flac", "expected": ".._目录_音轨.flac"},
+    {"id": "reserved", "input": "cOn.txt", "extension": ".mkv", "expected": "_cOn.txt.mkv"},
+    {"id": "reserved-spaces", "input": "NUL .txt", "extension": ".mp4", "expected": "_NUL .txt.mp4"},
+    {"id": "superscript", "input": "LPT²", "extension": ".ogg", "expected": "_LPT².ogg"},
+    {"id": "device-near-miss", "input": "COM10", "extension": ".mp4", "expected": "COM10.mp4"},
+    {"id": "empty", "input": " . . . ", "extension": ".mp4", "expected": "video.mp4"},
+    {"id": "control", "input": "头\u0000部\u001f末段", "extension": ".wav", "expected": "头_部_末_段.wav"},
+    {"id": "unicode-cut", "input": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字🎧尾", "extension": ".mp4", "expected": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字🎧.mp4"}
+  ],
+  "render": [
+    {"id": "single", "item": {"title": "独立视频", "part": "正片"}, "template": "{name}", "extension": ".mp4", "expected": "独立视频.mp4"},
+    {"id": "part", "item": {"title": "旅行：春天", "part": " 出发/返程 ", "index": 2, "partCount": 3}, "template": "{name}", "extension": ".mkv", "expected": "旅行：春天 P2 出发_返程.mkv"},
+    {"id": "duplicate-part", "item": {"title": "访谈", "part": "访谈", "index": 3, "partCount": 4}, "template": "{name}", "extension": ".mp4", "expected": "访谈 P3.mp4"},
+    {"id": "bili-variables", "item": {"title": "现场", "part": "开场", "index": 2, "bvid": "BV1xx411c7mD", "collection": "春日"}, "template": "{platform} {collection} {title} {part} #{index} {bvid} {quality}", "quality": 80, "extension": ".mp4", "expected": "B 站 春日 现场 开场 #2 BV1xx411c7mD 1080p.mp4"},
+    {"id": "playlist", "item": {"title": "Encore", "index": 4, "youtube": "dQw4w9WgXcQ", "playlist": "PL1234567890abcdef"}, "template": "{platform} {name} {id} {quality}", "quality": 720, "extension": ".webm", "expected": "YouTube 04 Encore dQw4w9WgXcQ 720p.webm"},
+    {"id": "song", "item": {"title": "单曲", "part": "歌手", "index": 5, "artist": "歌手", "album": "专辑", "netease": 123, "playlist": "ne:album:1"}, "template": "{platform} {name} [{artist}·{album}] {id}", "extension": ".flac", "expected": "网易云 05 歌手 - 单曲 [歌手·专辑] ne_123.flac"},
+    {"id": "track", "item": {"title": "Live", "bridge": "soundcloud", "artist": "音乐人", "album": "EP"}, "template": "{platform} {name} {album}", "extension": ".mp3", "expected": "SoundCloud 音乐人 - Live EP.mp3"},
+    {"id": "douyin", "item": {"title": "街景", "bridge": "douyin"}, "template": "{platform} {title} {quality}", "quality": 720, "extension": ".mp4", "expected": "抖音 街景 720p.mp4"},
+    {"id": "note", "item": {"title": "花园", "bridge": "xiaohongshu"}, "template": "{platform} {name}", "extension": ".mp4", "expected": "小红书 花园.mp4"},
+    {"id": "x-attachment", "item": {"title": "@sample 97531", "part": "图片 2", "handle": "sample", "post": "97531", "index": 2}, "template": "{platform} {name}", "extension": ".png", "expected": "X sample-97531-2.png"},
+    {"id": "same-artist-title", "item": {"title": "同名", "part": "同名", "artist": "同名", "netease": 234}, "template": "{name}", "extension": ".mp3", "expected": "同名.mp3"},
+    {"id": "custom", "item": {"title": "原名"}, "template": "{title}", "custom": "修改?标题.MP4", "extension": ".mp4", "expected": "修改_标题.mp4"},
+    {"id": "literal-token", "item": {"title": "{index} 原文"}, "template": "{title} {title}", "extension": ".mp4", "expected": "{index} 原文 {index} 原文.mp4"}
+  ],
+  "invalidTemplates": ["", "  ", "{other}", "{title", "{title}}", "{}", "{{name}}", "{Title}"]
+}

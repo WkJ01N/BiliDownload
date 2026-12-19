@@ -26,8 +26,13 @@ public static class FileNaming
         string name;
         if (item.Netease is { } song)
         {
-            name = string.IsNullOrWhiteSpace(song.Artist) ? item.Title : $"{song.Artist} - {item.Title}";
+            var performer = string.IsNullOrWhiteSpace(song.Artist) ? part : song.Artist;
+            name = performer.Length == 0 || performer == item.Title.Trim() ? item.Title : $"{performer} - {item.Title}";
             if (item.PlaylistId != null) name = $"{item.Index:D2} {name}";
+        }
+        else if (item.X is { } post)
+        {
+            name = $"{post.Handle}-{post.PostId}" + (post.Markdown == null ? $"-{item.Index}" : "");
         }
         else if (item.ExternalPlatform == BridgePlatform.SoundCloud &&
             PreferTag(audio?.Track.Tags?.Artist, null, item.SourceTags?.Artist) is { Length: > 0 } artist)
@@ -37,7 +42,7 @@ public static class FileNaming
         else
         {
             var numberedPlaylist = item.PlaylistId is { } playlist && !playlist.StartsWith("bili:", StringComparison.Ordinal);
-            name = item.X != null ? $"{item.Title} {part}" : numberedPlaylist ? $"{item.Index:D2} {item.Title}" : item.PartCount > 1 || item.Kind != MediaKind.Video
+            name = numberedPlaylist ? $"{item.Index:D2} {item.Title}" : item.PartCount > 1 || item.Kind != MediaKind.Video
                 ? $"{item.Title} P{item.Index}" + (part.Length == 0 || part == item.Title.Trim() ? "" : " " + part)
                 : item.Title;
         }

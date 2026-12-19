@@ -12,6 +12,7 @@ android {
     compileSdk = 36
     defaultConfig { applicationId = "io.github.bilidownload"; minSdk = 29; targetSdk = 36; versionCode = 20; versionName = "0.5.4"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets["test"].resources.srcDir("../../tests/golden")
     sourceSets["androidTest"].assets.directories.add("build/generated/audioFixtures")
     sourceSets["main"].assets.directories.add(mediaAssets.get().asFile.absolutePath)
     sourceSets["main"].jniLibs.directories.addAll(listOf(runtimeOutput.get().asFile.absolutePath, audioLibraries.asFile.absolutePath))

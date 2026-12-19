@@ -63,6 +63,16 @@ internal fun DownloadEntry.canRemoveAfterStop(expected: DownloadEntry): Boolean 
     return id == expected.id && runGeneration == expected.runGeneration && uri == expected.uri && state == requiredState
 }
 
+internal fun DownloadEntry.restoredAfterRestart(): DownloadEntry =
+    if (QueueTaskStateFilter.Active.accepts(state)) copy(state = "Paused", message = "上次下载已暂停，可继续") else this
+
+internal fun DownloadEntry.stopped(canceled: Boolean): DownloadEntry? = when {
+    state == "Completed" || state == "Canceled" -> null
+    canceled -> copy(state = "Canceled", message = "已取消")
+    QueueBatchAction.Pause.accepts(state) -> QueueBatchAction.Pause.replacement(this)
+    else -> null
+}
+
 internal fun DownloadEntry.queuedAgain() = copy(
     state = "Queued", message = "等待下载", failureKind = null, runGeneration = runGeneration + 1,
     publicationPending = false

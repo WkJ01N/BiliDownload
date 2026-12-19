@@ -1,0 +1,24 @@
+{
+  "signatures": [
+    {"id": "ncm", "head": "4354454e4644414d"},
+    {"id": "kwm", "head": "7965656c696f6e2d6b75776f2d746d65"},
+    {"id": "kwm-zero", "head": "7965656c696f6e2d6b75776f00000000"},
+    {"id": "xm", "head": "69666d74464c4143fefefefe"},
+    {"id": "kgm", "head": "7cd532eb86027f4ba8afa68e0fff9914"},
+    {"id": "vpr", "head": "0528bc96e9e45a4391aabdd07af53631"}
+  ],
+  "routing": [
+    {"id": "uc", "file": "track.UC", "head": "", "expected": true},
+    {"id": "qmc-v1", "file": "track.qmcflac", "head": "", "expected": true},
+    {"id": "qmc-v2", "file": "track.MFLAC", "head": "", "expected": true},
+    {"id": "qmc-v2-ogg", "file": "track.mgg", "head": "", "expected": true},
+    {"id": "qmc-family", "file": "track.qmc999", "head": "", "expected": true},
+    {"id": "qmc-near-miss", "file": "track.notqmc", "head": "", "expected": false},
+    {"id": "suffix", "file": "track.ncm.mp3", "head": "494433", "expected": false},
+    {"id": "ordinary-flac", "file": "normal.flac", "head": "664c6143", "expected": false},
+    {"id": "fake-xm", "file": "ordinary.bin", "head": "69666d74464c4143fe00fefe", "expected": false},
+    {"id": "empty", "file": "ordinary.bin", "head": "", "expected": false},
+    {"id": "kgma", "file": "track.KGMA", "head": "", "expected": true},
+    {"id": "kwm-aac", "file": "track.kwm", "head": "fff1", "expected": true}
+  ]
+}

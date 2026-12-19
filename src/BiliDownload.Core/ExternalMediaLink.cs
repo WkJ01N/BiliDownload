@@ -73,8 +73,10 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
             token = Uri.UnescapeDataString(parts[1]);
             if (!XsecToken().IsMatch(token)) return new(BridgePlatform.Xiaohongshu, canonical);
         }
+        // XsecToken permits only URL-safe characters and trailing padding. Keep the same
+        // request spelling as Android and the bridge while the public URL stays token-free.
         return new(BridgePlatform.Xiaohongshu, canonical, SourceUrl: token == null ? null :
-            canonical + "?xsec_token=" + Uri.EscapeDataString(token));
+            canonical + "?xsec_token=" + token);
     }
 
     [GeneratedRegex(@"\A/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}\z", RegexOptions.CultureInvariant)]

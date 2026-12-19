@@ -1,0 +1,125 @@
+{
+  "documents": [
+    {
+      "schemaVersion": 1,
+      "settings": {
+        "theme": "Dark",
+        "accentColor": "Jade",
+        "listDensity": "Compact",
+        "fileNameTemplate": "{title} - {quality}",
+        "network": {
+          "mode": "System",
+          "proxyAddress": "",
+          "neteaseRealIp": ""
+        },
+        "downloads": {
+          "expandRelatedItems": true,
+          "autoCollectionDirectory": false,
+          "xSortByType": true,
+          "saveNeteaseLyrics": true,
+          "embedNeteaseLyrics": false,
+          "downloadVideoSubtitles": true,
+          "biliDanmaku": "Ass",
+          "concurrentDownloads": 4,
+          "taskSpeedLimitKbPerSecond": 1024
+        }
+      },
+      "links": {
+        "pending": [
+          "https://b23.tv/Ab_12",
+          "https://music.163.com/song?id=123"
+        ],
+        "completed": [
+          "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ]
+      }
+    },
+    {
+      "schemaVersion": 2,
+      "settings": {
+        "theme": "Light",
+        "accentColor": "Dynamic",
+        "listDensity": "Comfortable",
+        "fileNameTemplate": "{name}",
+        "network": {
+          "mode": "Disabled",
+          "proxyAddress": "",
+          "neteaseRealIp": ""
+        },
+        "downloads": {
+          "expandRelatedItems": true,
+          "autoCollectionDirectory": false,
+          "xSortByType": true,
+          "saveNeteaseLyrics": true,
+          "embedNeteaseLyrics": false,
+          "downloadVideoSubtitles": true,
+          "biliDanmaku": "Disabled",
+          "concurrentDownloads": 1,
+          "taskSpeedLimitKbPerSecond": 0
+        },
+        "ui": {
+          "autoJumpToQueueOnDownload": true,
+          "autoJumpToCompletedOnFinish": false,
+          "showSettingDescriptions": false,
+          "showHomeQuickFab": true
+        }
+      },
+      "links": {
+        "pending": [
+          "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
+          "https://www.xiaohongshu.com/explore/675aba98240000000601dede",
+          "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ],
+        "completed": [
+          "https://music.163.com/song?id=123",
+          "https://www.xiaohongshu.com/explore/675aba98240000000601dede"
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {"id": "version", "base": 2, "path": "schemaVersion", "value": 3},
+    {"id": "ui-in-v1", "base": 1, "path": "settings.ui", "value": {"autoJumpToQueueOnDownload": true, "autoJumpToCompletedOnFinish": false, "showSettingDescriptions": false, "showHomeQuickFab": true}},
+    {"id": "no-ui-in-v2", "base": 2, "path": "settings.ui"},
+    {"id": "incomplete-ui", "base": 2, "path": "settings.ui.showHomeQuickFab"},
+    {"id": "unknown-option", "base": 1, "path": "settings.cookie", "value": "synthetic"},
+    {"id": "local-path", "base": 2, "path": "settings.downloadDirectory", "value": "file:///fixture-private"},
+    {"id": "unexpected-property", "base": 1, "path": "links.token", "value": "fixture-private"},
+    {"id": "wrong-boolean", "base": 1, "path": "settings.downloads.expandRelatedItems", "value": 1},
+    {"id": "workers-low", "base": 1, "path": "settings.downloads.concurrentDownloads", "value": 0},
+    {"id": "workers-high", "base": 2, "path": "settings.downloads.concurrentDownloads", "value": 5},
+    {"id": "negative-limit", "base": 2, "path": "settings.downloads.taskSpeedLimitKbPerSecond", "value": -1},
+    {"id": "overflow", "base": 1, "path": "settings.downloads.taskSpeedLimitKbPerSecond", "value": 2147483648},
+    {"id": "unsafe-template", "base": 2, "path": "settings.fileNameTemplate", "value": "token=fixture-private"},
+    {"id": "proxy-credentials", "base": 2, "path": "settings.network.proxyAddress", "value": "http://fixture:secret@proxy.example:8080"},
+    {"id": "link-not-web", "base": 1, "path": "links.completed", "value": ["file:///fixture-private"]},
+    {"id": "unknown-host", "base": 1, "path": "links.pending", "value": ["https://example.org/track"], "nativeOnly": true},
+    {"id": "invalid-variable", "base": 2, "path": "settings.fileNameTemplate", "value": "{unknown}", "nativeOnly": true}
+  ],
+  "importLinks": {
+    "pending": [
+      "https://www.bilibili.com/video/BV1xx411c7mD?p=2&share_source=copy_link",
+      "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
+      "https://www.xiaohongshu.com/explore/675aba98240000000601dede?xsec_token=fixture-private",
+      "https://youtu.be/dQw4w9WgXcQ?si=fixture"
+    ],
+    "completed": [
+      "https://music.163.com:443/#/song?id=123&userid=17",
+      "https://www.xiaohongshu.com/explore/675aba98240000000601dede?xsec_token=fixture-private",
+      "https://music.163.com/song?id=123"
+    ]
+  },
+  "exportTasks": [
+    {"state": "Queued", "url": "https://www.bilibili.com/video/BV1xx411c7mD?p=2&share_source=copy_link"},
+    {"state": "Paused", "url": "https://www.bilibili.com/video/BV1xx411c7mD?p=2"},
+    {"state": "Downloading", "url": "https://www.xiaohongshu.com/explore/675aba98240000000601dede?xsec_token=fixture-private"},
+    {"state": "Merging", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12"},
+    {"state": "Failed", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+    {"state": "Completed", "url": "https://music.163.com:443/#/song?id=123&userid=17"},
+    {"state": "Completed", "url": "https://www.xiaohongshu.com/explore/675aba98240000000601dede"},
+    {"state": "Canceled", "url": "https://www.douyin.com/video/7359099606373231907"},
+    {"state": "Failed", "url": "https://b23.tv/Ab_12"},
+    {"state": "Completed", "url": "file:///fixture-private"}
+  ],
+  "unsafeTemplates": ["Cookie: fixture-private", "Bearer fixture-private", "token=fixture-private", "C:\\fixture-private\\{name}", "/home/fixture-private/{name}"]
+}

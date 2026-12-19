@@ -1,0 +1,22 @@
+{
+  "restart": {
+    "Queued": "Paused",
+    "Downloading": "Paused",
+    "Merging": "Paused",
+    "Paused": "Paused",
+    "Failed": "Failed",
+    "Canceled": "Canceled",
+    "Completed": "Completed"
+  },
+  "stops": {
+    "Paused": ["Queued", "Downloading", "Merging"],
+    "Canceled": ["Queued", "Downloading", "Merging", "Paused", "Failed"]
+  },
+  "actions": [
+    {"id": "PauseAll",       "from": ["Queued", "Downloading", "Merging"], "to": "Paused"},
+    {"id": "ResumeAll",      "from": ["Paused"],                          "to": "Queued"},
+    {"id": "RetryFailed",    "from": ["Failed"],                          "to": "Queued"},
+    {"id": "ClearCanceled",  "from": ["Canceled"],                        "to": null},
+    {"id": "ClearCompleted", "from": ["Completed"],                       "to": null}
+  ]
+}

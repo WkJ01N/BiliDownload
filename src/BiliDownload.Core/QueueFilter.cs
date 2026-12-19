@@ -167,6 +167,15 @@ public enum QueueBatchAction { PauseAll, ResumeAll, RetryFailed, ClearCanceled, 
 
 public static class QueueBatch
 {
+    // A null target removes the record. CanApply first determines whether this action affects a row.
+    internal static DownloadState? TargetState(QueueBatchAction action) => action switch
+    {
+        QueueBatchAction.PauseAll => DownloadState.Paused,
+        QueueBatchAction.ResumeAll or QueueBatchAction.RetryFailed => DownloadState.Queued,
+        QueueBatchAction.ClearCanceled or QueueBatchAction.ClearCompleted => null,
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
+
     public static bool CanApply(DownloadTaskData task, QueueBatchAction action) => action switch
     {
         QueueBatchAction.PauseAll => task.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Merging,

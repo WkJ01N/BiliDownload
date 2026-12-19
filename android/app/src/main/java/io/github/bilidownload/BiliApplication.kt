@@ -119,7 +119,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
                         it.id == cursor.getString(0) && it.item.id.isNotBlank() && it.state.isNotBlank()
                     }
                 }.getOrNull() ?: continue
-                list += if (entry.state in listOf("Queued", "Downloading", "Merging")) entry.copy(state = "Paused", message = "上次下载已暂停，可继续") else entry
+                list += entry.restoredAfterRestart()
             }
         }
         for (saved in journal.pending()) {
@@ -196,9 +196,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
     @Synchronized internal fun pause(id: String, canceled: Boolean, generation: Long?): DownloadEntry? {
         val current = get(id) ?: return null
         if (generation != null && current.runGeneration != generation) return null
-        if (current.state in setOf("Completed", "Canceled") || !canceled && !QueueBatchAction.Pause.accepts(current.state)) return null
-        val next = if (canceled) current.copy(state = "Canceled", message = "已取消")
-            else current.copy(state = "Paused", message = "已暂停")
+        val next = current.stopped(canceled) ?: return null
         put(next)
         return next
     }
@@ -232,10 +230,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
     @Synchronized internal fun applyBatch(action: QueueBatchAction, ids: Set<String>? = null): List<DownloadEntry> {
         ensureLoadedLocked()
         val targets = action.targets(snapshot(), ids)
-        applyBatchLocked(targets.associate { it.id to when (action) {
-            QueueBatchAction.Continue, QueueBatchAction.Retry -> it.queuedAgain()
-            else -> action.replacement(it)
-        } })
+        applyBatchLocked(targets.associate { it.id to action.replacement(it) })
         return targets
     }
 

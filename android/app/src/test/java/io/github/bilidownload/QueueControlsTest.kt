@@ -182,7 +182,7 @@ class QueueControlsTest {
         assertEquals(listOf("Paused"), QueueBatchAction.Continue.targets(rows).map { it.id })
         assertEquals(listOf("Failed"), QueueBatchAction.Retry.targets(rows).map { it.id })
         val failed = rows[4].copy(failureKind = "TrackChanged")
-        assertEquals(failed.copy(state = "Queued", message = "等待下载", failureKind = null),
+        assertEquals(failed.copy(state = "Queued", message = "等待下载", failureKind = null, runGeneration = 1),
             QueueBatchAction.Retry.replacement(failed))
         assertEquals(emptyList<DownloadEntry>(), QueueBatchAction.Retry.targets(rows, setOf("Paused", "Completed")))
         assertEquals(listOf("Canceled"), QueueBatchAction.ClearCanceled.targets(rows).map { it.id })

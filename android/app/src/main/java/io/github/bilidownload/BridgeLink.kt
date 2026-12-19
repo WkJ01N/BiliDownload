@@ -53,7 +53,9 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
                 "v.douyin.com" -> if (shortPath.matches(path))
                     BridgeLink(BridgePlatform.Douyin, "https://v.douyin.com$path", short = true) else null
                 "xiaohongshu.com", "www.xiaohongshu.com" -> redNote.matchEntire(path)?.let {
-                    val tokens = uri.rawQuery.orEmpty().split('&').filter { it.substringBefore('=') == "xsec_token" }
+                    val tokens = uri.rawQuery.orEmpty().split('&').filter {
+                        URLDecoder.decode(it.substringBefore('='), "UTF-8") == "xsec_token"
+                    }
                     val token = tokens.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
                         ?.takeIf(redToken::matches)
                     BridgeLink(BridgePlatform.Xiaohongshu, "https://www.xiaohongshu.com/explore/${it.groupValues[1].lowercase(Locale.ROOT)}",

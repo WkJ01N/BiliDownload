@@ -44,7 +44,7 @@ public sealed class ExternalMediaTests
     public async Task SignedNoteDeduplicatesAndBackupOmitsShareContext()
     {
         var input = Note + "?utm_source=discard&xsec_token=bounded_share_context%3D%3D#fragment";
-        var expected = Note + "?xsec_token=bounded_share_context%3D%3D";
+        var expected = Note + "?xsec_token=bounded_share_context==";
         Assert.Equal([expected], ClipboardPolicy.Links(Note + "\n" + input));
         using var text = new MemoryStream(Encoding.UTF8.GetBytes(Note + "\n" + input));
         Assert.Equal([expected], await PortableLinkImport.ReadAsync(text));
@@ -124,8 +124,8 @@ public sealed class ExternalMediaTests
             requests.Add((json, work));
             return Task.FromResult((json.Str("op") == "fetch" ? fetched : inspection).RootElement.Clone());
         });
-        var source = Note + "?xsec_token=context%3D";
-        var catalog = Assert.Single(await router.ResolveAsync(source + "&tracking=discard"));
+        var source = Note + "?xsec_token=context=";
+        var catalog = Assert.Single(await router.ResolveAsync(Note + "?xsec_token=context%3D&tracking=discard"));
         var item = Assert.Single(catalog.Items);
         Assert.Equal("作者", item.PartTitle);
         Assert.Equal(item.Id, catalog.TargetItemId);
