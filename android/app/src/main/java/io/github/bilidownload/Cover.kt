@@ -71,7 +71,11 @@ internal fun computeCoverSampleSize(
     return sample.toInt()
 }
 
-internal fun coverCacheKey(url: String, decodeSize: CoverDecodeSize): String = "${decodeSize.name}|$url"
+internal fun coverCacheKey(
+    url: String,
+    decodeSize: CoverDecodeSize,
+    quality: CoverQualityPreset = CoverQualityPreset.Balanced,
+): String = "${decodeSize.name}|${quality.key}|$url"
 
 internal fun cachedCoverBytes(url: String, maxBytes: Int): ByteArray? = CoverCache.readCached(url, maxBytes)
 
@@ -131,20 +135,30 @@ private object CoverCache {
         }
     }
 
-    private fun decodeBytes(bytes: ByteArray, decodeSize: CoverDecodeSize): ImageBitmap? {
+    private fun decodeBytes(
+        bytes: ByteArray,
+        decodeSize: CoverDecodeSize,
+        quality: CoverQualityPreset,
+    ): ImageBitmap? {
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val reqWidth = (decodeSize.maxWidthPx * quality.scaleFactor).toInt().coerceAtLeast(120)
+        val reqHeight = (decodeSize.maxHeightPx * quality.scaleFactor).toInt().coerceAtLeast(80)
         val sample = computeCoverSampleSize(
             srcWidth = bounds.outWidth,
             srcHeight = bounds.outHeight,
-            reqWidth = decodeSize.maxWidthPx,
-            reqHeight = decodeSize.maxHeightPx,
+            reqWidth = reqWidth,
+            reqHeight = reqHeight,
         )
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = if (quality == CoverQualityPreset.High) {
+                Bitmap.Config.ARGB_8888
+            } else {
+                Bitmap.Config.RGB_565
+            }
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
     }
@@ -180,8 +194,12 @@ private object CoverCache {
         }
     }.getOrNull()
 
-    suspend fun load(url: String, decodeSize: CoverDecodeSize): ImageBitmap? {
-        val key = coverCacheKey(url, decodeSize)
+    suspend fun load(
+        url: String,
+        decodeSize: CoverDecodeSize,
+        quality: CoverQualityPreset = CoverQualityPreset.Balanced,
+    ): ImageBitmap? {
+        val key = coverCacheKey(url, decodeSize, quality)
         memory.get(key)?.let { return it }
 
         val deferred = inFlight.computeIfAbsent(key) {
@@ -205,7 +223,7 @@ private object CoverCache {
                             }
                         } ?: return@withPermit null
 
-                        decodeBytes(bytes, decodeSize)?.also { decoded ->
+                        decodeBytes(bytes, decodeSize, quality)?.also { decoded ->
                             memory.put(key, decoded)
                         }
                     }
@@ -232,7 +250,10 @@ fun Cover(
     decodeSize: CoverDecodeSize = CoverDecodeSize.Banner,
     notifyBackdrop: Boolean = true,
 ) {
-    val cacheKey = remember(url, decodeSize) { if (url.isBlank()) "" else coverCacheKey(url, decodeSize) }
+    val coverQuality = LocalVisualPerformance.current.coverQuality
+    val cacheKey = remember(url, decodeSize, coverQuality) {
+        if (url.isBlank()) "" else coverCacheKey(url, decodeSize, coverQuality)
+    }
     val initialBitmap = remember(cacheKey) { if (cacheKey.isEmpty()) null else CoverCache.memory.get(cacheKey) }
     var bitmap by remember(cacheKey) { mutableStateOf(initialBitmap) }
     var status by remember(cacheKey) {
@@ -259,7 +280,7 @@ fun Cover(
             return@LaunchedEffect
         }
         status = CoverStatus.Loading
-        val loaded = CoverCache.load(url, decodeSize)
+        val loaded = CoverCache.load(url, decodeSize, coverQuality)
         if (loaded != null) {
             bitmap = loaded
             status = CoverStatus.Loaded

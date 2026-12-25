@@ -2,28 +2,39 @@ package io.github.bilidownload
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import kotlin.math.ceil
 
-/** Settings stored as two independent SharedPreferences integers. */
+/** Settings stored as independent SharedPreferences integers. */
 internal data class DownloadPerformanceSettings(
     val concurrentDownloads: Int = 2,
     val taskSpeedLimitKbPerSecond: Int = 0,
+    val downloadThreadsPerTask: Int = 4,
 ) {
-    fun normalized() = DownloadPerformanceSettings(concurrentDownloads.coerceIn(1, 4), taskSpeedLimitKbPerSecond.coerceAtLeast(0))
+    fun normalized() = DownloadPerformanceSettings(
+        concurrentDownloads.coerceIn(1, 4),
+        taskSpeedLimitKbPerSecond.coerceAtLeast(0),
+        downloadThreadsPerTask.coerceIn(1, 6),
+    )
 
     fun save(putInt: (String, Int) -> Unit) {
         val settings = normalized()
         putInt(CONCURRENT, settings.concurrentDownloads)
         putInt(SPEED_LIMIT, settings.taskSpeedLimitKbPerSecond)
+        putInt(THREADS_PER_TASK, settings.downloadThreadsPerTask)
     }
 
     companion object {
         private const val CONCURRENT = "concurrentDownloads"
         private const val SPEED_LIMIT = "taskSpeedLimitKbPerSecond"
+        private const val THREADS_PER_TASK = "downloadThreadsPerTask"
 
         fun load(getInt: (String, Int) -> Int) = DownloadPerformanceSettings(
-            getInt(CONCURRENT, 2), getInt(SPEED_LIMIT, 0),
+            getInt(CONCURRENT, 2),
+            getInt(SPEED_LIMIT, 0),
+            getInt(THREADS_PER_TASK, 4),
         ).normalized()
     }
 }
@@ -131,6 +142,7 @@ internal class DownloadThrottle(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     private val burstMillis = 250L
+    private val gate = Mutex()
     // Credit is kept in thousandths of a byte so millisecond accounting remains exact.
     private var credit = 0L
     private var lastTick = clock()
@@ -143,22 +155,25 @@ internal class DownloadThrottle(
     }
 
     suspend fun pace(bytes: Int) {
-        var pending = bytes.toLong() * 1000
-        while (pending > 0) {
-            val now = clock()
-            val rate = limitKbPerSecond().toLong() * 1024
-            if (rate != previousRate) {
-                previousRate = rate
-                credit = 0
+        if (limitKbPerSecond() <= 0) return
+        gate.withLock {
+            var pending = bytes.toLong() * 1000
+            while (pending > 0) {
+                val now = clock()
+                val rate = limitKbPerSecond().toLong() * 1024
+                if (rate != previousRate) {
+                    previousRate = rate
+                    credit = 0
+                    lastTick = now
+                }
+                if (rate <= 0) return
+                credit = minOf(rate * burstMillis, credit + (now - lastTick).coerceIn(0, burstMillis) * rate)
                 lastTick = now
+                val available = minOf(credit, pending)
+                credit -= available
+                pending -= available
+                if (pending > 0) sleep(((pending + rate - 1) / rate).coerceIn(1, 100))
             }
-            if (rate <= 0) return
-            credit = minOf(rate * burstMillis, credit + (now - lastTick).coerceIn(0, burstMillis) * rate)
-            lastTick = now
-            val available = minOf(credit, pending)
-            credit -= available
-            pending -= available
-            if (pending > 0) sleep(((pending + rate - 1) / rate).coerceIn(1, 100))
         }
     }
 }

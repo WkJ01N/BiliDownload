@@ -168,8 +168,16 @@ public sealed partial class SettingsPage
             DownloadVideoSubtitlesSwitch.IsOn = settings.DownloadVideoSubtitles;
             BiliDanmakuBox.SelectedValue = Enum.IsDefined(settings.BiliDanmaku)
                 ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled);
+            SyncDanmakuStyleControls(settings.EffectiveDanmakuStyle);
             ConcurrentDownloadsBox.SelectedIndex = settings.ConcurrentDownloads - 1;
+            DownloadThreadsBox.SelectedValue = AppSettings.NormalizeDownloadThreads(settings.DownloadThreadsPerTask).ToString();
             TaskSpeedLimitBox.Value = settings.TaskSpeedLimitKbPerSecond;
+            QuickScrubberStyleBox.SelectedValue = AppSettings.NormalizeQuickScrubberStyle(settings.QuickScrubberStyle);
+            QuickScrubberKeepOpenSwitch.IsOn = settings.QuickScrubberKeepOpen;
+            PreciseSliderStepSwitch.IsOn = settings.PreciseSliderStep;
+            ApplySliderPrecisionSteps(settings.PreciseSliderStep);
+            PerformancePresetBox.SelectedValue = settings.PerformancePreset is "Low" or "High" ? settings.PerformancePreset : "Balanced";
+            ScrubberSoftBlurSwitch.IsOn = settings.ScrubberSoftBlur;
             AutoJumpQueueSwitch.IsOn = settings.AutoJumpToQueueOnDownload;
             AutoJumpCompletedSwitch.IsOn = settings.AutoJumpToCompletedOnFinish;
             SyncInteractionSettings(settings, animateDescriptions: initialized);

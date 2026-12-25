@@ -19,10 +19,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -54,16 +58,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.bilidownload.ui.components.SaltAnimatedAlertBanner
 import io.github.bilidownload.ui.components.LocalFloatingBarHeight
+import io.github.bilidownload.ui.components.LocalScrubberOutsideTouchSignal
 import io.github.bilidownload.ui.components.SaltBatchActionBar
 import io.github.bilidownload.ui.components.SaltCheckbox
 import io.github.bilidownload.ui.components.SaltDialog
 import io.github.bilidownload.ui.components.SaltFloatingNavBar
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
+import io.github.bilidownload.ui.components.ScrubberOutsideTouchSignal
 import io.github.bilidownload.ui.screens.HomeSearchContent
 import io.github.bilidownload.ui.screens.HomeScreen
 import io.github.bilidownload.ui.screens.PortableImportDialog
 import io.github.bilidownload.ui.screens.QueueScreen
+import io.github.bilidownload.ui.screens.RecycleBinScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
 import io.github.bilidownload.ui.screens.SettingsScreen
 import io.github.bilidownload.ui.screens.rememberAudioToolbox
@@ -102,8 +109,7 @@ internal object SubPageAnimationSettings {
         else -> DEFAULT_STYLE
     }
 
-    fun normalizeDurationMs(value: Int): Int =
-        (value.coerceIn(DURATION_RANGE).toFloat() / DURATION_STEP_MS).roundToInt() * DURATION_STEP_MS
+    fun normalizeDurationMs(value: Int): Int = value.coerceIn(DURATION_RANGE)
 
     fun normalizeDamping(value: Float): Float =
         if (value.isNaN()) DEFAULT_DAMPING else (value.coerceIn(DAMPING_RANGE) * 100f).roundToInt() / 100f
@@ -161,23 +167,26 @@ private data class FilteredQueue(val rows: List<DownloadEntry>, val ready: Boole
 private fun rememberFilteredQueue(
     entries: List<DownloadEntry>, query: String, filter: QueueFilterState,
     states: Map<out String?, CompletedFileState> = emptyMap(),
+    sizes: Map<out String?, Long?> = emptyMap(),
 ): FilteredQueue {
     if (filter.isDefault && query.isBlank()) return FilteredQueue(entries)
     if (entries.size < 200) {
         val search = remember { QueueSearch() }
-        return remember(entries, query, filter, states) { FilteredQueue(search.filter(entries, query, filter, states)) }
+        return remember(entries, query, filter, states, sizes) {
+            FilteredQueue(search.filter(entries, query, filter, states, sizes))
+        }
     }
 
     // A cancelled search may still be normalizing a document. Serialize access to its mutable cache.
     val search = remember { QueueSearch() }
     val gate = remember { Mutex() }
-    val request = remember(entries, query, filter, states) { Any() }
+    val request = remember(entries, query, filter, states, sizes) { Any() }
     var result by remember(entries) { mutableStateOf<Pair<Any, List<DownloadEntry>>?>(null) }
     LaunchedEffect(request) {
         val rows = withContext(Dispatchers.Default) {
             gate.withLock {
                 ensureActive()
-                search.filter(entries, query, filter, states)
+                search.filter(entries, query, filter, states, sizes)
             }
         }
         result = request to rows
@@ -336,12 +345,25 @@ class MainActivity : ComponentActivity() {
         var navBounciness by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navBounciness", 0.20f).coerceIn(0f, 1f)) }
         var navLiquidDeform by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navLiquidDeform", 1.15f).coerceIn(0.3f, 2.0f)) }
         var navDockPressScale by rememberSaveable { mutableFloatStateOf(prefs.getFloat("navDockPressScale", 1.04f).coerceIn(1.00f, 1.08f)) }
-        var navRealtimeBlur by rememberSaveable { mutableStateOf(prefs.getBoolean("navRealtimeBlur", DEFAULT_NAV_REALTIME_BLUR)) }
+        var visualPerformance by remember { mutableStateOf(VisualPerformanceSettings.load(prefs)) }
+        var navRealtimeBlur by rememberSaveable { mutableStateOf(visualPerformance.navRealtimeBlur) }
         var autoJumpQueueOnDownload by rememberSaveable { mutableStateOf(prefs.getBoolean("autoJumpQueueOnDownload", true)) }
         var autoJumpCompletedOnFinish by rememberSaveable { mutableStateOf(prefs.getBoolean("autoJumpCompletedOnFinish", false)) }
         var quickFabEnabled by rememberSaveable { mutableStateOf(prefs.getBoolean("quickFabEnabled", true)) }
         var quickFabPosition by rememberSaveable {
             mutableStateOf(prefs.getString("quickFabPosition", "Right")?.takeIf { it in QUICK_FAB_POSITIONS } ?: "Right")
+        }
+        var quickScrubberStyle by rememberSaveable {
+            mutableStateOf(QuickScrubberStyle.fromPref(prefs.getString(QuickScrubberStyle.PREF_KEY, null)))
+        }
+        var quickScrubberKeepOpen by rememberSaveable {
+            mutableStateOf(prefs.getBoolean(QuickScrubberStyle.KEEP_OPEN_PREF_KEY, QuickScrubberStyle.DEFAULT_KEEP_OPEN))
+        }
+        var preciseSliderStep by rememberSaveable {
+            mutableStateOf(prefs.getBoolean("preciseSliderStep", false))
+        }
+        var hapticFeedbackLevel by rememberSaveable {
+            mutableStateOf(HapticFeedbackLevel.fromPref(prefs.getString("hapticFeedbackLevel", null)))
         }
         val dark = theme == "Dark" || theme == "Default" && isSystemInDarkTheme()
 
@@ -354,8 +376,12 @@ class MainActivity : ComponentActivity() {
         }
 
         BiliTheme(dark = dark, accent = accent) {
+            val appHaptics = rememberAppHaptics(hapticFeedbackLevel)
+            CompositionLocalProvider(
+                LocalAppHaptics provides appHaptics,
+                LocalVisualPerformance provides visualPerformance,
+            ) {
             val scope = rememberCoroutineScope()
-            val haptic = LocalHapticFeedback.current
             var currentTab by rememberSaveable { mutableIntStateOf(0) }
             var completedFileRevision by remember { mutableIntStateOf(0) }
             var settingsSubPage by rememberSaveable { mutableStateOf("Overview") }
@@ -411,6 +437,21 @@ class MainActivity : ComponentActivity() {
             var biliDanmakuFormat by remember {
                 mutableStateOf(BiliDanmakuFormat.fromSetting(prefs.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null)))
             }
+            var danmakuStyle by remember {
+                mutableStateOf(DanmakuStyleSettings.load(prefs))
+            }
+            var homeIncludeDanmaku by rememberSaveable {
+                mutableStateOf(biliDanmakuFormat != BiliDanmakuFormat.Off)
+            }
+            var homeIncludeBvidIntro by rememberSaveable {
+                mutableStateOf(danmakuStyle.showSourceBvidIntro)
+            }
+            var postBurnConfirmEntry by remember { mutableStateOf<DownloadEntry?>(null) }
+            var postBurnIncludeBvid by remember { mutableStateOf(danmakuStyle.showSourceBvidIntro) }
+            var postBurnEntry by remember { mutableStateOf<DownloadEntry?>(null) }
+            var postBurnProgress by remember { mutableFloatStateOf(0f) }
+            var postBurnStatus by remember { mutableStateOf("") }
+            var postBurnJob by remember { mutableStateOf<Job?>(null) }
             var xGrouped by remember { mutableStateOf(prefs.getBoolean("xGrouped", true)) }
             var autoCollectionDirectory by remember { mutableStateOf(prefs.getBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, false)) }
             var gifIds by rememberSaveable(stateSaver = listSaver<Set<String>, String>(
@@ -550,13 +591,42 @@ class MainActivity : ComponentActivity() {
                 restore = { it.toSet() },
             )) { mutableStateOf(emptySet()) }
             var deleteLocalFiles by remember { mutableStateOf(false) }
+            var removePermanent by remember { mutableStateOf(false) }
             var removeRecordOnly by rememberSaveable { mutableStateOf(false) }
             var confirmClearCompleted by rememberSaveable { mutableStateOf(false) }
+            var clearCompletedDeleteFiles by remember { mutableStateOf(false) }
+            var clearCompletedPermanent by remember { mutableStateOf(false) }
+            var recycleBinAutoDeleteDays by rememberSaveable {
+                mutableIntStateOf(RecycleBinPolicy.normalizeDays(prefs.getInt(RecycleBinPolicy.PREF_AUTO_DELETE_DAYS, RecycleBinPolicy.DISABLED_DAYS)))
+            }
+            var recycleBinDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+            var confirmClearRecycleBin by remember { mutableStateOf(false) }
+            var recycleBinDeleteFiles by remember { mutableStateOf(false) }
+            var appUpdateState by remember { mutableStateOf<AppUpdateCheckState>(AppUpdateCheckState.Idle) }
+            var showAppUpdateDialog by remember { mutableStateOf(false) }
+            var dismissedUpdateVersion by remember {
+                mutableStateOf(prefs.getString(AppUpdatePromptPolicy.PREF_DISMISSED_UPDATE_VERSION, null))
+            }
+            var startupUpdatePrompt by remember { mutableStateOf<AppReleaseInfo?>(null) }
+            fun markStartupUpdateDismissed(version: String) {
+                val normalized = AppUpdateChecker.normalizeVersion(version)
+                if (normalized.isNotEmpty() && !normalized.equals(dismissedUpdateVersion, ignoreCase = true)) {
+                    dismissedUpdateVersion = normalized
+                    prefs.edit { putString(AppUpdatePromptPolicy.PREF_DISMISSED_UPDATE_VERSION, normalized) }
+                }
+                startupUpdatePrompt = null
+            }
             var queueBatchInProgress by remember { mutableStateOf(false) }
             fun askRemove(ids: Set<String>, recordOnly: Boolean = false) {
                 deleteLocalFiles = false
+                removePermanent = false
                 removeRecordOnly = recordOnly
                 removeIds = ids
+            }
+            fun askClearCompleted() {
+                clearCompletedDeleteFiles = false
+                clearCompletedPermanent = false
+                confirmClearCompleted = true
             }
             var redownloadId by rememberSaveable { mutableStateOf<String?>(null) }
             var renameId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -584,7 +654,13 @@ class MainActivity : ComponentActivity() {
             }
             var prepareParseJob by remember { mutableStateOf<Job?>(null) }
             var parseJob by remember { mutableStateOf<Job?>(null) }
-            var inFlightParseKey by remember { mutableStateOf<String?>(null) }
+            var pastingClipboard by remember { mutableStateOf(false) }
+            var preparingLinkParse by remember { mutableStateOf(false) }
+            var quickFabPulseTrigger by remember { mutableIntStateOf(0) }
+            var guideExpanded by rememberSaveable { mutableStateOf(prefs.getBoolean("homeGuideExpanded", true)) }
+            var isActivityForeground by remember { mutableStateOf(true) }
+            val isLinkParsing = preparingLinkParse || homeState.isLinkParsing
+            val effectiveLoading = loading || homeState.isLinkParsing
             fun invalidateParseCache() {
                 sessionRevision++
                 parseCache.clear()
@@ -606,11 +682,22 @@ class MainActivity : ComponentActivity() {
             val s1 = rememberLazyListState()
             val s2 = rememberLazyListState()
             val s3 = rememberLazyListState()
+            val recycleBinListState = rememberLazyListState()
             val listStates = remember(s0, s1, s2, s3) { listOf(s0, s1, s2, s3) }
             val entriesSize by BiliApplication.store.entriesSize.collectAsStateWithLifecycle()
             val loadedCompleted by BiliApplication.store.completedEntries.collectAsStateWithLifecycle()
             val completedRows = loadedCompleted.orEmpty()
+            val recycledRows by BiliApplication.store.recycledEntries.collectAsStateWithLifecycle()
+            val recycledCount by BiliApplication.store.recycledCount.collectAsStateWithLifecycle()
             val account by BiliApplication.session.account.collectAsStateWithLifecycle()
+
+            LaunchedEffect(recycleBinAutoDeleteDays, currentTab == 3 && settingsSubPage == "RecycleBin") {
+                if (recycleBinAutoDeleteDays > 0) {
+                    withContext(Dispatchers.IO) {
+                        BiliApplication.store.purgeExpiredRecycleBin(recycleBinAutoDeleteDays)
+                    }
+                }
+            }
 
             LaunchedEffect(currentTab, autoJumpCompletedOnFinish) {
                 if (currentTab != 1 || !autoJumpCompletedOnFinish) return@LaunchedEffect
@@ -639,19 +726,40 @@ class MainActivity : ComponentActivity() {
 
             val completedFileProbe = remember { CompletedFileProbe(contentResolver) }
             val completedFileStates = remember(completedFileRevision) { mutableStateMapOf<String?, CompletedFileState>() }
+            val completedFileSizes = remember(completedFileRevision) { mutableStateMapOf<String?, Long?>() }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                if (currentTab == 2) completedFileRevision++
+                if (currentTab == 2 || (currentTab == 3 && settingsSubPage == "RecycleBin")) completedFileRevision++
             }
-            LaunchedEffect(completedRows) {
-                if (completedFileStates.isNotEmpty()) {
-                    val remaining = withContext(Dispatchers.Default) { completedRows.mapTo(HashSet()) { it.uri } }
+            LaunchedEffect(completedRows, recycledRows) {
+                if (completedFileStates.isNotEmpty() || completedFileSizes.isNotEmpty()) {
+                    val remaining = withContext(Dispatchers.Default) {
+                        buildSet {
+                            completedRows.forEach { add(it.uri) }
+                            recycledRows.forEach { add(it.entry.uri) }
+                        }
+                    }
                     completedFileStates.keys.retainAll(remaining)
+                    completedFileSizes.keys.retainAll(remaining)
                 }
             }
             suspend fun checkCompletedFile(entry: DownloadEntry): CompletedFileState {
-                val status = completedFileProbe.check(entry.uri)
-                completedFileStates[entry.uri] = status
-                return status
+                val inspection = completedFileProbe.inspect(entry.uri)
+                completedFileStates[entry.uri] = inspection.state
+                if (inspection.sizeBytes != null) {
+                    completedFileSizes[entry.uri] = inspection.sizeBytes
+                }
+                val needsSizeBackfill = entry.fileSizeBytes == null && inspection.sizeBytes != null
+                val needsTimeBackfill = entry.completedAtMs <= 0L && inspection.modifiedAtMs != null
+                if (needsSizeBackfill || needsTimeBackfill) {
+                    withContext(Dispatchers.IO) {
+                        BiliApplication.store.backfillCompletedMetadata(
+                            id = entry.id,
+                            fileSizeBytes = inspection.sizeBytes,
+                            completedAtMs = inspection.modifiedAtMs,
+                        )
+                    }
+                }
+                return inspection.state
             }
             fun withCompletedFile(entry: DownloadEntry, action: () -> Unit) {
                 scope.launch {
@@ -667,8 +775,14 @@ class MainActivity : ComponentActivity() {
             var queueFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
             var completedFilter by rememberSaveable(stateSaver = queueFilterSaver) { mutableStateOf(QueueFilterState()) }
             val completedFileFilter = completedFilter.fileFilter
-            var probingFiles by remember(completedRows, completedFileFilter, completedFileRevision) {
-                mutableStateOf(completedFileFilter != CompletedFileFilter.All && completedRows.isNotEmpty())
+            val completedNeedsSizeScan = completedFilter.sortOrder == QueueSortOrder.SizeDesc ||
+                completedFilter.sortOrder == QueueSortOrder.SizeAsc
+            var probingFiles by remember(completedRows, completedFileFilter, completedNeedsSizeScan, completedFileRevision) {
+                val needsStatusScan = completedFileFilter != CompletedFileFilter.All
+                val needsAnySize = completedNeedsSizeScan && completedRows.any {
+                    it.fileSizeBytes == null && !it.uri.isNullOrBlank() && it.uri !in completedFileSizes
+                }
+                mutableStateOf((needsStatusScan || needsAnySize) && completedRows.isNotEmpty())
             }
             // A batch of file checks should not relaunch a full-history search after every 12 files.
             val fileFilterStates = when {
@@ -676,23 +790,84 @@ class MainActivity : ComponentActivity() {
                 probingFiles -> remember(completedRows, completedFileRevision) { completedFileStates.toMap() }
                 else -> completedFileStates.toMap()
             }
-            val completedMatches = rememberFilteredQueue(completedRows, completedQuery, completedFilter, fileFilterStates)
+            val fileSortSizes = when {
+                !completedNeedsSizeScan -> emptyMap()
+                probingFiles -> remember(completedRows, completedFileRevision) { completedFileSizes.toMap() }
+                else -> completedFileSizes.toMap()
+            }
+            val completedMatches = rememberFilteredQueue(
+                completedRows, completedQuery, completedFilter, fileFilterStates, fileSortSizes,
+            )
             val visibleCompleted = completedMatches.rows
             val selectionReady = loadedCompleted != null && completedMatches.ready && !probingFiles
-            LaunchedEffect(currentTab, completedRows, completedFileFilter, completedFileRevision) {
+            LaunchedEffect(currentTab, completedRows, completedFileFilter, completedNeedsSizeScan, completedFileRevision) {
                 if (currentTab != 2 || !probingFiles) return@LaunchedEffect
 
-                // Filter results need statuses for items outside the lazy list's viewport as well.
+                // Filter or size-sort results need inspections for items outside the lazy list's viewport as well.
                 val unchecked = completedRows.asSequence()
-                    .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
+                    .filter { entry ->
+                        if (entry.uri.isNullOrBlank()) return@filter false
+                        val needState = completedFileFilter != CompletedFileFilter.All && entry.uri !in completedFileStates
+                        val needSize = completedNeedsSizeScan && entry.fileSizeBytes == null && entry.uri !in completedFileSizes
+                        needState || needSize
+                    }
                     .distinctBy { it.uri }
                 unchecked.chunked(12).forEach { batch ->
-                    val statuses = coroutineScope {
-                        batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                    val results = coroutineScope {
+                        batch.map { entry -> async { entry to completedFileProbe.inspect(entry.uri) } }.awaitAll()
                     }
-                    completedFileStates.putAll(statuses.toMap())
+                    results.forEach { (entry, inspection) ->
+                        completedFileStates[entry.uri] = inspection.state
+                        if (inspection.sizeBytes != null) completedFileSizes[entry.uri] = inspection.sizeBytes
+                    }
+                    withContext(Dispatchers.IO) {
+                        results.forEach { (entry, inspection) ->
+                            val needsSize = entry.fileSizeBytes == null && inspection.sizeBytes != null
+                            val needsTime = entry.completedAtMs <= 0L && inspection.modifiedAtMs != null
+                            if (needsSize || needsTime) {
+                                BiliApplication.store.backfillCompletedMetadata(
+                                    id = entry.id,
+                                    fileSizeBytes = inspection.sizeBytes,
+                                    completedAtMs = inspection.modifiedAtMs,
+                                )
+                            }
+                        }
+                    }
                 }
                 probingFiles = false
+            }
+
+            // Quietly backfill missing timestamps and file sizes for legacy completed records so
+            // gallery-style date scrubbing and size badges work across the entire history.
+            LaunchedEffect(currentTab == 2, completedRows.size, completedFileRevision) {
+                if (currentTab != 2 || completedRows.isEmpty()) return@LaunchedEffect
+                val missingMeta = completedRows.filter { entry ->
+                    !entry.uri.isNullOrBlank() && (entry.completedAtMs <= 0L || entry.fileSizeBytes == null)
+                }
+                if (missingMeta.isEmpty()) return@LaunchedEffect
+                missingMeta.chunked(12).forEach { batch ->
+                    val inspected = coroutineScope {
+                        batch.map { entry -> async { entry to completedFileProbe.inspect(entry.uri) } }.awaitAll()
+                    }
+                    inspected.forEach { (entry, info) ->
+                        completedFileStates[entry.uri] = info.state
+                        if (info.sizeBytes != null) completedFileSizes[entry.uri] = info.sizeBytes
+                    }
+                    withContext(Dispatchers.IO) {
+                        inspected.forEach { (entry, info) ->
+                            val needSize = entry.fileSizeBytes == null && info.sizeBytes != null
+                            val needTime = entry.completedAtMs <= 0L && info.modifiedAtMs != null
+                            if (needSize || needTime) {
+                                BiliApplication.store.backfillCompletedMetadata(
+                                    id = entry.id,
+                                    fileSizeBytes = info.sizeBytes,
+                                    completedAtMs = info.modifiedAtMs,
+                                )
+                            }
+                        }
+                    }
+                    delay(24L)
+                }
             }
 
             var completedSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -701,6 +876,56 @@ class MainActivity : ComponentActivity() {
                 restore = { it.toSet() },
             )) { mutableStateOf(homeState.completedSelection) }
             SideEffect { homeState.completedSelection = selectedCompleted }
+
+            var recycleBinQuery by rememberSaveable(stateSaver = savedDraft) { mutableStateOf("") }
+            var recycleBinFilter by remember { mutableStateOf(RecycleBinFilterState()) }
+            val recycleBinSearch = remember { RecycleBinSearch() }
+            var recycleBinSelectionMode by rememberSaveable { mutableStateOf(false) }
+            var selectedRecycled by remember { mutableStateOf<Set<String>>(emptySet()) }
+            val recycleBinNeedsSizeScan = recycleBinFilter.sortOrder == RecycleBinSortOrder.SizeDesc ||
+                recycleBinFilter.sortOrder == RecycleBinSortOrder.SizeAsc
+            val recycleBinFileStates = if (recycleBinFilter.fileFilter == CompletedFileFilter.All) emptyMap() else completedFileStates.toMap()
+            val recycleBinFileSizes = if (!recycleBinNeedsSizeScan) emptyMap() else completedFileSizes.toMap()
+            val visibleRecycled = remember(recycledRows, recycleBinQuery, recycleBinFilter, recycleBinFileStates, recycleBinFileSizes) {
+                recycleBinSearch.filter(recycledRows, recycleBinQuery, recycleBinFilter, recycleBinFileStates, recycleBinFileSizes)
+            }
+            fun exitRecycleBinSelection() {
+                recycleBinSelectionMode = false
+                selectedRecycled = emptySet()
+            }
+            LaunchedEffect(currentTab, settingsSubPage, recycledRows, recycleBinFilter.fileFilter, recycleBinNeedsSizeScan, completedFileRevision) {
+                if (currentTab != 3 || settingsSubPage != "RecycleBin") {
+                    exitRecycleBinSelection()
+                    return@LaunchedEffect
+                }
+                if (recycleBinFilter.fileFilter != CompletedFileFilter.All || recycleBinNeedsSizeScan) {
+                    val unchecked = recycledRows.asSequence()
+                        .map { it.entry }
+                        .filter { entry ->
+                            if (entry.uri.isNullOrBlank()) return@filter false
+                            val needState = recycleBinFilter.fileFilter != CompletedFileFilter.All && entry.uri !in completedFileStates
+                            val needSize = recycleBinNeedsSizeScan && entry.fileSizeBytes == null && entry.uri !in completedFileSizes
+                            needState || needSize
+                        }
+                        .distinctBy { it.uri }
+                    unchecked.chunked(12).forEach { batch ->
+                        val results = coroutineScope {
+                            batch.map { entry -> async { entry to completedFileProbe.inspect(entry.uri) } }.awaitAll()
+                        }
+                        results.forEach { (entry, inspection) ->
+                            completedFileStates[entry.uri] = inspection.state
+                            if (inspection.sizeBytes != null) completedFileSizes[entry.uri] = inspection.sizeBytes
+                        }
+                    }
+                }
+            }
+            LaunchedEffect(recycledRows, visibleRecycled) {
+                if (recycledRows.isEmpty()) exitRecycleBinSelection()
+                else if (selectedRecycled.isNotEmpty()) {
+                    val visibleIds = visibleRecycled.mapTo(HashSet()) { it.entry.id }
+                    selectedRecycled = selectedRecycled.intersect(visibleIds)
+                }
+            }
 
             fun exitCompletedSelection() {
                 completedSelectionMode = false
@@ -795,22 +1020,98 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun enqueueDownloads(homeBatch: HomeResultBatch? = null, build: () -> List<DownloadEntry>) = downloadCommand {
-                // Freeze the selection and naming preferences before moving the work off the UI thread.
-                val snapshot = androidx.compose.runtime.snapshots.Snapshot.takeSnapshot()
-                val requests = try {
-                    withContext(Dispatchers.IO) { snapshot.enter(build) }
-                } finally { snapshot.dispose() }
-                if (requests.isEmpty()) return@downloadCommand
-                val result = DownloadActions.enqueue(this@MainActivity, requests)
-                if (homeBatch?.acceptedKey(currentLinkBatch(), result) != null) downloadedCurrentBatch = true
-                if (result.added > 0) onAddedToDownloadQueue()
-                if (result.failed > 0) {
-                    message = "有 ${result.failed} 个任务未能启动，请重试。"
-                    messageIsError = true
-                } else if (result.added == 0) {
-                    message = "所选任务已在下载队列中。"
-                    messageIsError = false
+            fun enqueueDownloads(
+                homeBatch: HomeResultBatch? = null,
+                fromAutoDownload: Boolean = false,
+                build: () -> List<DownloadEntry>,
+            ) = downloadCommand {
+                try {
+                    // Freeze the selection and naming preferences before moving the work off the UI thread.
+                    val snapshot = androidx.compose.runtime.snapshots.Snapshot.takeSnapshot()
+                    val requests = try {
+                        withContext(Dispatchers.IO) { snapshot.enter(build) }
+                    } finally { snapshot.dispose() }
+                    if (requests.isEmpty()) return@downloadCommand
+                    val result = try {
+                        DownloadActions.enqueue(this@MainActivity, requests)
+                    } catch (e: BiliException) {
+                        if (fromAutoDownload && !isActivityForeground) {
+                            homeState.pendingResumeAutoDownload = true
+                            ParseForegroundService.notifyFinishedInBackground(
+                                this@MainActivity,
+                                "链接解析完成",
+                                "返回应用后将自动开始下载",
+                            )
+                            return@downloadCommand
+                        }
+                        throw e
+                    }
+                    if (homeBatch?.acceptedKey(currentLinkBatch(), result) != null) downloadedCurrentBatch = true
+                    if (result.added > 0) {
+                        if (isActivityForeground) {
+                            onAddedToDownloadQueue()
+                        } else {
+                            message = "已加入下载队列"
+                            messageIsError = false
+                        }
+                    }
+                    if (result.failed > 0) {
+                        message = "有 ${result.failed} 个任务未能启动，请重试。"
+                        messageIsError = true
+                    } else if (result.added == 0) {
+                        message = "所选任务已在下载队列中。"
+                        messageIsError = false
+                    }
+                } finally {
+                    if (fromAutoDownload) ParseForegroundService.stop(this@MainActivity)
+                }
+            }
+
+            val homeChosen = remember(media, selected) { media.filter { it.id in selected } }
+            val homeCanDownload = homeChosen.isNotEmpty() &&
+                homeChosen.all {
+                    when {
+                        it.netease != null -> true
+                        audioMode(it) -> output(it) != null
+                        else -> !videoMode(it) || sizes[it.id] != null
+                    }
+                } &&
+                !sizeLoading && !effectiveLoading && !retryParse
+
+            fun downloadCurrentHomeSelection(fromAutoDownload: Boolean = false) {
+                if (homeChosen.isEmpty()) return
+                enqueueDownloads(homeBatch = currentLinkBatch(), fromAutoDownload = fromAutoDownload) {
+                    homeChosen.map { item ->
+                        val audio = output(item)
+                        val actual = sizes[item.id]
+                        val cap = when {
+                            item.netease != null -> neteaseCode(item)
+                            audio != null || !videoMode(item) -> 0
+                            !item.usesBridge && variants.firstOrNull()?.formatId == null -> quality
+                            else -> requireNotNull(actual).quality
+                        }
+                        val customName = customNamesMap[item.id]
+                        val isBiliVideo = item.cid > 0 && !item.usesBridge && item.netease == null && videoMode(item)
+                        val danmakuOverride = if (isBiliVideo) {
+                            val resolved = when {
+                                !homeIncludeDanmaku -> BiliDanmakuFormat.Off
+                                biliDanmakuFormat == BiliDanmakuFormat.Off -> BiliDanmakuFormat.BurnMp4
+                                else -> biliDanmakuFormat
+                            }
+                            resolved.setting
+                        } else null
+                        DownloadEntry(
+                            UUID.randomUUID().toString(), item, cap,
+                            formatId = audio?.track?.id ?: actual?.formatId,
+                            outputFileName = FileNaming.render(item, namingTemplate, customName, audio?.extension ?: ext(item),
+                                namingQuality(item), audio),
+                            outputFileNameTemplate = namingTemplate.takeIf { item.netease != null && customName == null },
+                            audioOutput = audio,
+                            xDestination = item.x?.let { XDestination(xGrouped, directory) },
+                            danmakuFormatOverride = danmakuOverride,
+                            danmakuShowBvidIntroOverride = if (isBiliVideo) homeIncludeBvidIntro else null,
+                        )
+                    }
                 }
             }
 
@@ -830,6 +1131,34 @@ class MainActivity : ComponentActivity() {
                         outputFileName = entry.finalFileName ?: entry.outputFileName,
                         outputFileNameTemplate = entry.outputFileNameTemplate.takeIf { entry.finalFileName == null })
                     if (DownloadActions.schedule(this@MainActivity, request, expected = entry)) onAddedToDownloadQueue()
+                }
+            }
+
+            fun redownloadCompletedBatch(entries: List<DownloadEntry>) {
+                val targets = entries.filter { it.state == "Completed" }
+                if (targets.isEmpty()) return
+                if (!components.state.value.ready && targets.any { it.item.requiresMediaComponent }) {
+                    pendingComponent = Bundle().apply {
+                        putString("operation", "redownload_batch")
+                        putStringArrayList("tasks", ArrayList(targets.map { it.id }))
+                    }
+                    return
+                }
+                downloadCommand {
+                    val result = DownloadActions.redownloadCompletedBatch(this@MainActivity, targets)
+                    if (result.added > 0) {
+                        exitCompletedSelection()
+                        message = "已将 ${result.added} 项缺失内容加入下载队列"
+                        messageIsError = false
+                        if (autoJumpQueueOnDownload) navigateToTab(1)
+                    }
+                    if (result.failed > 0) {
+                        message = "有 ${result.failed} 个缺失任务未能启动，请重试。"
+                        messageIsError = true
+                    } else if (result.added == 0) {
+                        message = "所选缺失项已在队列中"
+                        messageIsError = false
+                    }
                 }
             }
 
@@ -912,13 +1241,27 @@ class MainActivity : ComponentActivity() {
                 login.launch(platform)
             }
 
+            fun cancelActiveParse() {
+                prepareParseJob?.cancel()
+                prepareParseJob = null
+                preparingLinkParse = false
+                homeState.cancelLinkParse()
+                parseJob?.cancel()
+                parseJob = null
+                loading = false
+                ParseForegroundService.stop(this@MainActivity)
+            }
+
             fun resetHomeResults() {
                 resetQuickClose()
                 prepareParseJob?.cancel()
+                prepareParseJob = null
+                preparingLinkParse = false
+                homeState.cancelLinkParse()
                 parseJob?.cancel()
                 parseJob = null
-                inFlightParseKey = null
                 loading = false
+                ParseForegroundService.stop(this@MainActivity)
                 message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
                 media = emptyList(); selected = emptySet(); pages = emptyList()
                 parsedInput = null; activeParsedKey = null
@@ -944,7 +1287,7 @@ class MainActivity : ComponentActivity() {
                 val restored = withContext(Dispatchers.Default) { HomeMediaCodec.decode(BiliApplication.gson, pending) }
                 homeState.pendingRestore = null
                 restoringMedia = false
-                if (searchMode || loading || resultRevision != 0 || media.isNotEmpty() || incoming > 0) return@LaunchedEffect
+                if (searchMode || effectiveLoading || resultRevision != 0 || media.isNotEmpty() || incoming > 0) return@LaunchedEffect
                 if (restored != null) {
                     homeState.encodedFor = restored
                     homeState.encoded = pending
@@ -1060,22 +1403,15 @@ class MainActivity : ComponentActivity() {
                 val requestInput = request.text
                 val links = request.links
                 val requestKey = request.key
-                if (loading && !forceRefresh && inFlightParseKey == requestKey) return
-
-                suspend fun stillCurrent(): Boolean {
-                    if (expand != request.expand) return false
-                    val edited = input
-                    if (edited == requestInput) return true
-                    val key = withContext(Dispatchers.Default) { HomeParseInput(edited, request.expand).key }
-                    return input == edited && expand == request.expand && key == requestKey
-                }
+                if (homeState.isLinkParsing && !forceRefresh && homeState.inFlightParseKey == requestKey) return
 
                 val nowMs = System.currentTimeMillis()
                 val ttlMs = 10 * 60_000L
                 val sameActive = activeParsedKey == requestKey && media.isNotEmpty()
                 if (!forceRefresh && !retryParse && !detailRetry && links.isNotEmpty()) {
                     if (sameActive) {
-                        parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
+                        homeState.cancelLinkParse()
+                        parseJob?.cancel(); parseJob = null; loading = false
                         if (preferAudio) mode = 2
                         if (selected.isEmpty()) {
                             val availableIds = media.filter { it.x?.available != false }.map { it.id }.toSet()
@@ -1091,7 +1427,9 @@ class MainActivity : ComponentActivity() {
                     val cached = parseCache[requestKey]
                     if (cached != null && nowMs - cached.cachedAtMs <= ttlMs && cached.sessionRevision == sessionRevision) {
                         resetQuickClose()
-                        parseJob?.cancel(); parseJob = null; inFlightParseKey = null; loading = false
+                        val preservedAutoDownload = homeState.pendingQuickIntent == HomeQuickPendingIntent.AutoDownload
+                        homeState.cancelLinkParse()
+                        parseJob?.cancel(); parseJob = null; loading = false
                         message = ""; messageIsError = false; failureKind = null; retryParse = false; detailRetry = false
                         gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null
                         sizeCache.clear(); sizeCache.putAll(cached.variants)
@@ -1109,12 +1447,18 @@ class MainActivity : ComponentActivity() {
                         savedLastInput = requestInput
                         prefs.edit { putString("lastParsedInput", requestInput) }
                         selected = cached.defaultSelected
+                        if (preservedAutoDownload) {
+                            homeState.pendingQuickIntent = HomeQuickPendingIntent.AutoDownload
+                            homeState.armedAutoDownloadKey = requestKey
+                        }
                         return
                     }
                 }
 
                 resetQuickClose()
                 parseJob?.cancel()
+                parseJob = null
+                loading = false
                 if (forceRefresh) {
                     parseCache.remove(requestKey)
                     BiliApplication.api.clearCaches()
@@ -1125,139 +1469,111 @@ class MainActivity : ComponentActivity() {
                 val oldSelection = selected.takeIf { sameInput }
                 val previousItems = media.filter { sameInput && it.playlistId != null }
                 val previousPages = pages.takeIf { sameInput }.orEmpty()
-                inFlightParseKey = requestKey
-                loading = true
-                val currentJob = scope.launch(start = CoroutineStart.LAZY) {
-                    try {
-                        if (request.needsComponent && !components.state.first { !it.checking }.ready) {
-                            if (stillCurrent()) requestComponent("parse", preferAudio = preferAudio)
-                            return@launch
-                        }
-                        message = ""; messageIsError = false; failureKind = null; retryParse = false
-                        if (!sameInput) {
-                            pages = emptyList(); media = emptyList(); selected = emptySet()
-                            gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null
-                            sizeCache.clear(); audioCache.clear()
-                        }
-                        suspend fun resolveLink(url: String): YoutubeCatalog {
-                            BridgeLink.parse(url)?.let { return youtube.resolve(it) }
-                            return if (NeteaseLink.isAllowed(url)) {
-                                val catalog = BiliApplication.netease.resolve(url)
-                                YoutubeCatalog(catalog.items, catalog.target, variants = catalog.variants, audio = catalog.audio)
-                            } else if (XLink.short(url) || XLink.parse(url) != null) youtube.xPost(XLink.parse(url) ?: XLink.expand(url))
-                            else YoutubeLink.parse(url)?.let { link ->
-                                val catalog = youtube.resolve(link, request.expand)
-                                val listId = link.playlist
-                                if (listId == null || link.video != null && !request.expand) catalog
-                                else {
-                                    val retained = previousItems.filter { it.playlistId == listId && it.music == link.music }
-                                    val indexedIds = retained.mapTo(mutableSetOf()) { it.id }
-                                    catalog.copy(
-                                        items = (catalog.items.filterNot { it.playlistId == null && it.id in indexedIds } + retained).distinctBy { it.id },
-                                        more = previousPages.firstOrNull { it.id == listId && it.music == link.music } ?: catalog.more,
-                                    )
-                                }
-                            } ?: run {
-                                var target: String? = null
-                                var more: PlaylistPage? = null
-                                val items = BiliApplication.api.resolve(url, target = { target = it }, more = { more = it })
-                                val listId = more?.id ?: items.firstOrNull()?.playlistId
-                                val retained = if (listId == null) emptyList() else previousItems.filter { it.playlistId == listId }
-                                val cursor = previousPages.firstOrNull { it.bili != null && it.id == listId } ?: more
-                                YoutubeCatalog((items + retained).distinctBy { it.id }, target, cursor)
-                            }
-                        }
-                        val partial = requestInput == importedParseInput
-                        val results = withContext(Dispatchers.Default) {
-                            links.mapMetadata { url ->
-                                try {
-                                    val catalog = resolveLink(url)
-                                    if (partial && catalog.items.isEmpty() && catalog.more == null) {
-                                        throw BiliException("链接指定的条目已不可用。")
-                                    }
-                                    Result.success(catalog)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    if (!partial) throw e
-                                    Result.failure(e)
-                                }
-                            }
-                        }
-                        val catalogs = results.mapNotNull { it.getOrNull() }
-                        if (catalogs.isEmpty()) results.firstOrNull()?.getOrThrow()
-                        val resolved = withContext(Dispatchers.Default) {
-                            val (music, other) = catalogs.flatMap { it.items }.distinctBy { it.id }.partition { it.music }
-                            other + music
-                        }
-                        if (!forceRefresh && input.isNotBlank() && !stillCurrent()) return@launch
-                        if (resolved.isEmpty() && catalogs.none { it.more != null }) throw BiliException("没有找到可下载的内容。")
-                        if (forceRefresh || !sameInput) {
-                            sizeCache.clear(); audioCache.clear()
-                        }
-                        catalogs.forEach { catalog ->
-                            catalog.target?.let { id ->
-                                catalog.variants?.let { sizeCache[id] = it }
-                                catalog.audio?.let { audioCache[id] = it }
-                            }
-                        }
-                        if (!sameInput) {
-                            mode = if (resolved.isNotEmpty() && resolved.all { it.music }) 2 else if (resolved.none { it.music }) 1 else 0
-                            mp3 = false; bitrate = 320; trackIds = Bundle()
-                        }
-                        if (preferAudio) mode = 2
-                        if (neteaseQuality == 0) {
-                            neteaseQuality = resolved.firstOrNull { it.netease != null }
-                                ?.let { NeteaseQuality.defaultCode(it) } ?: 0
-                        }
-                        val resolvedPages = catalogs.mapNotNull { it.more }.distinct()
-                        val defaultSelected = catalogs.flatMap { it.defaults }.toSet()
-                        pages = resolvedPages
-                        media = resolved
-                        parsedInput = requestInput
-                        activeParsedKey = requestKey
-                        savedLastInput = requestInput
-                        prefs.edit { putString("lastParsedInput", requestInput) }
-                        val availableIds = resolved.filter { it.x?.available != false }.map { it.id }.toSet()
-                        selected = oldSelection?.takeIf { it.isNotEmpty() }?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
-                            ?: defaultSelected
-                        val failureCount = results.size - catalogs.size
-                        if (failureCount == 0) {
-                            parseCache[requestKey] = ParsedCacheEntry(
-                                items = resolved,
-                                defaultSelected = defaultSelected,
-                                pages = resolvedPages,
-                                variants = sizeCache.toMap(),
-                                audio = audioCache.toMap(),
-                                cachedAtMs = System.currentTimeMillis(),
-                                sessionRevision = sessionRevision,
-                            )
-                        } else {
-                            message = "已解析 ${catalogs.size} 条链接，$failureCount 条解析失败。"
-                            messageIsError = true
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (!forceRefresh && input.isNotBlank() && !stillCurrent()) return@launch
-                        failureKind = (e as? BiliException)?.kind?.name
-                        if (!components.state.value.ready && failureKind in listOf("YoutubeComponent", "XComponent")) {
-                            requestComponent("parse", preferAudio = preferAudio)
-                        } else {
-                            retryParse = true
-                            messageIsError = true
-                            message = if (e is BiliException) e.message.orEmpty() else "解析失败，请检查网络后重试。"
-                        }
-                    } finally {
-                        if (parseJob === coroutineContext[Job]) {
-                            parseJob = null
-                            inFlightParseKey = null
-                            loading = false
-                        }
+                message = ""; messageIsError = false; failureKind = null; retryParse = false
+                if (!sameInput) {
+                    pages = emptyList(); media = emptyList(); selected = emptySet()
+                    gifIds = emptySet(); customNamesMap = emptyMap(); preferredCap = null
+                    sizeCache.clear(); audioCache.clear()
+                }
+                homeState.startBackgroundLinkParse(
+                    request = request,
+                    preferAudio = preferAudio,
+                    forceRefresh = forceRefresh,
+                    sameInput = sameInput,
+                    oldSelection = oldSelection,
+                    previousItems = previousItems,
+                    previousPages = previousPages,
+                    partial = requestInput == importedParseInput,
+                )
+            }
+
+            LaunchedEffect(homeState.completedParse) {
+                val outcome = homeState.consumeCompletedParse() ?: return@LaunchedEffect
+                suspend fun stillCurrent(): Boolean {
+                    if (expand != outcome.request.expand) return false
+                    val edited = input
+                    if (edited == outcome.request.text) return true
+                    val key = withContext(Dispatchers.Default) { HomeParseInput(edited, outcome.request.expand).key }
+                    return input == edited && expand == outcome.request.expand && key == outcome.request.key
+                }
+                if (outcome.needsComponent) {
+                    homeState.clearPendingQuickIntent()
+                    ParseForegroundService.stop(this@MainActivity)
+                    if (stillCurrent()) requestComponent("parse", preferAudio = outcome.preferAudio)
+                    return@LaunchedEffect
+                }
+                val error = outcome.error
+                if (error != null) {
+                    homeState.clearPendingQuickIntent()
+                    ParseForegroundService.stop(this@MainActivity)
+                    if (!outcome.forceRefresh && input.isNotBlank() && !stillCurrent()) return@LaunchedEffect
+                    failureKind = (error as? BiliException)?.kind?.name
+                    if (!components.state.value.ready && failureKind in listOf("YoutubeComponent", "XComponent")) {
+                        requestComponent("parse", preferAudio = outcome.preferAudio)
+                    } else {
+                        retryParse = true
+                        messageIsError = true
+                        message = if (error is BiliException) error.message.orEmpty() else "解析失败，请检查网络后重试。"
+                    }
+                    return@LaunchedEffect
+                }
+                if (!outcome.forceRefresh && input.isNotBlank() && !stillCurrent()) {
+                    homeState.clearPendingQuickIntent()
+                    ParseForegroundService.stop(this@MainActivity)
+                    return@LaunchedEffect
+                }
+                if (outcome.forceRefresh || !outcome.sameInput) {
+                    sizeCache.clear(); audioCache.clear()
+                }
+                outcome.catalogs.forEach { catalog ->
+                    catalog.target?.let { id ->
+                        catalog.variants?.let { sizeCache[id] = it }
+                        catalog.audio?.let { audioCache[id] = it }
                     }
                 }
-                parseJob = currentJob
-                currentJob.start()
+                val resolved = outcome.resolved
+                if (!outcome.sameInput) {
+                    mode = if (resolved.isNotEmpty() && resolved.all { it.music }) 2 else if (resolved.none { it.music }) 1 else 0
+                    mp3 = false; bitrate = 320; trackIds = Bundle()
+                }
+                if (outcome.preferAudio) mode = 2
+                if (neteaseQuality == 0) {
+                    neteaseQuality = resolved.firstOrNull { it.netease != null }
+                        ?.let { NeteaseQuality.defaultCode(it) } ?: 0
+                }
+                val resolvedPages = outcome.catalogs.mapNotNull { it.more }.distinct()
+                val defaultSelected = outcome.catalogs.flatMap { it.defaults }.toSet()
+                pages = resolvedPages
+                media = resolved
+                parsedInput = outcome.request.text
+                activeParsedKey = outcome.request.key
+                savedLastInput = outcome.request.text
+                prefs.edit { putString("lastParsedInput", outcome.request.text) }
+                val availableIds = resolved.filter { it.x?.available != false }.map { it.id }.toSet()
+                selected = outcome.oldSelection?.takeIf { it.isNotEmpty() }?.intersect(availableIds)?.takeIf { it.isNotEmpty() }
+                    ?: defaultSelected
+                if (outcome.failureCount == 0) {
+                    parseCache[outcome.request.key] = ParsedCacheEntry(
+                        items = resolved,
+                        defaultSelected = defaultSelected,
+                        pages = resolvedPages,
+                        variants = sizeCache.toMap(),
+                        audio = audioCache.toMap(),
+                        cachedAtMs = System.currentTimeMillis(),
+                        sessionRevision = sessionRevision,
+                    )
+                } else {
+                    message = "已解析 ${outcome.catalogs.size} 条链接，${outcome.failureCount} 条解析失败。"
+                    messageIsError = true
+                }
+                if (!isActivityForeground && homeState.pendingQuickIntent != HomeQuickPendingIntent.AutoDownload) {
+                    ParseForegroundService.stop(this@MainActivity)
+                    ParseForegroundService.notifyFinishedInBackground(
+                        this@MainActivity,
+                        "链接解析完成",
+                        "找到 ${resolved.size} 个条目，点击返回查看",
+                    )
+                }
             }
 
             fun parseLinks(preferAudio: Boolean = false, forceRefresh: Boolean = false) {
@@ -1266,9 +1582,67 @@ class MainActivity : ComponentActivity() {
                 val text = if (forceRefresh && before.isBlank()) (parsedInput ?: savedLastInput).orEmpty() else before
                 val expandPlaylist = expand
                 prepareParseJob?.cancel()
+                preparingLinkParse = true
                 prepareParseJob = scope.launch {
-                    val request = withContext(Dispatchers.Default) { HomeParseInput(text, expandPlaylist) }
-                    if (!searchMode && input == before && expand == expandPlaylist) startParse(request, preferAudio, forceRefresh)
+                    try {
+                        val request = withContext(Dispatchers.Default) { HomeParseInput(text, expandPlaylist) }
+                        if (!searchMode && input == before && expand == expandPlaylist) {
+                            startParse(request, preferAudio, forceRefresh)
+                        }
+                    } finally {
+                        if (prepareParseJob === coroutineContext[Job]) {
+                            prepareParseJob = null
+                            preparingLinkParse = false
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(
+                homeState.pendingQuickIntent,
+                homeState.armedAutoDownloadKey,
+                activeParsedKey,
+                effectiveLoading,
+                preparingLinkParse,
+                sizeLoading,
+                homeCanDownload,
+                searchMode,
+            ) {
+                if (preparingLinkParse) return@LaunchedEffect
+                if (HomeQuickPipeline.shouldTriggerAutoDownload(
+                        autoDownloadArmed = homeState.pendingQuickIntent == HomeQuickPendingIntent.AutoDownload,
+                        armedKey = homeState.armedAutoDownloadKey,
+                        activeParsedKey = activeParsedKey,
+                        loading = effectiveLoading,
+                        sizeLoading = sizeLoading,
+                        canDownload = homeCanDownload,
+                        searchMode = searchMode,
+                    )
+                ) {
+                    homeState.clearPendingQuickIntent()
+                    downloadCurrentHomeSelection(fromAutoDownload = true)
+                }
+            }
+
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                isActivityForeground = true
+                ParseForegroundService.stop(this@MainActivity)
+                ParseForegroundService.clearFinishedNotification(this@MainActivity)
+                if (homeState.pendingResumeAutoDownload && homeCanDownload && !searchMode) {
+                    homeState.pendingResumeAutoDownload = false
+                    downloadCurrentHomeSelection(fromAutoDownload = true)
+                }
+            }
+
+            LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+                isActivityForeground = false
+                val autoDownloadPending = homeState.pendingQuickIntent == HomeQuickPendingIntent.AutoDownload
+                if (isLinkParsing || (autoDownloadPending && sizeLoading)) {
+                    ParseForegroundService.startIfNeeded(
+                        this@MainActivity,
+                        autoDownload = autoDownloadPending,
+                        onCancel = ::cancelActiveParse,
+                    )
                 }
             }
 
@@ -1455,6 +1829,15 @@ class MainActivity : ComponentActivity() {
                     "task" -> pendingEntry
                         ?.takeIf { it.state == "Failed" || it.state == "Paused" }?.let(::retryTask)
                     "redownload" -> pendingEntry?.takeIf { it.state == "Completed" }?.let(::redownloadCompleted)
+                    "redownload_batch" -> {
+                        val ids = pending.getStringArrayList("tasks")?.toSet().orEmpty()
+                        if (ids.isNotEmpty()) {
+                            val entries = withContext(Dispatchers.IO) {
+                                BiliApplication.store.snapshot().filter { it.id in ids && it.state == "Completed" }
+                            }
+                            if (entries.isNotEmpty()) redownloadCompletedBatch(entries)
+                        }
+                    }
                     "queue_batch" -> {
                         val action = QueueBatchAction.entries.firstOrNull { it.name == pending.getString("action") }
                         val ids = pending.getStringArrayList("tasks")?.toSet()
@@ -1516,14 +1899,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            LaunchedEffect(Unit) {
+                delay(1200L)
+                if (appUpdateState != AppUpdateCheckState.Idle) return@LaunchedEffect
+                val result = AppUpdateChecker.check(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                    network = BiliApplication.networkSettings.current,
+                )
+                when (result) {
+                    is AppUpdateCheckState.UpdateAvailable -> {
+                        appUpdateState = result
+                        val prompt = AppUpdatePromptPolicy.shouldShowStartupBanner(result, dismissedUpdateVersion)
+                        if (prompt != null) startupUpdatePrompt = prompt
+                    }
+                    is AppUpdateCheckState.UpToDate -> {
+                        appUpdateState = result
+                    }
+                    else -> Unit
+                }
+            }
             LaunchedEffect(componentState.ready) {
                 if (componentState.ready) {
                     delay(500L)
                     youtube.warmUp()
                 }
             }
-            LaunchedEffect(media, selected, loading, detailAttempt, mode, parsedInput) {
-                if (loading || retryParse || media.isEmpty()) return@LaunchedEffect
+            LaunchedEffect(media, selected, effectiveLoading, detailAttempt, mode, parsedInput) {
+                if (effectiveLoading || retryParse || media.isEmpty()) return@LaunchedEffect
                 val requested = media.filter { it.id in selected }.mapNotNull { item ->
                     when {
                         item.netease != null -> null // NetEase source tracks are derived locally from the song.
@@ -1553,6 +1956,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     failures.filterNotNull().firstOrNull()?.let { (item, e) ->
+                        homeState.clearPendingQuickIntent()
+                        ParseForegroundService.stop(this@MainActivity)
                         detailRetry = true
                         failureKind = (e as? BiliException)?.kind?.name
                         messageIsError = true
@@ -1565,23 +1970,101 @@ class MainActivity : ComponentActivity() {
             }
 
             if (confirmClearCompleted && loadedCompleted != null) {
+                data class ClearCompletedReview(val ids: Set<String>, val localFiles: Map<String, String>, val permanent: Boolean)
+
+                LaunchedEffect(completedRows) {
+                    val unchecked = completedRows.asSequence()
+                        .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
+                        .distinctBy { it.uri }
+                    unchecked.chunked(12).forEach { batch ->
+                        val statuses = coroutineScope {
+                            batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                        }
+                        completedFileStates.putAll(statuses.toMap())
+                    }
+                }
                 val recordIds = remember(completedRows) { completedRows.mapTo(HashSet()) { it.id } }
-                var reviewedIds by remember { mutableStateOf<Set<String>?>(null) }
-                val clearStep = updateTransition(reviewedIds?.takeIf { it == recordIds }, label = "clearCompletedStep")
+                val deletableAllFiles = buildMap {
+                    for (entry in completedRows) {
+                        val uri = entry.uri ?: continue
+                        if (uri.isNotBlank() && completedFileStates[uri] != CompletedFileState.Missing) put(entry.id, uri)
+                    }
+                }
+                val selectedFilesToDelete = if (clearCompletedDeleteFiles) deletableAllFiles else emptyMap()
+                val currentReview = ClearCompletedReview(recordIds, selectedFilesToDelete, clearCompletedPermanent)
+                var reviewed by remember { mutableStateOf<ClearCompletedReview?>(null) }
+                val clearStep = updateTransition(reviewed?.takeIf { it == currentReview }, label = "clearCompletedStep")
                 val isFinalStep = clearStep.targetState != null
                 SaltDialog(
                     onDismissRequest = { confirmClearCompleted = false },
                     title = { Text("清空全部记录") },
                     text = {
-                        clearStep.AnimatedContent { reviewed ->
-                            if (reviewed == null) {
-                                Text("将清空全部 ${recordIds.size} 条已完成记录，已下载的本地文件会保留。")
-                            } else {
-                                Text(
-                                    "再次确认：清空后无法恢复全部已完成记录，确定继续吗？",
-                                    color = saltColors().error,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                        clearStep.AnimatedContent { confirmed ->
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (confirmed == null) {
+                                    Text(
+                                        if (clearCompletedPermanent) {
+                                            "将永久清空全部 ${recordIds.size} 条已完成记录，不放入回收站。"
+                                        } else {
+                                            "将把全部 ${recordIds.size} 条已完成记录移入回收站，可在设置 → 回收站中恢复。"
+                                        },
+                                    )
+                                    if (deletableAllFiles.isNotEmpty()) {
+                                        val fileCount = deletableAllFiles.values.toSet().size
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { clearCompletedDeleteFiles = !clearCompletedDeleteFiles }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            SaltCheckbox(
+                                                checked = clearCompletedDeleteFiles,
+                                                onCheckedChange = { clearCompletedDeleteFiles = it },
+                                            )
+                                            Text("同时删除全部本地文件（$fileCount 个）")
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { clearCompletedPermanent = !clearCompletedPermanent }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SaltCheckbox(
+                                            checked = clearCompletedPermanent,
+                                            onCheckedChange = { clearCompletedPermanent = it },
+                                        )
+                                        Text("永久删除，不放进回收站")
+                                    }
+                                } else {
+                                    Text(
+                                        if (confirmed.permanent) {
+                                            "再次确认：将永久清空全部 ${confirmed.ids.size} 条已完成记录，无法恢复。"
+                                        } else {
+                                            "再次确认：将把全部 ${confirmed.ids.size} 条已完成记录移入回收站。"
+                                        },
+                                    )
+                                    if (confirmed.localFiles.isNotEmpty()) {
+                                        val fileCount = confirmed.localFiles.values.toSet().size
+                                        Text(
+                                            "且将永久删除全部 $fileCount 个本地文件，无法恢复！",
+                                            color = saltColors().error,
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    } else if (confirmed.permanent) {
+                                        Text(
+                                            "记录将直接删除且不会进入回收站，确定继续吗？",
+                                            color = saltColors().error,
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -1591,35 +2074,76 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 if (clearStep.currentState != clearStep.targetState) return@SaltTextButton
                                 if (isFinalStep) {
-                                    val confirmed = reviewedIds?.takeIf { it == recordIds } ?: return@SaltTextButton
-                                    val latestIds = QueueBatchAction.ClearCompleted.targets(BiliApplication.store.entries.value)
-                                        .mapTo(HashSet()) { it.id }
-                                    if (confirmed != latestIds) {
-                                        reviewedIds = null
+                                    val confirmed = reviewed?.takeIf { it == currentReview } ?: return@SaltTextButton
+                                    val currentEntries = BiliApplication.store.entries.value
+                                    val latestTargets = QueueBatchAction.ClearCompleted.targets(currentEntries)
+                                    val latestIds = latestTargets.mapTo(HashSet()) { it.id }
+                                    if (confirmed.ids != latestIds) {
+                                        reviewed = null
                                         return@SaltTextButton
                                     }
                                     dismissWithAnimation {
                                         confirmClearCompleted = false
-                                        applyQueueBatch(QueueBatchAction.ClearCompleted, confirmed)
+                                        scope.launch {
+                                            try {
+                                                val (removedCount, failedDeletes) = withContext(Dispatchers.IO) {
+                                                    val removed = if (confirmed.permanent) {
+                                                        BiliApplication.store.applyBatch(QueueBatchAction.ClearCompleted, latestIds)
+                                                    } else {
+                                                        BiliApplication.store.moveCompletedToRecycleBin(latestTargets)
+                                                    }
+                                                    var missed = 0
+                                                    if (confirmed.localFiles.isNotEmpty()) {
+                                                        val attempted = HashSet<String>()
+                                                        for (entry in removed) {
+                                                            val uri = confirmed.localFiles[entry.id] ?: continue
+                                                            if (attempted.add(uri) && !DownloadActions.deleteMediaUriIfUnused(this@MainActivity, uri)) {
+                                                                missed++
+                                                            }
+                                                        }
+                                                    }
+                                                    removed.size to missed
+                                                }
+                                                exitCompletedSelection()
+                                                if (failedDeletes > 0) {
+                                                    message = "已处理 $removedCount 条记录，有 $failedDeletes 个本地文件未能删除或已不存在。"
+                                                    messageIsError = true
+                                                } else if (removedCount > 0) {
+                                                    message = if (confirmed.permanent) {
+                                                        if (confirmed.localFiles.isNotEmpty()) "已永久清空 $removedCount 条记录及本地文件"
+                                                        else "已永久清空 $removedCount 条记录"
+                                                    } else {
+                                                        if (confirmed.localFiles.isNotEmpty()) "已将 $removedCount 条记录移入回收站并删除本地文件"
+                                                        else "已将 $removedCount 条记录移入回收站"
+                                                    }
+                                                    messageIsError = false
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                message = "清空失败，请重试。"
+                                                messageIsError = true
+                                            }
+                                        }
                                     }
                                 } else {
-                                    reviewedIds = recordIds.takeIf { it.isNotEmpty() }
+                                    reviewed = currentReview.takeIf { it.ids.isNotEmpty() }
                                 }
                             },
                         ) {
-                            if (isFinalStep) Text("确认全部清空", color = saltColors().error)
+                            if (isFinalStep) Text(if (clearCompletedPermanent || clearCompletedDeleteFiles) "确认删除" else "确认清空", color = saltColors().error)
                             else Text("继续清空")
                         }
                     },
                     dismissButton = {
                         SaltTextButton(onClick = { dismissWithAnimation { confirmClearCompleted = false } }) { Text("取消") }
-                        if (isFinalStep) SaltTextButton(onClick = { reviewedIds = null }) { Text("返回") }
+                        if (isFinalStep) SaltTextButton(onClick = { reviewed = null }) { Text("返回") }
                     },
                 )
             }
 
             if (removeIds.isNotEmpty() && loadedCompleted != null) {
-                data class RemovalReview(val completedIds: Set<String>, val localFiles: Map<String, String>)
+                data class RemovalReview(val completedIds: Set<String>, val localFiles: Map<String, String>, val permanent: Boolean)
 
                 val targetIds = removeIds
                 val completedTargets = remember(targetIds, completedRows) {
@@ -1633,14 +2157,18 @@ class MainActivity : ComponentActivity() {
                 }
                 val deletableTargets = deletableFiles(completedTargets)
                 val filesToDelete = if (deleteLocalFiles) deletableTargets else emptyMap()
-                val requiresReview = completedRows.isNotEmpty() && completedTargets.size == completedRows.size
+                val coversAllCompleted = completedRows.isNotEmpty() && completedTargets.size == completedRows.size
+                val requiresReview = coversAllCompleted
                 val completedTargetIds = remember(completedTargets) { completedTargets.mapTo(HashSet()) { it.id } }
-                val review = if (requiresReview) RemovalReview(completedTargetIds, filesToDelete) else null
+                val review = if (requiresReview) RemovalReview(completedTargetIds, filesToDelete, removePermanent) else null
                 var reviewedRemoval by remember(targetIds) { mutableStateOf<RemovalReview?>(null) }
                 val removalStep = updateTransition(reviewedRemoval?.takeIf { it == review }, label = "removeCompletedStep")
                 val isFinalStep = removalStep.targetState != null
                 fun changeDeleteLocalFiles(checked: Boolean) {
                     if (review == null || reviewedRemoval != review) deleteLocalFiles = checked
+                }
+                fun changeRemovePermanent(checked: Boolean) {
+                    if (review == null || reviewedRemoval != review) removePermanent = checked
                 }
                 SaltDialog(
                     onDismissRequest = { removeIds = emptySet() },
@@ -1649,7 +2177,13 @@ class MainActivity : ComponentActivity() {
                         removalStep.AnimatedContent { confirmed ->
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (confirmed != null) {
-                                    Text("即将移除全部 ${confirmed.completedIds.size} 条已完成记录，无法恢复。")
+                                    Text(
+                                        if (confirmed.permanent) {
+                                            "即将永久移除全部 ${confirmed.completedIds.size} 条已完成记录，无法恢复。"
+                                        } else {
+                                            "即将把全部 ${confirmed.completedIds.size} 条已完成记录移入回收站。"
+                                        },
+                                    )
                                     if (confirmed.localFiles.isNotEmpty()) {
                                         val fileCount = confirmed.localFiles.values.toSet().size
                                         Text(
@@ -1660,8 +2194,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                 } else {
                                     Text(
-                                        if (completedTargets.isNotEmpty()) "将移除选中的下载记录。"
-                                        else "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。",
+                                        when {
+                                            completedTargets.isEmpty() -> "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。"
+                                            removePermanent -> "将永久删除选中的已完成记录，不会放入回收站。"
+                                            else -> "将把选中的已完成记录移入回收站，可在设置 → 回收站中随时恢复。"
+                                        },
                                     )
                                     if (deletableTargets.isNotEmpty()) {
                                         Row(
@@ -1676,6 +2213,20 @@ class MainActivity : ComponentActivity() {
                                             SaltCheckbox(checked = deleteLocalFiles, onCheckedChange = ::changeDeleteLocalFiles)
                                             val fileCount = deletableTargets.values.toSet().size
                                             Text(if (fileCount > 1) "同时删除已下载的本地文件（$fileCount 个）" else "同时删除已下载的本地文件")
+                                        }
+                                    }
+                                    if (completedTargets.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { changeRemovePermanent(!removePermanent) }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            SaltCheckbox(checked = removePermanent, onCheckedChange = ::changeRemovePermanent)
+                                            Text("永久删除，不放进回收站")
                                         }
                                     }
                                 }
@@ -1703,6 +2254,7 @@ class MainActivity : ComponentActivity() {
                                     return@SaltTextButton
                                 }
                                 if (isFinalStep && (review == null || reviewedRemoval != review)) return@SaltTextButton
+                                val moveToBin = !removePermanent
                                 dismissWithAnimation {
                                     removeIds = emptySet()
                                     scope.launch {
@@ -1714,7 +2266,7 @@ class MainActivity : ComponentActivity() {
                                                 val lastForUri = targets.associateBy { it.uri }
                                                 for (entry in targets) {
                                                     val uri = filesToDelete[entry.id]?.takeIf { lastForUri[it]?.id == entry.id }
-                                                    when (DownloadActions.remove(this@MainActivity, entry, uri)) {
+                                                    when (DownloadActions.remove(this@MainActivity, entry, uri, moveToRecycleBin = moveToBin)) {
                                                         DownloadActions.Removal.Changed -> changed++
                                                         DownloadActions.Removal.FileRetained -> missed++
                                                         DownloadActions.Removal.Removed -> Unit
@@ -1732,6 +2284,9 @@ class MainActivity : ComponentActivity() {
                                                     if (failedDeletes > 0) append("有 $failedDeletes 个本地文件未能删除或已不存在。")
                                                 }
                                                 messageIsError = true
+                                            } else if (completedTargets.isNotEmpty() && moveToBin) {
+                                                message = if (targetIds.size > 1) "已将 ${targetIds.size} 条记录移入回收站" else "已移入回收站"
+                                                messageIsError = false
                                             }
                                         } catch (e: CancellationException) {
                                             throw e
@@ -1746,6 +2301,7 @@ class MainActivity : ComponentActivity() {
                             when {
                                 isFinalStep -> Text("确认删除", color = saltColors().error)
                                 requiresReview -> Text("继续")
+                                removePermanent -> Text("永久删除", color = saltColors().error)
                                 else -> Text("移除")
                             }
                         }
@@ -1753,6 +2309,320 @@ class MainActivity : ComponentActivity() {
                     dismissButton = {
                         SaltTextButton(onClick = { dismissWithAnimation { removeIds = emptySet() } }) { Text("取消") }
                         if (isFinalStep) SaltTextButton(onClick = { reviewedRemoval = null }) { Text("返回") }
+                    },
+                )
+            }
+
+            if (recycleBinDeleteIds.isNotEmpty()) {
+                val targets = remember(recycleBinDeleteIds, recycledRows) {
+                    recycledRows.filter { it.entry.id in recycleBinDeleteIds }
+                }
+                val deletableUris = targets.mapNotNull { recycled ->
+                    val uri = recycled.entry.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    uri.takeIf { completedFileStates[uri] == CompletedFileState.Available }
+                }.toSet()
+                SaltDialog(
+                    onDismissRequest = { recycleBinDeleteIds = emptySet() },
+                    title = { Text(if (targets.size > 1) "彻底删除 ${targets.size} 条记录？" else "彻底删除此记录？") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("将从回收站永久删除记录，删除后无法恢复。")
+                            if (deletableUris.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { recycleBinDeleteFiles = !recycleBinDeleteFiles }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SaltCheckbox(
+                                        checked = recycleBinDeleteFiles,
+                                        onCheckedChange = { recycleBinDeleteFiles = it },
+                                    )
+                                    Text(if (deletableUris.size > 1) "同时删除仍保留的本地文件（${deletableUris.size} 个）" else "同时删除仍保留的本地文件")
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        SaltTextButton(
+                            onClick = {
+                                val ids = recycleBinDeleteIds
+                                val approvedUris = if (recycleBinDeleteFiles) deletableUris else emptySet()
+                                dismissWithAnimation {
+                                    recycleBinDeleteIds = emptySet()
+                                    scope.launch {
+                                        val (removed, failedFiles) = DownloadActions.deleteRecycled(this@MainActivity, ids, approvedUris)
+                                        selectedRecycled = selectedRecycled - ids
+                                        if (selectedRecycled.isEmpty()) recycleBinSelectionMode = false
+                                        if (failedFiles > 0) {
+                                            message = "已彻底删除 $removed 条记录，有 $failedFiles 个本地文件未能删除。"
+                                            messageIsError = true
+                                        } else if (removed > 0) {
+                                            message = "已彻底删除 $removed 条回收站记录"
+                                            messageIsError = false
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text("彻底删除", color = saltColors().error) }
+                    },
+                    dismissButton = {
+                        SaltTextButton(onClick = { dismissWithAnimation { recycleBinDeleteIds = emptySet() } }) { Text("取消") }
+                    },
+                )
+            }
+
+            postBurnConfirmEntry?.let { confirmEntry ->
+                SaltDialog(
+                    onDismissRequest = { postBurnConfirmEntry = null },
+                    title = { Text("合成弹幕视频") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = confirmEntry.item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                            )
+                            Text(
+                                text = "不会覆盖原视频，将另存为带「[弹幕].mp4」后缀的新文件。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        appHaptics.perform(AppHapticKind.Toggle)
+                                        postBurnIncludeBvid = !postBurnIncludeBvid
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SaltCheckbox(
+                                    checked = postBurnIncludeBvid,
+                                    onCheckedChange = {
+                                        appHaptics.perform(AppHapticKind.Toggle)
+                                        postBurnIncludeBvid = it
+                                    },
+                                )
+                                Text("片头叠加原视频 BV 号弹幕", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        SaltTextButton(
+                            onClick = {
+                                val target = confirmEntry
+                                val includeBvid = postBurnIncludeBvid
+                                dismissWithAnimation {
+                                    postBurnConfirmEntry = null
+                                    if (postBurnJob == null) {
+                                        postBurnEntry = target
+                                        postBurnProgress = 0.02f
+                                        postBurnStatus = "正在准备弹幕合成…"
+                                        postBurnJob = scope.launch {
+                                            try {
+                                                BiliApplication.engine.postBurnDanmakuToCompleted(
+                                                    entry = target,
+                                                    showBvidIntroOverride = includeBvid,
+                                                ) { frac, statusText ->
+                                                    scope.launch(Dispatchers.Main.immediate) {
+                                                        postBurnProgress = frac
+                                                        postBurnStatus = statusText
+                                                    }
+                                                }
+                                                message = "已合成带弹幕视频（后缀 [弹幕].mp4）"
+                                                messageIsError = false
+                                            } catch (e: CancellationException) {
+                                                message = "已取消弹幕合成"
+                                                messageIsError = false
+                                            } catch (e: Exception) {
+                                                message = if (e is BiliException) e.message.orEmpty() else "合成弹幕视频失败，请重试。"
+                                                messageIsError = true
+                                            } finally {
+                                                postBurnEntry = null
+                                                postBurnJob = null
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text("开始合成") }
+                    },
+                    dismissButton = {
+                        SaltTextButton(onClick = { dismissWithAnimation { postBurnConfirmEntry = null } }) { Text("取消") }
+                    },
+                )
+            }
+
+            if (postBurnEntry != null) {
+                SaltDialog(
+                    onDismissRequest = { /* Keep open until cancelled or completed */ },
+                    title = { Text("合成弹幕视频") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = postBurnEntry?.item?.title.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                            )
+                            LinearProgressIndicator(
+                                progress = { postBurnProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            )
+                            Text(
+                                text = postBurnStatus.ifBlank { "正在硬件烧录弹幕…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        SaltTextButton(onClick = { postBurnJob?.cancel() }) { Text("取消合成") }
+                    },
+                )
+            }
+
+            if (showAppUpdateDialog) {
+                val available = appUpdateState as? AppUpdateCheckState.UpdateAvailable
+                if (available == null) {
+                    showAppUpdateDialog = false
+                } else {
+                    SaltDialog(
+                        onDismissRequest = { showAppUpdateDialog = false },
+                        title = { Text("发现新版本 v${available.latest.version}") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "当前版本 v${available.currentVersion} → 最新版本 v${available.latest.version}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                val notes = available.latest.notes.ifBlank { "暂无更新说明，可前往 GitHub Release 页面查看详情。" }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    Text(
+                                        text = notes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            SaltTextButton(onClick = {
+                                val targetUrl = available.latest.downloadUrl
+                                dismissWithAnimation {
+                                    showAppUpdateDialog = false
+                                    runCatching {
+                                        startActivity(Intent(Intent.ACTION_VIEW, targetUrl.toUri()))
+                                    }.onFailure {
+                                        message = "无法打开浏览器下载更新，请手动访问 GitHub Releases。"
+                                        messageIsError = true
+                                    }
+                                }
+                            }) { Text("前往下载") }
+                        },
+                        dismissButton = {
+                            if (available.latest.downloadUrl != available.latest.releaseUrl) {
+                                SaltTextButton(onClick = {
+                                    val releaseUrl = available.latest.releaseUrl
+                                    dismissWithAnimation {
+                                        showAppUpdateDialog = false
+                                        runCatching {
+                                            startActivity(Intent(Intent.ACTION_VIEW, releaseUrl.toUri()))
+                                        }.onFailure {
+                                            message = "无法打开浏览器，请手动访问 GitHub Releases。"
+                                            messageIsError = true
+                                        }
+                                    }
+                                }) { Text("查看发布页") }
+                            }
+                            SaltTextButton(onClick = { dismissWithAnimation { showAppUpdateDialog = false } }) { Text("稍后再说") }
+                        },
+                    )
+                }
+            }
+
+            if (confirmClearRecycleBin) {
+                LaunchedEffect(recycledRows) {
+                    val unchecked = recycledRows.asSequence()
+                        .map { it.entry }
+                        .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
+                        .distinctBy { it.uri }
+                    unchecked.chunked(12).forEach { batch ->
+                        val statuses = coroutineScope {
+                            batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                        }
+                        completedFileStates.putAll(statuses.toMap())
+                    }
+                }
+                val deletableUris = recycledRows.mapNotNull { recycled ->
+                    val uri = recycled.entry.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    uri.takeIf { completedFileStates[uri] == CompletedFileState.Available }
+                }.toSet()
+                SaltDialog(
+                    onDismissRequest = { confirmClearRecycleBin = false },
+                    title = { Text("清空回收站？") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "将永久清空回收站中的全部 ${recycledRows.size} 条记录，操作无法撤销。",
+                                color = saltColors().error,
+                            )
+                            if (deletableUris.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { recycleBinDeleteFiles = !recycleBinDeleteFiles }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SaltCheckbox(
+                                        checked = recycleBinDeleteFiles,
+                                        onCheckedChange = { recycleBinDeleteFiles = it },
+                                    )
+                                    Text("同时删除仍保留的本地文件（${deletableUris.size} 个）")
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        SaltTextButton(
+                            enabled = recycledRows.isNotEmpty(),
+                            onClick = {
+                                val approvedUris = if (recycleBinDeleteFiles) deletableUris else emptySet()
+                                dismissWithAnimation {
+                                    confirmClearRecycleBin = false
+                                    scope.launch {
+                                        val (removed, failedFiles) = DownloadActions.clearRecycleBin(this@MainActivity, approvedUris)
+                                        exitRecycleBinSelection()
+                                        if (failedFiles > 0) {
+                                            message = "已清空 $removed 条回收站记录，有 $failedFiles 个本地文件未能删除。"
+                                            messageIsError = true
+                                        } else if (removed > 0) {
+                                            message = "已清空回收站（共 $removed 条）"
+                                            messageIsError = false
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text("确认清空", color = saltColors().error) }
+                    },
+                    dismissButton = {
+                        SaltTextButton(onClick = { dismissWithAnimation { confirmClearRecycleBin = false } }) { Text("取消") }
                     },
                 )
             }
@@ -1858,6 +2728,7 @@ class MainActivity : ComponentActivity() {
                 var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 val bottomBarMode = when {
                     completedSelectionMode && currentTab == 2 -> "Batch"
+                    currentTab == 3 && settingsSubPage == "RecycleBin" && recycleBinSelectionMode -> "RecycleBinBatch"
                     currentTab == 3 && settingsSubPage != "Overview" -> "Hidden"
                     else -> "Nav"
                 }
@@ -1889,9 +2760,19 @@ class MainActivity : ComponentActivity() {
                         Unit
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(
-                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
-                )) {
+                val scrubberTouchSignal = remember { ScrubberOutsideTouchSignal() }
+                CompositionLocalProvider(LocalScrubberOutsideTouchSignal provides scrubberTouchSignal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                        .pointerInput(scrubberTouchSignal) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                                scrubberTouchSignal.onRootDown()
+                            }
+                        },
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2020,21 +2901,15 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         when (activeTab) {
                                 0 -> MainTabPage(barHeightPx) {
-                                    val chosen = remember(media, selected) { media.filter { it.id in selected } }
-                                    val neteaseReference = chosen.firstOrNull { it.netease != null }
+                                    val neteaseReference = homeChosen.firstOrNull { it.netease != null }
                                         ?: media.firstOrNull { it.netease != null }
                                     val neteaseOptions = remember(neteaseReference) {
                                         neteaseReference?.let(NeteaseQuality::variants).orEmpty()
                                     }
-                                    val canDownload = chosen.isNotEmpty() &&
-                                        chosen.all {
-                                            when {
-                                                it.netease != null -> true
-                                                audioMode(it) -> output(it) != null
-                                                else -> !videoMode(it) || sizes[it.id] != null
-                                            }
-                                        } &&
-                                        !sizeLoading && !loading && !retryParse
+                                    val autoDownloadArmed = homeState.pendingQuickIntent == HomeQuickPendingIntent.AutoDownload
+                                    val inputMatchesParsed = parsedInput != null && input.trim() == parsedInput?.trim()
+                                    val isQuickBusy = pastingClipboard || isLinkParsing ||
+                                        (sizeLoading && (autoDownloadArmed || inputMatchesParsed))
                                     val effectiveCachedInput = parsedInput ?: savedLastInput
                                     HomeScreen(
                                         isActive = isActive,
@@ -2043,13 +2918,24 @@ class MainActivity : ComponentActivity() {
                                         parsedInput = parsedInput,
                                         quickFabEnabled = quickFabEnabled,
                                         quickFabPosition = quickFabPosition,
-                                        showQuickClose = !searchMode && media.isNotEmpty() && activeParsedKey != null &&
-                                            downloadedCurrentBatch,
+                                        showQuickClose = !searchMode && media.isNotEmpty() && activeParsedKey != null,
+                                        isLinkParsing = isLinkParsing,
+                                        isQuickBusy = isQuickBusy,
+                                        autoDownloadArmed = autoDownloadArmed,
+                                        quickFabPulseTrigger = quickFabPulseTrigger,
+                                        guideExpanded = guideExpanded,
+                                        onToggleGuideExpanded = {
+                                            guideExpanded = !guideExpanded
+                                            prefs.edit { putBoolean("homeGuideExpanded", guideExpanded) }
+                                        },
                                         onInputChange = { text ->
                                             if (searchMode) {
                                                 if (searchInput != text && searchSubmitted) resetHomeResults()
                                                 searchInput = text
-                                            } else input = text
+                                            } else {
+                                                if (input != text) homeState.clearPendingQuickIntent()
+                                                input = text
+                                            }
                                         },
                                         search = HomeSearchContent(
                                             active = searchMode,
@@ -2069,7 +2955,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenSearchCollection = ::openSearchCollection,
                                         onBackToSearchResults = ::backToSearchResults,
-                                        loading = loading,
+                                        loading = effectiveLoading,
                                         media = media,
                                         selected = selected,
                                         mode = mode,
@@ -2106,7 +2992,7 @@ class MainActivity : ComponentActivity() {
                                         namingTemplate = namingTemplate,
                                         namingQualityFor = ::namingQuality,
                                         customNames = customNamesMap,
-                                        canDownload = canDownload,
+                                        canDownload = homeCanDownload,
                                         hasMorePages = if (searchMode) searchOffset != null && expandedSearchCollection == null else pages.isNotEmpty(),
                                         cachedInput = effectiveCachedInput,
                                         onRestoreCachedInput = { effectiveCachedInput?.let { input = it } },
@@ -2133,56 +3019,98 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onParse = { if (searchMode) searchNetease() else parseLinks() },
+                                        onCancelParse = ::cancelActiveParse,
                                         onImportLinkFile = { linkFilePicker.launch(arrayOf("text/plain", "application/octet-stream")) },
                                         importingLinkFile = importingFile,
                                         remainingImportedLinks = remainingImportedLinks.size,
                                         onParseImportedBatch = { parseImportedBatch(remainingImportedLinks) },
                                         onPaste = { clipboardText().firstOrNull()?.let { input = it } },
-                                        onQuickPaste = {
-                                            val before = input
-                                            val texts = clipboardText()
-                                            clipboardJob?.cancel()
-                                            clipboardJob = scope.launch {
-                                                val link = withContext(Dispatchers.Default) {
-                                                    texts.asReversed().firstNotNullOfOrNull { Links.clipboardLinks(it).lastOrNull() }
+                                        onQuickFabClick = {
+                                            val decision = HomeQuickPipeline.decideTap(
+                                                HomeQuickTapContext(
+                                                    inputBlank = input.isBlank(),
+                                                    pasting = pastingClipboard,
+                                                    preparingParse = preparingLinkParse,
+                                                    parsing = homeState.isLinkParsing,
+                                                    estimating = sizeLoading,
+                                                    canDownload = homeCanDownload,
+                                                    inputMatchesParsed = inputMatchesParsed,
+                                                    pendingIntent = homeState.pendingQuickIntent,
+                                                ),
+                                            )
+                                            when (decision) {
+                                                HomeQuickTapDecision.StartPaste -> {
+                                                    val before = input
+                                                    val texts = clipboardText()
+                                                    clipboardJob?.cancel()
+                                                    pastingClipboard = true
+                                                    clipboardJob = scope.launch {
+                                                        try {
+                                                            val link = withContext(Dispatchers.Default) {
+                                                                texts.asReversed().firstNotNullOfOrNull { Links.clipboardLinks(it).lastOrNull() }
+                                                            }
+                                                            if (input != before || currentTab != 0 || searchMode || isLinkParsing) {
+                                                                homeState.clearPendingQuickIntent()
+                                                                return@launch
+                                                            }
+                                                            message = if (link == null) "剪贴板中没有可解析的链接。" else ""
+                                                            messageIsError = false
+                                                            if (link == null) {
+                                                                homeState.clearPendingQuickIntent()
+                                                                return@launch
+                                                            }
+                                                            input = link
+                                                            appHaptics.perform(AppHapticKind.Confirm)
+                                                            when (homeState.pendingQuickIntent) {
+                                                                HomeQuickPendingIntent.AutoParse -> {
+                                                                    homeState.clearPendingQuickIntent()
+                                                                    parseLinks()
+                                                                }
+                                                                HomeQuickPendingIntent.AutoDownload -> {
+                                                                    homeState.armedAutoDownloadKey = null
+                                                                    parseLinks()
+                                                                }
+                                                                HomeQuickPendingIntent.None -> Unit
+                                                            }
+                                                        } finally {
+                                                            if (clipboardJob === coroutineContext[Job]) {
+                                                                pastingClipboard = false
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                if (input != before || currentTab != 0 || searchMode || loading) return@launch
-                                                message = if (link == null) "剪贴板中没有可解析的链接。" else ""
-                                                messageIsError = false
-                                                if (link == null) return@launch
-                                                input = link
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                HomeQuickTapDecision.BufferAutoParse -> {
+                                                    homeState.pendingQuickIntent = HomeQuickPendingIntent.AutoParse
+                                                    quickFabPulseTrigger++
+                                                }
+                                                HomeQuickTapDecision.StartParse -> parseLinks()
+                                                HomeQuickTapDecision.ArmAutoDownload -> {
+                                                    homeState.pendingQuickIntent = HomeQuickPendingIntent.AutoDownload
+                                                    homeState.armedAutoDownloadKey = homeState.inFlightParseKey
+                                                        ?: activeParsedKey?.takeIf { inputMatchesParsed }
+                                                    quickFabPulseTrigger++
+                                                }
+                                                HomeQuickTapDecision.StartDownload -> downloadCurrentHomeSelection()
+                                                HomeQuickTapDecision.AlreadyArmedFeedback -> {
+                                                    quickFabPulseTrigger++
+                                                }
                                             }
+                                        },
+                                        onCancelAutoDownload = {
+                                            homeState.clearPendingQuickIntent()
                                         },
                                         onSelectAll = { selected = media.filter { it.x?.available != false }.map { it.id }.toSet() },
                                         onSelectNone = { selected = emptySet() },
                                         onCloseResults = ::closeHomeResults,
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
-                                        onDownloadSelected = {
-                                            enqueueDownloads(homeBatch = currentLinkBatch()) {
-                                                chosen.map { item ->
-                                                    val audio = output(item)
-                                                    val actual = sizes[item.id]
-                                                    val cap = when {
-                                                        item.netease != null -> neteaseCode(item)
-                                                        audio != null || !videoMode(item) -> 0
-                                                        !item.usesBridge && variants.firstOrNull()?.formatId == null -> quality
-                                                        else -> requireNotNull(actual).quality
-                                                    }
-                                                    val customName = customNamesMap[item.id]
-                                                    DownloadEntry(
-                                                        UUID.randomUUID().toString(), item, cap,
-                                                        formatId = audio?.track?.id ?: actual?.formatId,
-                                                        outputFileName = FileNaming.render(item, namingTemplate, customName, audio?.extension ?: ext(item),
-                                                            namingQuality(item), audio),
-                                                        outputFileNameTemplate = namingTemplate.takeIf { item.netease != null && customName == null },
-                                                        audioOutput = audio,
-                                                        xDestination = item.x?.let { XDestination(xGrouped, directory) },
-                                                    )
-                                                }
-                                            }
-                                        },
+                                        onDownloadSelected = { downloadCurrentHomeSelection() },
+                                        includeDanmaku = homeIncludeDanmaku,
+                                        includeBvidIntro = homeIncludeBvidIntro,
+                                        onIncludeDanmakuChange = { homeIncludeDanmaku = it },
+                                        onIncludeBvidIntroChange = { homeIncludeBvidIntro = it },
+                                        scrubberStyle = quickScrubberStyle,
+                                        scrubberKeepOpen = quickScrubberKeepOpen,
                                     )
                                 }
 
@@ -2210,12 +3138,15 @@ class MainActivity : ComponentActivity() {
                                         onFilterChange = { if (isCompletedTab) completedFilter = it else queueFilter = it },
                                         batchInProgress = queueBatchInProgress,
                                         onBatchAction = { action ->
-                                            if (action == QueueBatchAction.ClearCompleted) confirmClearCompleted = true
+                                            if (action == QueueBatchAction.ClearCompleted) askClearCompleted()
                                             else applyQueueBatch(action)
                                         },
                                         downloadMetrics = downloadMetrics,
                                         completedFileStates = completedFileStates,
+                                        completedFileSizes = completedFileSizes,
                                         completedFileRevision = completedFileRevision,
+                                        scrubberStyle = quickScrubberStyle,
+                                        scrubberKeepOpen = quickScrubberKeepOpen,
                                         onCheckCompletedFile = { checkCompletedFile(it) },
                                         listDensity = listDensity,
                                         selectionMode = isCompletedTab && completedSelectionMode,
@@ -2269,6 +3200,12 @@ class MainActivity : ComponentActivity() {
                                             parseLinks(preferAudio = entry.reparseAsAudio, forceRefresh = true)
                                         },
                                         onRedownloadOther = { entry -> redownloadId = entry.id },
+                                        onPostBurnDanmaku = { entry ->
+                                            if (postBurnJob == null) {
+                                                postBurnIncludeBvid = danmakuStyle.showSourceBvidIntro
+                                                postBurnConfirmEntry = entry
+                                            }
+                                        },
                                         onRedownload = { redownloadCompleted(it) },
                                         onManageSession = { kind ->
                                             launchLogin(
@@ -2314,10 +3251,15 @@ class MainActivity : ComponentActivity() {
                                     navLiquidDeform = navLiquidDeform,
                                     navDockPressScale = navDockPressScale,
                                     navRealtimeBlur = navRealtimeBlur,
+                                    visualPerformance = visualPerformance,
                                     autoJumpQueueOnDownload = autoJumpQueueOnDownload,
                                     autoJumpCompletedOnFinish = autoJumpCompletedOnFinish,
                                     quickFabEnabled = quickFabEnabled,
                                     quickFabPosition = quickFabPosition,
+                                    quickScrubberStyle = quickScrubberStyle,
+                                    quickScrubberKeepOpen = quickScrubberKeepOpen,
+                                    preciseSliderStep = preciseSliderStep,
+                                    hapticFeedbackLevel = hapticFeedbackLevel,
                                     expandRelated = expand,
                                     detectClipboard = detect,
                                     xGrouped = xGrouped,
@@ -2326,6 +3268,7 @@ class MainActivity : ComponentActivity() {
                                     embedNeteaseLyrics = embedNeteaseLyrics,
                                     downloadVideoSubtitles = downloadVideoSubtitles,
                                     biliDanmakuFormat = biliDanmakuFormat,
+                                    danmakuStyle = danmakuStyle,
                                     downloadPerformance = BiliApplication.engine.performanceSettings.collectAsStateWithLifecycle().value,
                                     networkSettings = BiliApplication.networkSettings.values.collectAsStateWithLifecycle().value,
                                     directory = directory,
@@ -2426,20 +3369,24 @@ class MainActivity : ComponentActivity() {
                                     onNavDockPressScaleChange = { value -> navDockPressScale = value; prefs.edit { putFloat("navDockPressScale", value) } },
                                     onNavRealtimeBlur = { checked ->
                                         navRealtimeBlur = checked
-                                        prefs.edit { putBoolean("navRealtimeBlur", checked) }
+                                        visualPerformance = visualPerformance.copy(navRealtimeBlur = checked)
+                                        VisualPerformanceSettings.save(prefs, visualPerformance)
+                                    },
+                                    onVisualPerformanceChange = { updated ->
+                                        visualPerformance = updated
+                                        navRealtimeBlur = updated.navRealtimeBlur
+                                        VisualPerformanceSettings.save(prefs, updated)
                                     },
                                     onResetNavAnim = {
                                         navFollowSpeed = 22.5f
                                         navBounciness = 0.20f
                                         navLiquidDeform = 1.15f
                                         navDockPressScale = 1.04f
-                                        navRealtimeBlur = DEFAULT_NAV_REALTIME_BLUR
                                         prefs.edit {
                                             putFloat("navFollowSpeed", navFollowSpeed)
                                             putFloat("navBounciness", navBounciness)
                                             putFloat("navLiquidDeform", navLiquidDeform)
                                             putFloat("navDockPressScale", navDockPressScale)
-                                            putBoolean("navRealtimeBlur", navRealtimeBlur)
                                         }
                                     },
                                     onExpandChange = { checked -> expand = checked; prefs.edit { putBoolean("expandRelated", checked) } },
@@ -2460,6 +3407,22 @@ class MainActivity : ComponentActivity() {
                                         quickFabPosition = value.takeIf { it in QUICK_FAB_POSITIONS } ?: "Right"
                                         prefs.edit { putString("quickFabPosition", quickFabPosition) }
                                     },
+                                    onQuickScrubberStyleChange = { style ->
+                                        quickScrubberStyle = style
+                                        prefs.edit { putString(QuickScrubberStyle.PREF_KEY, style.key) }
+                                    },
+                                    onQuickScrubberKeepOpenChange = { keep ->
+                                        quickScrubberKeepOpen = keep
+                                        prefs.edit { putBoolean(QuickScrubberStyle.KEEP_OPEN_PREF_KEY, keep) }
+                                    },
+                                    onPreciseSliderStepChange = { checked ->
+                                        preciseSliderStep = checked
+                                        prefs.edit { putBoolean("preciseSliderStep", checked) }
+                                    },
+                                    onHapticFeedbackLevelChange = { level ->
+                                        hapticFeedbackLevel = level
+                                        prefs.edit { putString("hapticFeedbackLevel", level.key) }
+                                    },
                                     onXGroupedChange = { checked -> xGrouped = checked; prefs.edit { putBoolean("xGrouped", checked) } },
                                     onAutoCollectionDirectoryChange = { checked ->
                                         autoCollectionDirectory = checked
@@ -2479,10 +3442,22 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onBiliDanmakuFormatChange = { format ->
                                         biliDanmakuFormat = format
+                                        homeIncludeDanmaku = format != BiliDanmakuFormat.Off
                                         prefs.edit { putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, format.setting) }
+                                    },
+                                    onDanmakuStyleChange = { updated ->
+                                        val normalized = updated.normalized()
+                                        if (normalized.showSourceBvidIntro != danmakuStyle.showSourceBvidIntro) {
+                                            homeIncludeBvidIntro = normalized.showSourceBvidIntro
+                                        }
+                                        danmakuStyle = normalized
+                                        DanmakuStyleSettings.save(prefs, normalized)
                                     },
                                     onConcurrentDownloadsChange = { count ->
                                         BiliApplication.engine.configureDownloads { it.copy(concurrentDownloads = count) }
+                                    },
+                                    onDownloadThreadsChange = { threads ->
+                                        BiliApplication.engine.configureDownloads { it.copy(downloadThreadsPerTask = threads) }
                                     },
                                     onTaskSpeedLimitChange = { limit ->
                                         BiliApplication.engine.configureDownloads { it.copy(taskSpeedLimitKbPerSecond = limit) }
@@ -2516,6 +3491,110 @@ class MainActivity : ComponentActivity() {
                                             message = "无法打开浏览器，请访问 github.com/WkJ01N/BiliDownload。"
                                             messageIsError = true
                                         }
+                                    },
+                                    appUpdateState = appUpdateState,
+                                    onCheckAppUpdate = {
+                                        if (appUpdateState is AppUpdateCheckState.Checking) return@SettingsScreen
+                                        val existingAvailable = appUpdateState as? AppUpdateCheckState.UpdateAvailable
+                                        if (existingAvailable != null) {
+                                            showAppUpdateDialog = true
+                                            return@SettingsScreen
+                                        }
+                                        appUpdateState = AppUpdateCheckState.Checking
+                                        scope.launch {
+                                            val result = AppUpdateChecker.check(
+                                                currentVersion = BuildConfig.VERSION_NAME,
+                                                supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                                            )
+                                            appUpdateState = result
+                                            when (result) {
+                                                is AppUpdateCheckState.UpdateAvailable -> showAppUpdateDialog = true
+                                                is AppUpdateCheckState.UpToDate -> {
+                                                    message = "当前已是最新版本（v${result.currentVersion}）"
+                                                    messageIsError = false
+                                                }
+                                                is AppUpdateCheckState.Failed -> {
+                                                    message = result.message
+                                                    messageIsError = true
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
+                                    },
+                                    recycleBinCount = recycledCount,
+                                    recycleBinAutoDeleteDays = recycleBinAutoDeleteDays,
+                                    recycleBinContent = {
+                                        RecycleBinScreen(
+                                            isActive = isActive && settingsSubPage == "RecycleBin",
+                                            entries = recycledRows,
+                                            visible = visibleRecycled,
+                                            query = recycleBinQuery,
+                                            filter = recycleBinFilter,
+                                            autoDeleteDays = recycleBinAutoDeleteDays,
+                                            listDensity = listDensity,
+                                            quickFabPosition = quickFabPosition,
+                                            completedFileStates = completedFileStates,
+                                            completedFileSizes = completedFileSizes,
+                                            completedFileRevision = completedFileRevision,
+                                            scrubberStyle = quickScrubberStyle,
+                                            scrubberKeepOpen = quickScrubberKeepOpen,
+                                            onCheckCompletedFile = { checkCompletedFile(it) },
+                                            selectionMode = recycleBinSelectionMode,
+                                            selectedIds = selectedRecycled,
+                                            onBack = {
+                                                exitRecycleBinSelection()
+                                                settingsSubPage = "Overview"
+                                            },
+                                            onQueryChange = { recycleBinQuery = it },
+                                            onFilterChange = { recycleBinFilter = it },
+                                            onAutoDeleteDaysChange = { days ->
+                                                val normalized = RecycleBinPolicy.normalizeDays(days)
+                                                recycleBinAutoDeleteDays = normalized
+                                                prefs.edit { putInt(RecycleBinPolicy.PREF_AUTO_DELETE_DAYS, normalized) }
+                                                scope.launch {
+                                                    val purged = if (normalized > 0) {
+                                                        withContext(Dispatchers.IO) { BiliApplication.store.purgeExpiredRecycleBin(normalized) }
+                                                    } else 0
+                                                    message = if (purged > 0) {
+                                                        "已设为${RecycleBinPolicy.autoDeleteLabel(normalized)}，并清理了 $purged 条过期记录"
+                                                    } else {
+                                                        "回收站自动清理已设为：${RecycleBinPolicy.autoDeleteLabel(normalized)}"
+                                                    }
+                                                    messageIsError = false
+                                                }
+                                            },
+                                            onEnterSelection = { initialId ->
+                                                recycleBinSelectionMode = true
+                                                if (initialId != null) selectedRecycled = selectedRecycled + initialId
+                                            },
+                                            onToggleSelect = { id ->
+                                                selectedRecycled = if (id in selectedRecycled) selectedRecycled - id else selectedRecycled + id
+                                            },
+                                            onExitSelection = ::exitRecycleBinSelection,
+                                            onRestore = { recycled ->
+                                                scope.launch {
+                                                    val count = withContext(Dispatchers.IO) {
+                                                        BiliApplication.store.restoreFromRecycleBin(setOf(recycled.entry.id))
+                                                    }
+                                                    if (count > 0) {
+                                                        completedFileRevision++
+                                                        message = "已恢复到「已完成」"
+                                                        messageIsError = false
+                                                    }
+                                                }
+                                            },
+                                            onPermanentDelete = { recycled ->
+                                                recycleBinDeleteFiles = false
+                                                recycleBinDeleteIds = setOf(recycled.entry.id)
+                                            },
+                                            onClearAll = {
+                                                if (recycledRows.isNotEmpty()) {
+                                                    recycleBinDeleteFiles = false
+                                                    confirmClearRecycleBin = true
+                                                }
+                                            },
+                                            listState = recycleBinListState,
+                                        )
                                     },
                                 ) }
                             }
@@ -2592,6 +3671,52 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
+                    val activeStartupUpdate = startupUpdatePrompt
+                    SaltAnimatedAlertBanner(
+                        visible = activeStartupUpdate != null && message.isBlank(),
+                        message = activeStartupUpdate?.let { "发现新版本 v${it.version}，点击查看更新" }.orEmpty(),
+                        isError = false,
+                        onDismiss = {
+                            activeStartupUpdate?.let { markStartupUpdateDismissed(it.version) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .zIndex(4f),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        autoDismissMs = 5500L,
+                        allowAutoDismissWithActions = true,
+                        floating = true,
+                        actions = activeStartupUpdate?.let { info ->
+                            {
+                                SaltTextButton(onClick = {
+                                    markStartupUpdateDismissed(info.version)
+                                    showAppUpdateDialog = true
+                                }) { Text("查看") }
+                            }
+                        },
+                    )
+
+                    if (bottomBarMode != "Hidden") {
+                        val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(navInsetBottom + 14.dp)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false).consume()
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            event.changes.forEach { it.consume() }
+                                            if (event.changes.none { it.pressed }) break
+                                        }
+                                    }
+                                },
+                        )
+                    }
+
                     AnimatedContent(
                         targetState = bottomBarMode,
                         modifier = Modifier.align(Alignment.BottomCenter)
@@ -2636,6 +3761,11 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val selectedVisible = remember(selectedCompleted, allIds) { selectedCompleted.intersect(allIds) }
                                 val allSelected = allIds.isNotEmpty() && selectedVisible.size == allIds.size
+                                val selectedRows = remember(visibleCompleted, selectedVisible) {
+                                    visibleCompleted.filter { it.id in selectedVisible }
+                                }
+                                val primaryAction = RecycleBinPolicy.resolveCompletedBatchAction(selectedRows, completedFileStates)
+                                val hasMissingSelected = primaryAction == CompletedBatchPrimaryAction.RedownloadMissing
                                 SaltBatchActionBar(
                                     selectedCount = selectedVisible.size,
                                     allSelected = allSelected,
@@ -2643,56 +3773,114 @@ class MainActivity : ComponentActivity() {
                                     onToggleSelectAll = {
                                         selectedCompleted = if (allSelected) selectedCompleted - allIds else selectedCompleted + allIds
                                     },
-                                    onBatchShare = { scope.launch {
-                                        try {
-                                            val selectedRows = visibleCompleted.filter { it.id in selectedVisible }
-                                            val chosen = selectedRows.filter { checkCompletedFile(it) != CompletedFileState.Missing }
-                                            val uris = ArrayList(chosen.mapNotNull { it.uri?.toUri() })
-                                            if (uris.size == 1) {
-                                                val single = chosen.first()
-                                                startActivity(
-                                                    Intent.createChooser(
-                                                        Intent(Intent.ACTION_SEND)
-                                                            .setType(single.mime)
-                                                            .putExtra(Intent.EXTRA_STREAM, uris[0])
-                                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                            .apply { clipData = ClipData.newRawUri("file", uris[0]) },
-                                                        "分享文件",
-                                                    ),
-                                                )
-                                            } else if (uris.isNotEmpty()) {
-                                                val mimeType = when {
-                                                    chosen.all { it.mime.startsWith("video/") } -> "video/*"
-                                                    chosen.all { it.mime.startsWith("audio/") } -> "audio/*"
-                                                    chosen.all { it.mime.startsWith("image/") } -> "image/*"
-                                                    else -> "*/*"
+                                    primaryLabel = if (hasMissingSelected) "下载缺失项" else "分享",
+                                    primaryIconRes = if (hasMissingSelected) R.drawable.ic_download else R.drawable.ic_share,
+                                    primaryAccent = hasMissingSelected,
+                                    primaryActionKey = primaryAction,
+                                    onPrimaryAction = {
+                                        if (hasMissingSelected) {
+                                            scope.launch {
+                                                val missingRows = selectedRows.filter { checkCompletedFile(it) == CompletedFileState.Missing }
+                                                if (missingRows.isNotEmpty()) {
+                                                    redownloadCompletedBatch(missingRows)
+                                                } else {
+                                                    message = "所选本地文件均正常，可直接分享。"
+                                                    messageIsError = false
                                                 }
-                                                val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                                    type = mimeType
-                                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                    clipData = ClipData.newRawUri("files", uris[0]).apply {
-                                                        for (i in 1 until uris.size) addItem(ClipData.Item(uris[i]))
+                                            }
+                                        } else {
+                                            scope.launch {
+                                                try {
+                                                    val chosen = selectedRows.filter { checkCompletedFile(it) != CompletedFileState.Missing }
+                                                    val uris = ArrayList(chosen.mapNotNull { it.uri?.toUri() })
+                                                    if (uris.size == 1) {
+                                                        val single = chosen.first()
+                                                        startActivity(
+                                                            Intent.createChooser(
+                                                                Intent(Intent.ACTION_SEND)
+                                                                    .setType(single.mime)
+                                                                    .putExtra(Intent.EXTRA_STREAM, uris[0])
+                                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                    .apply { clipData = ClipData.newRawUri("file", uris[0]) },
+                                                                "分享文件",
+                                                            ),
+                                                        )
+                                                    } else if (uris.isNotEmpty()) {
+                                                        val mimeType = when {
+                                                            chosen.all { it.mime.startsWith("video/") } -> "video/*"
+                                                            chosen.all { it.mime.startsWith("audio/") } -> "audio/*"
+                                                            chosen.all { it.mime.startsWith("image/") } -> "image/*"
+                                                            else -> "*/*"
+                                                        }
+                                                        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                                            type = mimeType
+                                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            clipData = ClipData.newRawUri("files", uris[0]).apply {
+                                                                for (i in 1 until uris.size) addItem(ClipData.Item(uris[i]))
+                                                            }
+                                                        }
+                                                        startActivity(Intent.createChooser(shareIntent, "批量分享 (${uris.size})"))
                                                     }
+                                                    if (chosen.size < selectedRows.size) {
+                                                        message = if (chosen.isEmpty()) MissingCompletedFileLabel
+                                                        else "已跳过移动或删除的文件。"
+                                                        messageIsError = false
+                                                    }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    message = "部分文件无法分享，请确认文件仍然存在。"
+                                                    messageIsError = true
                                                 }
-                                                startActivity(Intent.createChooser(shareIntent, "批量分享 (${uris.size})"))
                                             }
-                                            if (chosen.size < selectedRows.size) {
-                                                message = if (chosen.isEmpty()) MissingCompletedFileLabel
-                                                else "已跳过移动或删除的文件。"
-                                                messageIsError = false
-                                            }
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            message = "部分文件无法分享，请确认文件仍然存在。"
-                                            messageIsError = true
                                         }
-                                    } },
+                                    },
                                     onBatchDelete = {
                                         if (selectedVisible.isNotEmpty()) askRemove(selectedVisible)
                                     },
-                                    onExit = ::exitCompletedSelection,
+                                    backdropLayer = if (navRealtimeBlur) contentBackdropLayer else null,
+                                    backdropCoords = contentCoords,
+                                    observeBackdrop = observeBackdrop,
+                                )
+                            }
+                            "RecycleBinBatch" -> {
+                                val allIds = remember(visibleRecycled) { visibleRecycled.mapTo(HashSet()) { it.entry.id } }
+                                val selectedVisible = remember(selectedRecycled, allIds) { selectedRecycled.intersect(allIds) }
+                                val allSelected = allIds.isNotEmpty() && selectedVisible.size == allIds.size
+                                SaltBatchActionBar(
+                                    selectedCount = selectedVisible.size,
+                                    allSelected = allSelected,
+                                    selectAllEnabled = allIds.isNotEmpty(),
+                                    onToggleSelectAll = {
+                                        selectedRecycled = if (allSelected) selectedRecycled - allIds else selectedRecycled + allIds
+                                    },
+                                    primaryLabel = "恢复",
+                                    primaryIconRes = R.drawable.ic_refresh,
+                                    primaryAccent = true,
+                                    primaryActionKey = "recycle_restore",
+                                    deleteLabel = "彻底删除",
+                                    onPrimaryAction = {
+                                        if (selectedVisible.isNotEmpty()) {
+                                            scope.launch {
+                                                val count = withContext(Dispatchers.IO) {
+                                                    BiliApplication.store.restoreFromRecycleBin(selectedVisible)
+                                                }
+                                                exitRecycleBinSelection()
+                                                if (count > 0) {
+                                                    completedFileRevision++
+                                                    message = "已恢复 $count 条记录到「已完成」"
+                                                    messageIsError = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onBatchDelete = {
+                                        if (selectedVisible.isNotEmpty()) {
+                                            recycleBinDeleteFiles = false
+                                            recycleBinDeleteIds = selectedVisible
+                                        }
+                                    },
                                     backdropLayer = if (navRealtimeBlur) contentBackdropLayer else null,
                                     backdropCoords = contentCoords,
                                     observeBackdrop = observeBackdrop,
@@ -2708,7 +3896,7 @@ class MainActivity : ComponentActivity() {
                                         if (idx == 3 && settingsSubPage != "Overview") {
                                             settingsSubPage = "Overview"
                                         } else {
-                                            scope.launch { listStates[idx].animateScrollToItem(0) }
+                                            scope.launch { smoothScrollToTop(listStates[idx]) }
                                         }
                                     },
                                     followSpeed = navFollowSpeed,
@@ -2724,6 +3912,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                }
+            }
             }
         }
     }

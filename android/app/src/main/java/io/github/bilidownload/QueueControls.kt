@@ -64,7 +64,11 @@ internal enum class CompletedFileFilter(val label: String) {
 }
 
 internal enum class QueueSortOrder(val label: String) {
-    Newest("最新优先"), Oldest("最早优先"), TitleAsc("按标题 A-Z"),
+    Newest("最新优先"),
+    Oldest("最早优先"),
+    SizeDesc("文件从大到小"),
+    SizeAsc("文件从小到大"),
+    TitleAsc("按标题 A-Z"),
 }
 
 internal data class QueueFilterState(
@@ -82,10 +86,11 @@ internal data class QueueFilterState(
             mediaType != QueueMediaType.All,
             taskState != QueueTaskStateFilter.All,
             fileFilter != CompletedFileFilter.All,
-            sortOrder != QueueSortOrder.Newest,
         ).count { it }
 
-    val isDefault: Boolean get() = activeFilterCount == 0
+    val hasActiveFilters: Boolean get() = activeFilterCount > 0
+
+    val isDefault: Boolean get() = activeFilterCount == 0 && sortOrder == QueueSortOrder.Newest
 }
 
 internal fun retainVisibleSelection(selected: Set<String>, visible: List<DownloadEntry>): Set<String> {
@@ -109,12 +114,33 @@ internal class QueueSearch {
         query: String,
         filter: QueueFilterState,
         completedFileStates: Map<out String?, CompletedFileState> = emptyMap(),
+        completedFileSizes: Map<out String?, Long?> = emptyMap(),
     ): List<DownloadEntry> {
         val terms = normalized(query).split(Separators).filter { it.isNotEmpty() }
         if (documents.size.toLong() > 2L * entries.size) {
             documents.keys.retainAll(entries.mapTo(HashSet(entries.size)) { it.id })
         }
-        if (terms.isEmpty() && filter.isDefault) return entries
+        fun effectiveSize(entry: DownloadEntry): Long? =
+            entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[entry.uri]?.takeIf { it > 0L }
+        fun effectiveTime(entry: DownloadEntry): Long =
+            entry.completedAtMs.takeIf { it > 0L } ?: entry.createdAtMs.takeIf { it > 0L } ?: 0L
+        if (terms.isEmpty() && filter.isDefault) {
+            if (entries.size <= 1) return entries
+            var ordered = true
+            for (i in 1 until entries.size) {
+                if (effectiveTime(entries[i - 1]) < effectiveTime(entries[i])) {
+                    ordered = false
+                    break
+                }
+            }
+            if (ordered) return entries
+            return entries.withIndex()
+                .sortedWith(
+                    compareByDescending<IndexedValue<DownloadEntry>> { effectiveTime(it.value) }
+                        .thenBy { it.index },
+                )
+                .map { it.value }
+        }
         val hasPlatformFilter = filter.hasPlatformFilter
         val matches = entries.filter { entry ->
             (!hasPlatformFilter || QueuePlatform.of(entry.item) in filter.platforms) &&
@@ -122,9 +148,33 @@ internal class QueueSearch {
                 filter.taskState.accepts(entry.state) && filter.fileFilter.accepts(entry.uri, completedFileStates) &&
                 (terms.isEmpty() || document(entry).let { text -> terms.all { it in text } })
         }
+        val hasRealTimestamps = matches.any { effectiveTime(it) > 0L }
         return when (filter.sortOrder) {
-            QueueSortOrder.Newest -> matches
-            QueueSortOrder.Oldest -> matches.asReversed()
+            QueueSortOrder.Newest -> if (hasRealTimestamps) {
+                matches.withIndex()
+                    .sortedWith(
+                        compareByDescending<IndexedValue<DownloadEntry>> { effectiveTime(it.value) }
+                            .thenBy { it.index },
+                    )
+                    .map { it.value }
+            } else matches
+            QueueSortOrder.Oldest -> if (hasRealTimestamps) {
+                matches.withIndex()
+                    .sortedWith(
+                        compareBy<IndexedValue<DownloadEntry>> { effectiveTime(it.value) <= 0L }
+                            .thenBy { effectiveTime(it.value) }
+                            .thenByDescending { it.index },
+                    )
+                    .map { it.value }
+            } else matches.asReversed()
+            QueueSortOrder.SizeDesc -> matches.sortedWith(
+                compareBy<DownloadEntry> { effectiveSize(it) == null }
+                    .thenByDescending { effectiveSize(it) ?: 0L },
+            )
+            QueueSortOrder.SizeAsc -> matches.sortedWith(
+                compareBy<DownloadEntry> { effectiveSize(it) == null }
+                    .thenBy { effectiveSize(it) ?: Long.MAX_VALUE },
+            )
             QueueSortOrder.TitleAsc -> matches.map { normalized(it.item.title).trim() to it }.sortedBy { it.first }.map { it.second }
         }
     }

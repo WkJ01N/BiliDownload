@@ -54,7 +54,10 @@ public sealed class AppServices : IAsyncDisposable
             Path.Combine(AppContext.BaseDirectory, "Assets", "youtube_bridge.py"), () => ReadCookies(false), () => ReadCookies(true),
             proxy: target => Network().BridgeProxyFor(target));
         Media = new(Bili, youtube, () => Settings.ExpandRelatedItems, Netease, network: Network);
-        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease, () => Settings);
+        var danmakuMuxer = new DanmakuMuxer(
+            nativeGpuAvailable: () => WindowsGpuDanmakuBurner.IsAvailable,
+            nativeGpuBurn: WindowsGpuDanmakuBurner.BurnAsync);
+        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease, () => Settings, danmakuMuxer);
     }
     private static Version? EngineVersion(ComponentPackage p) => Version.TryParse(p.Version?.Replace('-', '.'), out var value) ? value : null;
     private static bool IsNewer(ComponentPackage a, ComponentPackage b) => EngineVersion(a) > EngineVersion(b);
@@ -118,12 +121,20 @@ public sealed class AppServices : IAsyncDisposable
             SaveSettings(Settings with { LastParsedInput = input });
     }
 
+    public void SaveHomeGuideExpanded(bool expanded)
+    {
+        if (settingsStore.CanSaveAutomatically && Settings.HomeGuideExpanded != expanded)
+            SaveSettings(Settings with { HomeGuideExpanded = expanded });
+    }
+
     public void SaveSettings(AppSettings settings)
     {
         settings = settings with
         {
             ConcurrentDownloads = AppSettings.NormalizeConcurrentDownloads(settings.ConcurrentDownloads),
+            DownloadThreadsPerTask = AppSettings.NormalizeDownloadThreads(settings.DownloadThreadsPerTask),
             TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(settings.TaskSpeedLimitKbPerSecond),
+            QuickScrubberStyle = AppSettings.NormalizeQuickScrubberStyle(settings.QuickScrubberStyle),
             Network = settings.Network?.Validate()
         };
         settingsStore.Save(settings);

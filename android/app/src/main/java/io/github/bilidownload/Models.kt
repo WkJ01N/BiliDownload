@@ -39,7 +39,10 @@ data class DownloadPlan(val variant: Variant, val video: List<StreamPart>, val a
 data class DownloadEntry(val id: String, val item: MediaItem, val quality: Int,
     val state: String = "Queued", val progress: Float = 0f, val message: String = "等待下载", val uri: String? = null, val failureKind: String? = null, val outputFileName: String? = null, val finalFileName: String? = null, val formatId: String? = null, val audioOutput: AudioOutput? = null, val xDestination: XDestination? = null,
     val collectionDirectory: String? = null, val outputFileNameTemplate: String? = null,
-    val runGeneration: Long = 0, @Transient val publicationPending: Boolean = false)
+    val runGeneration: Long = 0, @Transient val publicationPending: Boolean = false,
+    val createdAtMs: Long = 0L, val completedAtMs: Long = 0L, val fileSizeBytes: Long? = null,
+    val danmakuFormatOverride: String? = null,
+    val danmakuShowBvidIntroOverride: Boolean? = null)
 enum class BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, YoutubeConnect, AudioComponent, AudioConnect, TrackChanged, XSession, XComponent, GifComponent, NeteaseSession, NeteaseVip }
 enum class SessionState { Guest, Saved, Authenticated, Expired }
 enum class LoginOutcome { Success, Canceled, Failed }

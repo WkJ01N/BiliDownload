@@ -44,12 +44,19 @@ public sealed partial class QueuePage
             original.IsSelected = true;
             Tasks.UpdateLayout();
             if (BatchSelectButton.Visibility != Visibility.Visible || BatchSelectLabel.Text != "取消" || BatchBar.Visibility != Visibility.Visible ||
+                PageTitle.Text != "已选 1 项" || BatchCopyLabel.Text != "复制文件" ||
                 indicator.Visibility != Visibility.Visible || indicator.CornerRadius.TopLeft != 6 || indicator.ActualWidth < 19 ||
                 indicator.TransformToVisual(card).TransformPoint(new Point()).X < 12 || cover.TransformToVisual(card).TransformPoint(new Point()).X - inset < 31 ||
                 original.SelectionItemStatus != "已选中")
                 throw new InvalidOperationException("The completed queue did not expose its inset selection state and cancel action.");
+            original.UpdateFileStatus(original.Data.FilePath, CompletedFileStatus.Missing);
+            UpdateBatchChrome();
+            if (original.StateLabel != "已删除" || BatchCopyLabel.Text != "下载缺失项")
+                throw new InvalidOperationException("Missing completed file did not switch the badge to 已删除 and batch action to 下载缺失项.");
+            original.UpdateFileStatus(original.Data.FilePath, CompletedFileStatus.Available);
+            UpdateBatchChrome();
             BatchSelect_Click(this, null!);
-            if (original.IsSelected || BatchSelectLabel.Text != "批量选择" || BatchBar.Visibility != Visibility.Collapsed)
+            if (original.IsSelected || BatchSelectLabel.Text != "批量选择" || BatchBar.Visibility != Visibility.Collapsed || PageTitle.Text != "已完成")
                 throw new InvalidOperationException("Cancel did not exit completed selection mode.");
         }
 
@@ -70,9 +77,9 @@ public sealed partial class QueuePage
             ApplyVisibleRows();
             criteria = criteria with { SortOrder = QueueSortOrder.Oldest };
             ApplyVisibleRows();
-            if (!ReferenceEquals(rows[0], original) || QueueFilterCount.Visibility != Visibility.Visible ||
-                !actions.Contains(NotifyCollectionChangedAction.Move) || QueueFilterCount.Text != "· 1")
-                throw new InvalidOperationException("Changing sort did not move existing rows or update the filter badge.");
+            if (!ReferenceEquals(rows[0], original) || QueueFilterCount.Visibility != Visibility.Collapsed ||
+                !actions.Contains(NotifyCollectionChangedAction.Move))
+                throw new InvalidOperationException("Changing sort did not move existing rows or wrongly lit up the filter badge.");
 
             criteria = originalCriteria with { MediaType = QueueMediaType.Document };
             ApplyVisibleRows();

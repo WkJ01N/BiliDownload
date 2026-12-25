@@ -27,11 +27,15 @@ public sealed partial class QueuePage : Page
     private bool selectionMode;
     private bool changingSelection;
     private bool displayedSelectionMode;
+    private bool displayedBatchMissingMode;
     private bool applyingBatch;
     private CancellationTokenSource? noticeCts;
     private CancellationTokenSource? fileCheckLifetime;
     private bool checkingFiles;
     private bool fileCheckRequested;
+    private int queueTipIndex = Random.Shared.Next(PageFooters.QueueTips.Count);
+    private int queueKaomojiIndex = Random.Shared.Next(PageFooters.QueueKaomojis.Count);
+    private int completedKaomojiIndex = Random.Shared.Next(PageFooters.CompletedKaomojis.Count);
 
     public void ShowSmokeState(DownloadState state)
     {
@@ -64,6 +68,8 @@ public sealed partial class QueuePage : Page
         };
         InitializeComponent();
         Tasks.ItemsSource = rows;
+        QueueScrollTopButton.IndicatorProvider = QueueScrollIndicator;
+        QueueScrollTopButton.LandmarksProvider = QueueScrollLandmarks;
         Tasks.Loaded += (_, _) => AttachQueueScrollViewer();
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         Loaded += (_, _) =>
@@ -243,7 +249,7 @@ public sealed partial class QueuePage : Page
 
     private async Task CheckVisibleFilesAsync()
     {
-        if (fileCheckLifetime == null || smoke) return;
+        if (fileCheckLifetime == null || smoke || queueScrubbing) return;
         var ct = fileCheckLifetime.Token;
         checkingFiles = true;
         try
@@ -253,15 +259,27 @@ public sealed partial class QueuePage : Page
             var results = await Task.Run(() => targets.Select(target =>
             {
                 ct.ThrowIfCancellationRequested();
-                return (target.Id, target.FilePath, Status: CompletedFile.Check(target.FilePath));
+                return (target.Id, target.FilePath, target.FileSizeBytes, Inspection: CompletedFile.Inspect(target.FilePath));
             }).ToArray(), ct);
             ct.ThrowIfCancellationRequested();
             var currentPaths = pageTasks.ToDictionary(task => task.Id, task => task.FilePath);
             var changed = false;
+            Dictionary<Guid, long>? sizesToBackfill = null;
             foreach (var result in results)
+            {
                 if (currentPaths.TryGetValue(result.Id, out var path) && path == result.FilePath)
-                    changed |= RecordFileStatus(result.Id, path, result.Status);
-            if (FiltersByFile && changed) ApplyVisibleRows();
+                {
+                    changed |= RecordFileInspection(result.Id, path, result.Inspection.Status, result.Inspection.SizeBytes);
+                    if (result.FileSizeBytes == null && result.Inspection.SizeBytes is > 0)
+                    {
+                        sizesToBackfill ??= new Dictionary<Guid, long>();
+                        sizesToBackfill[result.Id] = result.Inspection.SizeBytes.Value;
+                    }
+                }
+            }
+            if (sizesToBackfill is { Count: > 0 })
+                _ = App.Services.Queue.BackfillFileSizesAsync(sizesToBackfill);
+            if ((FiltersByFile || SortsBySize) && changed) ApplyVisibleRows();
             else if (selectionMode) UpdateBatchChrome();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -316,6 +334,7 @@ public sealed partial class QueuePage : Page
         CompletedCountText.Text = completed
             ? (hasFilters ? $"已完成 {visible.Count}/{pageTasks.Length}" : $"已完成 {visible.Count}")
             : (hasFilters ? $"队列 {visible.Count}/{pageTasks.Length}" : $"队列 {visible.Count}");
+        UpdateCompletedCompanionFooter();
         if (!completed)
             ActiveCountText.Text = $"进行中 {visible.Count(task => QueueBatch.CanApply(task, QueueBatchAction.PauseAll))}";
         UiMotion.SetVisibilityAnimated(Empty, visible.Count == 0, offsetY: 8, revealMs: 220, hideMs: 140);
@@ -328,6 +347,61 @@ public sealed partial class QueuePage : Page
         EmptySubtitle.Text = completed ? "下载完成的内容会显示在这里" : "下载完成后会自动归入「已完成」";
         EmptyAction.Content = hasFilters ? "清除筛选" : "去解析链接";
         UpdateBatchChrome();
+    }
+
+    private void UpdateCompletedCompanionFooter()
+    {
+        if (CompletedCompanionFooter == null || CompletedCompanionCountText == null || CompletedCompanionKaomojiText == null) return;
+        var showCompleted = completed && pageTasks.Length > 0;
+        CompletedCompanionFooter.Visibility = showCompleted ? Visibility.Visible : Visibility.Collapsed;
+        if (showCompleted)
+        {
+            CompletedCompanionCountText.Text = PageFooters.CompletedCompanionLabel(pageTasks.Length);
+            CompletedCompanionKaomojiText.Text = PageFooters.CompletedKaomojis[Math.Clamp(completedKaomojiIndex, 0, PageFooters.CompletedKaomojis.Count - 1)];
+        }
+
+        var tip = PageFooters.QueueTips[Math.Clamp(queueTipIndex, 0, PageFooters.QueueTips.Count - 1)];
+        var face = PageFooters.QueueKaomojis[Math.Clamp(queueKaomojiIndex, 0, PageFooters.QueueKaomojis.Count - 1)];
+        if (QueueEmptyTipsButton != null)
+        {
+            QueueEmptyTipsButton.Visibility = !completed ? Visibility.Visible : Visibility.Collapsed;
+            QueueEmptyTipText.Text = tip;
+            QueueEmptyKaomojiText.Text = face;
+        }
+        if (QueueListTipsFooter != null)
+        {
+            QueueListTipsFooter.Visibility = !completed && rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            QueueListTipText.Text = tip;
+            QueueListKaomojiText.Text = face;
+        }
+    }
+
+    private void QueueTips_Click(object sender, RoutedEventArgs e)
+    {
+        queueTipIndex = PageFooters.NextDistinctIndex(queueTipIndex, PageFooters.QueueTips.Count);
+        queueKaomojiIndex = PageFooters.NextDistinctIndex(queueKaomojiIndex, PageFooters.QueueKaomojis.Count);
+        var tip = PageFooters.QueueTips[queueTipIndex];
+        var face = PageFooters.QueueKaomojis[queueKaomojiIndex];
+        void Apply()
+        {
+            if (QueueEmptyTipText != null) QueueEmptyTipText.Text = tip;
+            if (QueueEmptyKaomojiText != null) QueueEmptyKaomojiText.Text = face;
+            if (QueueListTipText != null) QueueListTipText.Text = tip;
+            if (QueueListKaomojiText != null) QueueListKaomojiText.Text = face;
+        }
+        if (rows.Count == 0 && QueueEmptyTipsContent != null)
+            UiMotion.AnimateFloatingButtonState(QueueEmptyTipsContent, Apply);
+        else if (QueueListTipsContent != null)
+            UiMotion.AnimateFloatingButtonState(QueueListTipsContent, Apply);
+        else
+            Apply();
+    }
+
+    private void CompletedCompanion_Click(object sender, RoutedEventArgs e)
+    {
+        completedKaomojiIndex = PageFooters.NextDistinctIndex(completedKaomojiIndex, PageFooters.CompletedKaomojis.Count);
+        var face = PageFooters.CompletedKaomojis[completedKaomojiIndex];
+        UiMotion.AnimateFloatingButtonState(CompletedCompanionKaomojiText, () => CompletedCompanionKaomojiText.Text = face);
     }
 
     private void ReconcileVisibleRows(IReadOnlyList<DownloadTaskViewModel> next)
@@ -369,7 +443,8 @@ public sealed partial class QueuePage : Page
         UiMotion.SetVisibilityAnimated(BatchSelectButton, completed && (rows.Count > 0 || selectionMode), offsetY: -4);
         UiMotion.SetVisibilityAnimated(BatchBar, completed && selectionMode, offsetY: -6, revealMs: 210, hideMs: 160);
         BatchBar.IsHitTestVisible = completed && selectionMode;
-        if (displayedSelectionMode != selectionMode)
+        var selectionModeChanged = displayedSelectionMode != selectionMode;
+        if (selectionModeChanged)
         {
             displayedSelectionMode = selectionMode;
             var label = selectionMode ? "取消" : "批量选择";
@@ -377,13 +452,31 @@ public sealed partial class QueuePage : Page
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BatchSelectButton, label);
             UiMotion.AnimateFloatingButtonState(BatchSelectLabel, () => BatchSelectLabel.Text = label);
         }
+
+        var selectedRows = selectionMode ? rows.Where(r => r.IsSelected).ToArray() : [];
+        var count = selectedRows.Length;
+        var expectedTitle = completed && selectionMode ? $"已选 {count} 项" : (completed ? "已完成" : "下载队列");
+        if (PageTitle.Text != expectedTitle)
+        {
+            if (selectionModeChanged)
+                UiMotion.AnimateFloatingButtonState(PageTitle, () => PageTitle.Text = expectedTitle);
+            else
+                PageTitle.Text = expectedTitle;
+        }
         if (!selectionMode) return;
 
-        var count = rows.Count(r => r.IsSelected);
-        SelectedCountText.Text = $"已选 {count} 项";
         SelectAllButton.IsEnabled = count < rows.Count;
         SelectNoneButton.IsEnabled = count > 0;
-        BatchCopyButton.IsEnabled = rows.Any(row => row.IsSelected && row.CanUseFile);
+        var hasMissingSelected = selectedRows.Any(row => !row.CanUseFile);
+        if (displayedBatchMissingMode != hasMissingSelected)
+        {
+            displayedBatchMissingMode = hasMissingSelected;
+            var primaryLabel = hasMissingSelected ? "下载缺失项" : "复制文件";
+            BatchCopyButton.Style = (Style)Application.Current.Resources[hasMissingSelected ? "SaltPillAccentCompactButtonStyle" : "SaltCompactButtonStyle"];
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BatchCopyButton, primaryLabel);
+            UiMotion.AnimateFloatingButtonState(BatchCopyLabel, () => BatchCopyLabel.Text = primaryLabel);
+        }
+        BatchCopyButton.IsEnabled = count > 0 && !applyingBatch;
         BatchRemoveButton.IsEnabled = count > 0 && !applyingBatch;
     }
 
@@ -426,6 +519,40 @@ public sealed partial class QueuePage : Page
     {
         var selected = rows.Where(r => r.IsSelected).ToArray();
         if (selected.Length == 0) return;
+        if (selected.Any(row => !row.CanUseFile))
+        {
+            try
+            {
+                var missingIds = new List<Guid>();
+                foreach (var row in selected)
+                {
+                    if ((await CheckFileAsync(row)).Status == CompletedFileStatus.Missing)
+                        missingIds.Add(row.Data.Id);
+                }
+                if (missingIds.Count == 0)
+                {
+                    Show("所选本地文件均正常，可直接复制。", InfoBarSeverity.Informational);
+                    return;
+                }
+                var added = await App.Services.Queue.RedownloadCompletedBatchAsync(missingIds);
+                if (added > 0)
+                {
+                    SetSelectionMode(false);
+                    Show($"已将 {added} 项缺失内容加入下载队列。", InfoBarSeverity.Success);
+                    App.Main.OnDownloadsQueued(this);
+                }
+                else
+                {
+                    Show("所选缺失项已在下载队列中。", InfoBarSeverity.Informational);
+                }
+            }
+            catch (Exception)
+            {
+                Show("无法重新加入下载队列，请重试。", InfoBarSeverity.Warning);
+            }
+            finally { UpdateBatchChrome(); }
+            return;
+        }
         try
         {
             var files = new List<IStorageItem>();
@@ -1110,6 +1237,101 @@ public sealed partial class QueuePage : Page
         }
     }
 
+    private async void PostBurnDanmaku_Click(object sender, RoutedEventArgs e)
+    {
+        var row = (DownloadTaskViewModel)((FrameworkElement)sender).Tag;
+        if (XamlRoot is not { } root) return;
+
+        var includeBvidCheck = new CheckBox
+        {
+            Content = "片头叠加原视频 BV 号弹幕",
+            IsChecked = App.Services.Settings.EffectiveDanmakuStyle.ShowSourceBvidIntro,
+        };
+        var confirmPanel = new StackPanel { Spacing = 10 };
+        confirmPanel.Children.Add(new TextBlock
+        {
+            Text = row.Item.Title,
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        confirmPanel.Children.Add(new TextBlock
+        {
+            Text = "不会覆盖原视频，将另存为带「[弹幕].mp4」后缀的新文件。",
+            Style = (Style)Application.Current.Resources["SaltCaptionStyle"],
+            TextWrapping = TextWrapping.Wrap,
+        });
+        confirmPanel.Children.Add(includeBvidCheck);
+
+        var confirmDialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "合成弹幕视频",
+            Content = confirmPanel,
+            PrimaryButtonText = "开始合成",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await DialogCoordinator.ShowAsync(confirmDialog) != ContentDialogResult.Primary) return;
+        var includeBvid = includeBvidCheck.IsChecked == true;
+
+        using var cts = new CancellationTokenSource();
+        var titleBlock = new TextBlock { Text = row.Item.Title, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 3, Height = 6 };
+        var statusBlock = new TextBlock { Text = "正在准备合成弹幕视频…", Style = (Style)Application.Current.Resources["SaltCaptionStyle"], TextWrapping = TextWrapping.Wrap };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(titleBlock);
+        panel.Children.Add(progressBar);
+        panel.Children.Add(statusBlock);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "合成弹幕视频",
+            Content = panel,
+            CloseButtonText = "取消合成",
+        };
+        dialog.CloseButtonClick += (_, _) => cts.Cancel();
+
+        string? savedPath = null;
+        Exception? failure = null;
+        dialog.Opened += async (_, _) =>
+        {
+            try
+            {
+                savedPath = await App.Services.Queue.PostBurnDanmakuAsync(
+                    row.Data.Id,
+                    (frac, msg) =>
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            progressBar.Value = Math.Clamp(frac * 100.0, 0, 100);
+                            statusBlock.Text = msg;
+                        });
+                        return Task.CompletedTask;
+                    },
+                    cts.Token,
+                    showBvidIntroOverride: includeBvid);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    try { dialog.Hide(); } catch (Exception) { }
+                });
+            }
+        };
+
+        await DialogCoordinator.ShowAsync(dialog);
+        if (savedPath != null)
+            Show($"已合成带弹幕视频：{Path.GetFileName(savedPath)}", InfoBarSeverity.Success);
+        else if (failure != null)
+            Show(failure is BiliException ? failure.Message : "合成弹幕视频失败，请重试。", InfoBarSeverity.Error);
+        else if (cts.IsCancellationRequested)
+            Show("已取消弹幕合成。", InfoBarSeverity.Informational);
+    }
+
     private async void Copy_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -1147,12 +1369,14 @@ public sealed partial class QueuePage : Page
     {
         if (row.Data.State != DownloadState.Completed) return (null, CompletedFileStatus.Unknown);
         var path = row.Data.FilePath;
-        var status = await Task.Run(() => CompletedFile.Check(path));
+        var inspection = await Task.Run(() => CompletedFile.Inspect(path));
         if (row.Data.State != DownloadState.Completed || row.Data.FilePath != path)
             return (null, CompletedFileStatus.Unknown);
-        if (RecordFileStatus(row.Data.Id, path, status) && FiltersByFile)
+        if (row.Data.FileSizeBytes == null && inspection.SizeBytes is > 0)
+            _ = App.Services.Queue.BackfillFileSizesAsync(new Dictionary<Guid, long> { [row.Data.Id] = inspection.SizeBytes.Value });
+        if (RecordFileInspection(row.Data.Id, path, inspection.Status, inspection.SizeBytes) && (FiltersByFile || SortsBySize))
             DispatcherQueue.TryEnqueue(() => { if (IsLoaded) ApplyVisibleRows(); });
-        return (path, status);
+        return (path, inspection.Status);
     }
 
     private void Show(string text, InfoBarSeverity severity) =>

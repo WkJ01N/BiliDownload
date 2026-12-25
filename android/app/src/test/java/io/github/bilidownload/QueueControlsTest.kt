@@ -150,6 +150,18 @@ class QueueControlsTest {
     }
 
     @Test
+    fun newestAndOldestSortByTimestampEvenWhenStoreOrderWasScrambled() {
+        val oldest = task("oldest", state = "Completed").copy(completedAtMs = 1_000L)
+        val middle = task("middle", state = "Completed").copy(completedAtMs = 2_000L)
+        val newest = task("newest", state = "Completed").copy(completedAtMs = 3_000L)
+        val scrambled = listOf(middle, oldest, newest)
+        val search = QueueSearch()
+
+        assertEquals(listOf(newest, middle, oldest), search.filter(scrambled, "", QueueFilterState(sortOrder = QueueSortOrder.Newest)))
+        assertEquals(listOf(oldest, middle, newest), search.filter(scrambled, "", QueueFilterState(sortOrder = QueueSortOrder.Oldest)))
+    }
+
+    @Test
     fun searchCombinesTermsPlatformsMediaStateAndSorting() {
         val bili = task("bili", title = "ＡLPHA", state = "Paused").copy(outputFileName = "live.m4a")
         val netease = bili.copy(id = "netease", item = bili.item.copy(netease = NeteaseSong(1)))
@@ -164,7 +176,13 @@ class QueueControlsTest {
             sortOrder = QueueSortOrder.Oldest,
         )
 
-        assertEquals(4, filter.activeFilterCount)
+        assertEquals(3, filter.activeFilterCount)
+        assertTrue(filter.hasActiveFilters)
+        assertFalse(filter.isDefault)
+        val sortOnly = QueueFilterState(sortOrder = QueueSortOrder.SizeDesc)
+        assertEquals(0, sortOnly.activeFilterCount)
+        assertFalse(sortOnly.hasActiveFilters)
+        assertFalse(sortOnly.isDefault)
         assertEquals(listOf(netease, bili), QueueSearch().filter(
             listOf(bili, netease, youtube, video, queued, otherFilename), "alpha　LIVE", filter,
         ))

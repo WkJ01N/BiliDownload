@@ -7,7 +7,7 @@ public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douy
 public enum QueueMediaType { All, Video, Audio, Image, Document }
 public enum QueueTaskStateFilter { All, Active, Paused, Failed, Canceled }
 public enum QueueFileStateFilter { All, Available, Missing }
-public enum QueueSortOrder { Newest, Oldest, TitleAsc, ProgressDesc }
+public enum QueueSortOrder { Newest, Oldest, SizeDesc, SizeAsc, TitleAsc, ProgressDesc }
 
 public sealed record QueueFilterCriteria
 {
@@ -26,11 +26,11 @@ public sealed record QueueFilterCriteria
         + (!string.IsNullOrWhiteSpace(Query) ? 1 : 0)
         + (MediaType != QueueMediaType.All ? 1 : 0)
         + (TaskState != QueueTaskStateFilter.All ? 1 : 0)
-        + (FileState != QueueFileStateFilter.All ? 1 : 0)
-        + (SortOrder != QueueSortOrder.Newest ? 1 : 0);
+        + (FileState != QueueFileStateFilter.All ? 1 : 0);
 
     public bool HasActiveFilters => ActiveFilterCount > 0;
     public bool IsEmpty => !HasActiveFilters;
+    public bool IsDefault => !HasActiveFilters && SortOrder == QueueSortOrder.Newest;
 }
 
 public sealed class QueueFilter(string? query, QueuePlatform platform)
@@ -58,10 +58,11 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
 
     /// <summary>Filters a queue snapshot. File-state filters consider completed tasks only.</summary>
     public static IReadOnlyList<DownloadTaskData> Apply(IEnumerable<DownloadTaskData> tasks, QueueFilterCriteria criteria,
-        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver = null) => Apply(tasks, criteria, fileStatusResolver, null);
+        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver = null) => Apply(tasks, criteria, fileStatusResolver, null, null);
 
     public static IReadOnlyList<DownloadTaskData> Apply(IEnumerable<DownloadTaskData> tasks, QueueFilterCriteria criteria,
-        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver, Func<DownloadTaskData, string>? searchTextResolver)
+        Func<DownloadTaskData, CompletedFileStatus>? fileStatusResolver, Func<DownloadTaskData, string>? searchTextResolver,
+        Func<DownloadTaskData, long?>? fileSizeResolver = null)
     {
         var search = new QueueFilter(criteria.Query, QueuePlatform.All);
         var hasPlatformFilter = criteria.HasPlatformFilter;
@@ -72,9 +73,20 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
             && (search.terms.Length == 0 || search.MatchesTerms(searchTextResolver?.Invoke(task) ?? SearchText(task)))
             && MatchesFileState(task, criteria.FileState, fileStatusResolver));
 
+        long? ResolveSize(DownloadTaskData task) =>
+            task.FileSizeBytes is > 0 ? task.FileSizeBytes : fileSizeResolver?.Invoke(task) is > 0 and var s ? s : null;
+
         var sorted = criteria.SortOrder switch
         {
             QueueSortOrder.Oldest => matching.OrderBy(task => task.CreatedAt),
+            QueueSortOrder.SizeDesc => matching
+                .OrderBy(task => ResolveSize(task) == null)
+                .ThenByDescending(task => ResolveSize(task) ?? 0L)
+                .ThenByDescending(task => task.CreatedAt),
+            QueueSortOrder.SizeAsc => matching
+                .OrderBy(task => ResolveSize(task) == null)
+                .ThenBy(task => ResolveSize(task) ?? long.MaxValue)
+                .ThenByDescending(task => task.CreatedAt),
             QueueSortOrder.TitleAsc => matching.OrderBy(task => Normalize(task.Item.Title).Trim(), StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(task => task.CreatedAt),
             QueueSortOrder.ProgressDesc => matching.OrderByDescending(task => task.Progress)

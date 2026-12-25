@@ -246,7 +246,12 @@ public sealed class QueueFilterTests
         };
         Assert.False(criteria.IsEmpty);
         Assert.True(criteria.HasActiveFilters);
-        Assert.Equal(6, criteria.ActiveFilterCount);
+        Assert.Equal(5, criteria.ActiveFilterCount);
+
+        var sortOnly = new QueueFilterCriteria { SortOrder = QueueSortOrder.SizeDesc };
+        Assert.False(sortOnly.HasActiveFilters);
+        Assert.Equal(0, sortOnly.ActiveFilterCount);
+        Assert.False(sortOnly.IsDefault);
     }
 
     [Fact]

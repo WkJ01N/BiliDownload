@@ -50,7 +50,9 @@ public sealed record DownloadExtraResults(
 public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Directory,
     DownloadState State = DownloadState.Queued, double Progress = 0, string Message = "等待下载",
     string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null,
-    string? OutputFileNameTemplate = null, FileIdentity? FileIdentity = null)
+    string? OutputFileNameTemplate = null, FileIdentity? FileIdentity = null, long? FileSizeBytes = null,
+    BiliDanmakuFormat? DanmakuFormatOverride = null,
+    bool? DanmakuShowBvidIntroOverride = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }
@@ -67,13 +69,31 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     bool AutoJumpToQueueOnDownload = false, bool AutoJumpToCompletedOnFinish = false,
     bool ShowSettingDescriptions = true, bool ShowHomeQuickFab = true,
     string ShortcutPasteAndParse = DesktopShortcut.DefaultPasteAndParse, string ShortcutParse = DesktopShortcut.DefaultParse,
-    string ShortcutDownload = DesktopShortcut.DefaultDownload)
+    string ShortcutDownload = DesktopShortcut.DefaultDownload,
+    int RecycleBinAutoDeleteDays = RecycleBinPolicy.DisabledDays,
+    bool HomeGuideExpanded = true,
+    int DownloadThreadsPerTask = 4,
+    string QuickScrubberStyle = "Linear",
+    bool QuickScrubberKeepOpen = true,
+    bool PreciseSliderStep = false,
+    string DismissedUpdateVersion = "",
+    DanmakuStyleSettings? DanmakuStyle = null,
+    bool ScrubberSoftBlur = true,
+    string PerformancePreset = "Balanced")
 {
     [JsonIgnore]
     public NetworkSettings EffectiveNetwork => Network ?? NetworkSettings.Default;
 
+    [JsonIgnore]
+    public DanmakuStyleSettings EffectiveDanmakuStyle => (DanmakuStyle ?? DanmakuStyleSettings.Default).Normalize();
+
+    public const string DefaultQuickScrubberStyle = "Linear";
+
     public static int NormalizeConcurrentDownloads(int value) => Math.Clamp(value, 1, 4);
+    public static int NormalizeDownloadThreads(int value) => Math.Clamp(value, 1, 6);
     public static int NormalizeTaskSpeedLimit(int value) => Math.Max(0, value);
+    public static int NormalizeRecycleBinAutoDeleteDays(int value) => RecycleBinPolicy.NormalizeAutoDeleteDays(value);
+    public static string NormalizeQuickScrubberStyle(string? value) => value is "Linear" or "Radial" or "FocusDial" ? value : DefaultQuickScrubberStyle;
 
     public string EffectiveListDensity => NormalizeListDensity(ListDensity);
     public static string NormalizeListDensity(string? value) => value switch
@@ -163,4 +183,6 @@ public interface IMediaService
     Task<string?> GetSubtitlesAsync(MediaItem item, CancellationToken ct = default) => Task.FromResult<string?>(null);
     Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default) =>
         Task.FromResult<byte[]?>(null);
+    Task<IReadOnlyList<DanmakuComment>?> GetDanmakuCommentsAsync(MediaItem item, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<DanmakuComment>?>(null);
 }

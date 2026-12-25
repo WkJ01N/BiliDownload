@@ -133,6 +133,168 @@ public sealed class BiliDanmakuTests
         Assert.Equal(storedValue, serialized.RootElement.GetProperty("BiliDanmaku").GetInt32());
     }
 
+    [Fact]
+    public void ProtobufParsesViewReplyAndSegReplyAccurately()
+    {
+        // DmWebViewReply: state=0 (field 1), dmSge (field 4) = { pageSize=360000 (field 1), total=5 (field 2) }
+        byte[] segCfg = [0x08, 0xA0, 0xFC, 0x15, 0x10, 0x05];
+        byte[] viewReply = [0x08, 0x00, 0x22, (byte)segCfg.Length, .. segCfg];
+        var meta = DanmakuProtobuf.ParseViewReply(viewReply);
+        Assert.Equal(0, meta.State);
+        Assert.Equal(5, meta.TotalSegments);
+
+        // DanmakuElem: id=101 (f1), progress=2500ms (f2), mode=1 (f3), fontsize=25 (f4), color=0x66CCFF (f5), content="前方高能🔥" (f7), weight=8 (f9)
+        var textBytes = Encoding.UTF8.GetBytes("前方高能🔥");
+        byte[] elem =
+        [
+            0x08, 101,
+            0x10, 0xC4, 0x13, // 2500
+            0x18, 0x01,       // Scroll
+            0x20, 25,
+            0x28, 0xFF, 0x99, 0x9B, 0x03, // 0x66CCFF = 6737151
+            0x3A, (byte)textBytes.Length, .. textBytes,
+            0x48, 8,          // weight=8
+        ];
+        byte[] segReply = [0x0A, (byte)elem.Length, .. elem];
+        var parsed = DanmakuProtobuf.ParseSegReply(segReply);
+        var comment = Assert.Single(parsed);
+        Assert.Equal(101L, comment.Id);
+        Assert.Equal(2500, comment.TimeMs);
+        Assert.Equal(DanmakuMotion.Scroll, comment.Motion);
+        Assert.Equal(25, comment.FontSize);
+        Assert.Equal(0x66CCFF, comment.RgbColor);
+        Assert.Equal("前方高能🔥", comment.Text);
+        Assert.Equal(8, comment.Weight);
+    }
+
+    [Fact]
+    public void LayoutEngineMergesDuplicatesFiltersWeightAndRespectsDisplayArea()
+    {
+        var comments = new List<DanmakuComment>
+        {
+            new(1, 1000, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", Weight: 9),
+            new(2, 1800, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", Weight: 8),
+            new(3, 2500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", Weight: 7),
+            new(4, 3000, DanmakuMotion.Scroll, 25, 0xFFFFFF, "低权重刷屏", Weight: 2),
+            new(5, 3200, DanmakuMotion.Top, 25, 0xFFD966, "高能预警", Weight: 10),
+        };
+        var style = new DanmakuStyleSettings(Opacity: 0.75f, DisplayAreaRatio: 0.5f, MergeDuplicates: true, MinWeight: 5);
+        var placed = DanmakuLayoutEngine.Layout(comments, 1920, 1080, style);
+
+        Assert.Equal(2, placed.Count);
+        Assert.Equal("哈哈哈 ×3", placed[0].Text);
+        Assert.Equal("高能预警", placed[1].Text);
+        Assert.All(placed.Where(p => !p.IsFixed), p => Assert.True(p.TopY < 1080 * 0.5f));
+
+        // Portrait 9:16 video scales cleanly without clipping
+        var portrait = DanmakuLayoutEngine.Layout(comments, 1080, 1920, style);
+        Assert.Equal(2, portrait.Count);
+        var ass = DanmakuLayoutEngine.ToStyledAss(portrait, 1080, 1920, style);
+        Assert.Contains("PlayResX: 1080", ass);
+        Assert.Contains("PlayResY: 1920", ass);
+        Assert.Contains("哈哈哈 ×3", ass);
+    }
+
+    [Fact]
+    public void ProtobufParsesHighLikeAttrAndVipGradualColorful()
+    {
+        var textBytes = Encoding.UTF8.GetBytes("高赞大会员🔥");
+        // field 13 (attr=4 -> bit2 highLike): tag 0x68, val 0x04
+        // field 24 (colorful=60001 -> VipGradualColor): tag 0xC0 0x01, val 0xE1 0xD4 0x03
+        byte[] elem =
+        [
+            0x08, 202, 0x01,
+            0x10, 0xE8, 0x07, // 1000ms
+            0x18, 0x01,       // Scroll
+            0x20, 25,
+            0x28, 0xFF, 0xFF, 0xFF, 0x07,
+            0x3A, (byte)textBytes.Length, .. textBytes,
+            0x48, 10,
+            0x68, 0x04,       // attr bit2 = highLike
+            0xC0, 0x01, 0xE1, 0xD4, 0x03, // colorful = 60001
+        ];
+        byte[] segReply = [0x0A, (byte)elem.Length, .. elem];
+        var comment = Assert.Single(DanmakuProtobuf.ParseSegReply(segReply));
+        Assert.True(comment.IsHighLike);
+        Assert.True(comment.IsVipGradual);
+        Assert.Equal(10, comment.Weight);
+
+        var placed = DanmakuLayoutEngine.Layout([comment], 1280, 720, DanmakuStyleSettings.Default);
+        var item = Assert.Single(placed);
+        Assert.True(item.IsHighLike);
+        Assert.True(item.IsVipGradual);
+        var ass = DanmakuLayoutEngine.ToStyledAss(placed, 1280, 720, DanmakuStyleSettings.Default);
+        Assert.Contains("\\c&H5CD1FF&", ass); // warm gold thumbs-up
+        Assert.Contains("\\p1", ass);         // vector drawing
+        Assert.Contains("9972FB", ass);       // VIP pink color
+    }
+
+    [Fact]
+    public void SamplePreviewCommentsProgressivelyFilterFromWeight0To10()
+    {
+        var samples = DanmakuLayoutEngine.SamplePreviewComments();
+        Assert.Equal(12, samples.Count);
+        var prevCount = int.MaxValue;
+        for (var w = 0; w <= 10; w++)
+        {
+            var placed = DanmakuLayoutEngine.Layout(samples, 640, 360, new DanmakuStyleSettings(MinWeight: w, DisplayAreaRatio: 1.0f));
+            Assert.True(placed.Count < prevCount, $"Expected strict decrease at weight={w}, prev={prevCount}, cur={placed.Count}");
+            Assert.True(placed.Count >= 1, $"Preview must stay non-empty at weight={w}");
+            prevCount = placed.Count;
+        }
+        var weight10 = DanmakuLayoutEngine.Layout(samples, 640, 360, new DanmakuStyleSettings(MinWeight: 10, DisplayAreaRatio: 1.0f));
+        var top = Assert.Single(weight10);
+        Assert.True(top.IsHighLike);
+    }
+
+    [Fact]
+    public void SourceBvidIntroFollowsIndependentToggleAndDanmakuStyle()
+    {
+        var baseComments = new List<DanmakuComment>
+        {
+            new(10, 500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "普通弹幕", Weight: 5),
+        };
+        var enabledStyle = new DanmakuStyleSettings(Opacity: 0.70f, FontScale: 1.2f, MinWeight: 10, ShowSourceBvidIntro: true);
+        var withIntro = DanmakuLayoutEngine.WithSourceBvidIntro(baseComments, "BV1xx411c7mD", enabledStyle);
+        Assert.Equal(2, withIntro.Count);
+        Assert.Equal("原视频：BV1xx411c7mD", withIntro[0].Text);
+        Assert.Equal(0, withIntro[0].TimeMs);
+        Assert.Equal(DanmakuMotion.Top, withIntro[0].Motion);
+
+        // Idempotent & survives MinWeight=10 while following style opacity
+        var dedup = DanmakuLayoutEngine.WithSourceBvidIntro(withIntro, "BV1xx411c7mD", enabledStyle);
+        Assert.Equal(2, dedup.Count);
+        var placed = DanmakuLayoutEngine.Layout(withIntro, 1280, 720, enabledStyle);
+        var introPlaced = Assert.Single(placed);
+        Assert.Equal("原视频：BV1xx411c7mD", introPlaced.Text);
+        Assert.Equal(0.70f, introPlaced.Opacity, 3);
+
+        // Disabled toggle does not inject intro
+        var disabledStyle = enabledStyle with { ShowSourceBvidIntro = false };
+        var withoutIntro = DanmakuLayoutEngine.WithSourceBvidIntro(baseComments, "BV1xx411c7mD", disabledStyle);
+        Assert.Single(withoutIntro);
+    }
+
+    [Fact]
+    public async Task UserEditedTipsCatalogAndCustomAccentPortableBackupValidateCleanly()
+    {
+        Assert.Equal(17, PageFooters.QueueTips.Count);
+        Assert.All(PageFooters.QueueTips, tip =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(tip));
+            Assert.DoesNotContain("·", tip);
+        });
+
+        var settings = new AppSettings("D:\\Downloads", AccentColor: "Custom:#33AACC", ScrubberSoftBlur: false, PerformancePreset: "Low");
+        var backup = PortableBackup.Create(settings, []);
+        using var stream = new MemoryStream();
+        await backup.WriteAsync(stream);
+        stream.Position = 0;
+        var restored = await PortableBackup.ReadAsync(stream);
+        var applied = restored.ApplyTo(new AppSettings("D:\\Downloads"));
+        Assert.Equal("Custom:#33AACC", applied.AccentColor);
+    }
+
     private static MemoryStream Xml(string source) => new(Encoding.UTF8.GetBytes(source));
 
     private sealed class DanmakuHandler(byte[] body) : HttpMessageHandler

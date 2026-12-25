@@ -26,5 +26,9 @@ public static class MediaSize {
         }
         return total;
     }
-    public static string Format(long? bytes) => bytes is > 0 ? bytes >= 1073741824 ? $"约 {bytes / 1073741824.0:F2} GiB" : $"约 {bytes / 1048576.0:F1} MiB" : "大小未知";
+    public static string Format(long? bytes) => bytes is > 0
+        ? bytes >= 1073741824L ? $"{bytes / 1073741824.0:F2} GiB"
+        : bytes >= 1048576L ? $"{bytes / 1048576.0:F1} MiB"
+        : $"{Math.Max(1.0, bytes.Value / 1024.0):F0} KiB"
+        : "大小未知";
 }

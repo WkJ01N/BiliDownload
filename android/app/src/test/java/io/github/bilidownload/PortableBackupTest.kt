@@ -124,7 +124,7 @@ class PortableBackupTest {
             val burnIn = read(json.replace("\"Ass\"", "\"BurnMp4\""))
             val saved = BiliDanmakuFormat.fromSetting(burnIn.settings.biliDanmaku.setting)
             assertEquals(BiliDanmakuFormat.BurnMp4, saved)
-            assertEquals(BiliDanmakuFormat.EmbedMkv, saved.androidFormat)
+            assertEquals(BiliDanmakuFormat.BurnMp4, saved.androidFormat)
             assertEquals(mkv.pending, burnIn.pending)
             val exported = encode(PortableBackup.create(burnIn.settings.copy(biliDanmaku = saved), emptyList()))
             assertTrue(exported.contains("\"biliDanmaku\":\"BurnMp4\""))

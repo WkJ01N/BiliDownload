@@ -22,6 +22,26 @@ public sealed class PortableBackup
     private const string TooManyLinks = "待下载清单与已完成清单各最多 1000 条链接。";
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly string[] AccentColors = ["Pink", "Blue", "Jade", "Amber", "Dynamic"];
+
+    private static bool IsValidAccentColor(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (AccentColors.Contains(value, StringComparer.OrdinalIgnoreCase)) return true;
+        if (value.StartsWith("Custom:#", StringComparison.OrdinalIgnoreCase) && value.Length == 14)
+            return uint.TryParse(value[8..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out _);
+        return false;
+    }
+
+    private static string NormalizeAccentColor(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "Pink";
+        var preset = AccentColors.FirstOrDefault(color => color.Equals(value, StringComparison.OrdinalIgnoreCase));
+        if (preset != null) return preset;
+        if (value.StartsWith("Custom:#", StringComparison.OrdinalIgnoreCase) && value.Length == 14 &&
+            uint.TryParse(value[8..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var rgb))
+            return $"Custom:#{rgb:X6}";
+        return "Pink";
+    }
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -60,7 +80,7 @@ public sealed class PortableBackup
             network = (network with { ProxyAddress = "" }).RecoverStoredSettings();
         var preferences = new Preferences(
             settings.Theme is "Light" or "Dark" ? settings.Theme : "Default",
-            AccentColors.FirstOrDefault(color => color.Equals(settings.AccentColor, StringComparison.OrdinalIgnoreCase)) ?? "Pink",
+            NormalizeAccentColor(settings.AccentColor),
             settings.EffectiveListDensity,
             IsTemplateValid(settings.FileNameTemplate) ? settings.FileNameTemplate : FileNaming.DefaultTemplate,
             new(network.Mode.ToString(), network.ProxyAddress, network.NeteaseRealIp),
@@ -112,7 +132,7 @@ public sealed class PortableBackup
             var hasUi = root.GetProperty("settings").TryGetProperty("ui", out _);
             if (number == UiPreferencesSchemaVersion ? settings.Ui is null : hasUi)
                 throw new InvalidDataException(InvalidFormat);
-            if (settings.Theme is not ("Default" or "Light" or "Dark") || !AccentColors.Contains(settings.AccentColor) ||
+            if (settings.Theme is not ("Default" or "Light" or "Dark") || !IsValidAccentColor(settings.AccentColor) ||
                 settings.ListDensity != AppSettings.NormalizeListDensity(settings.ListDensity) ||
                 !IsTemplateValid(settings.FileNameTemplate) ||
                 settings.Network.ProxyAddress.Length > MaxProxyLength || settings.Network.NeteaseRealIp.Length > 15 ||

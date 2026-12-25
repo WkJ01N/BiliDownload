@@ -91,6 +91,37 @@ public static class BiliDanmaku
         return output.ToString();
     }
 
+    internal static List<DanmakuComment>? ParseXmlComments(Stream xml, CancellationToken ct = default)
+    {
+        using var reader = CreateReader(xml);
+        if (!IsDanmakuRoot(reader)) return null;
+        var comments = new List<DanmakuComment>();
+        long syntheticId = 1;
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (reader.Depth > MaximumDepth) return null;
+            if (comments.Count >= MaximumComments || reader.NodeType != XmlNodeType.Element || reader.Depth != 1 ||
+                reader.Name != "d" || reader.IsEmptyElement)
+                continue;
+            if (reader.GetAttribute("p") is { } attributes && ReadCommentText(reader, ct) is { } text &&
+                ReadComment(attributes, text) is { } c)
+            {
+                var motion = c.Placement switch
+                {
+                    Placement.Scroll => DanmakuMotion.Scroll,
+                    Placement.Reverse => DanmakuMotion.Reverse,
+                    Placement.Top => DanmakuMotion.Top,
+                    Placement.Bottom => DanmakuMotion.Bottom,
+                    _ => DanmakuMotion.Scroll,
+                };
+                var rgb = ((c.Color & 0xFF) << 16) | (c.Color & 0xFF00) | ((c.Color >> 16) & 0xFF);
+                comments.Add(new DanmakuComment(syntheticId++, c.Start * 10, motion, c.Font, rgb, DanmakuProtobuf.CleanCommentText(text)));
+            }
+        }
+        return comments;
+    }
+
     internal static bool IsValidXml(Stream xml, CancellationToken ct)
     {
         using var reader = CreateReader(xml);
@@ -193,6 +224,110 @@ public static class BiliDanmaku
 
 public sealed partial class BiliClient
 {
+    public async Task<IReadOnlyList<DanmakuComment>?> GetDanmakuCommentsAsync(MediaItem item, CancellationToken ct = default)
+    {
+        if (item.Cid <= 0 || item.UsesBridge || item.Netease != null || item.X != null) return null;
+        var segComments = await TryFetchSegmentedDanmakuAsync(item, ct).ConfigureAwait(false);
+        if (segComments is { Count: > 0 }) return segComments;
+
+        var xmlBytes = await GetDanmakuAsync(item, BiliDanmakuFormat.Xml, ct).ConfigureAwait(false);
+        if (xmlBytes is not { Length: > 0 }) return null;
+        using var ms = new MemoryStream(xmlBytes, writable: false);
+        return BiliDanmaku.ParseXmlComments(ms, ct);
+    }
+
+    private async Task<List<DanmakuComment>?> TryFetchSegmentedDanmakuAsync(MediaItem item, CancellationToken ct)
+    {
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(20));
+
+            var totalSegments = 1;
+            var viewUrl = item.Aid > 0
+                ? FormattableString.Invariant($"https://api.bilibili.com/x/v2/dm/web/view?type=1&oid={item.Cid}&pid={item.Aid}")
+                : FormattableString.Invariant($"https://api.bilibili.com/x/v2/dm/web/view?type=1&oid={item.Cid}");
+            var viewBytes = await TryDownloadProtobufAsync(viewUrl, useSession: true, budget.Token).ConfigureAwait(false);
+            if (viewBytes is { Length: > 0 })
+            {
+                var meta = DanmakuProtobuf.ParseViewReply(viewBytes);
+                if (meta.State == 1) return []; // Danmaku explicitly closed by uploader
+                if (meta.TotalSegments > 0) totalSegments = Math.Clamp(meta.TotalSegments, 1, 30);
+            }
+
+            var results = new List<DanmakuComment>?[totalSegments];
+            using var gate = new SemaphoreSlim(4, 4);
+            var tasks = Enumerable.Range(1, totalSegments).Select(async segIdx =>
+            {
+                await gate.WaitAsync(budget.Token).ConfigureAwait(false);
+                try
+                {
+                    var segUrl = item.Aid > 0
+                        ? FormattableString.Invariant($"https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={item.Cid}&pid={item.Aid}&segment_index={segIdx}")
+                        : FormattableString.Invariant($"https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={item.Cid}&segment_index={segIdx}");
+                    var bytes = await TryDownloadProtobufAsync(segUrl, useSession: true, budget.Token).ConfigureAwait(false);
+                    if (bytes is { Length: > 0 })
+                        results[segIdx - 1] = DanmakuProtobuf.ParseSegReply(bytes);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            var combined = new List<DanmakuComment>();
+            var seenIds = new HashSet<long>();
+            foreach (var list in results)
+            {
+                if (list == null) continue;
+                foreach (var c in list)
+                {
+                    if (c.Id == 0 || seenIds.Add(c.Id))
+                        combined.Add(c);
+                }
+            }
+            return combined.Count > 0 ? combined : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> TryDownloadProtobufAsync(string url, bool useSession, CancellationToken ct)
+    {
+        try
+        {
+            var client = useSession ? http : danmakuHttp;
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > BiliDanmaku.MaximumXmlSize)
+                return null;
+            await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            var buffer = new byte[32768];
+            int read;
+            while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + read > BiliDanmaku.MaximumXmlSize) return null;
+                ms.Write(buffer, 0, read);
+            }
+            return ms.ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     public async Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default)
     {
         if (format is not (BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass) || item.Cid <= 0 ||

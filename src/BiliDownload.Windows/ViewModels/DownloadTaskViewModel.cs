@@ -1,4 +1,5 @@
 using BiliDownload.Core;
+using BiliDownload_Windows.Services;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -12,6 +13,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     private bool selectionMode;
     private string? coverUrl;
     private BitmapImage? coverImage;
+    private long? inspectedFileSizeBytes;
 
     public DownloadTaskData Data { get; private set; } = data;
     public MediaItem Item => Data.Item;
@@ -51,6 +53,20 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     public Visibility FileNameVisibility => string.IsNullOrWhiteSpace(FileName) ? Visibility.Collapsed : Visibility.Visible;
     public string PlatformLabel => Item.ExternalPlatform is { } platform ? ExternalMediaLink.Label(platform) :
         Item.Netease != null ? "网易云" : Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
+
+    public Brush PlatformBadgeBackground => PlatformBrandHelper.ResolveBadge(PlatformLabel).Background;
+    public Brush PlatformBadgeForeground => PlatformBrandHelper.ResolveBadge(PlatformLabel).Foreground;
+    public Brush PlatformBadgeBorderBrush => PlatformBrandHelper.ResolveBadge(PlatformLabel).BorderBrush;
+    public Thickness PlatformBadgeBorderThickness => PlatformBrandHelper.ResolveBadge(PlatformLabel).BorderThickness;
+
+    public bool IsSecondStage => Data.State == DownloadState.Merging;
+    public double Stage1Progress => IsSecondStage ? 100.0 : Progress;
+    public double Stage2Progress => IsSecondStage ? Progress : 0.0;
+    public Visibility Stage2Visibility => IsSecondStage ? Visibility.Visible : Visibility.Collapsed;
+    public Brush Stage1Foreground => IsSecondStage
+        ? PlatformBrandHelper.ResolveStage1BaseBrush(App.Services.Settings.AccentColor)
+        : PlatformBrandHelper.ResolveStage1ActiveBrush(App.Services.Settings.AccentColor);
+    public Brush Stage2Foreground => PlatformBrandHelper.ResolveStage2OverlayBrush(App.Services.Settings.AccentColor);
 
     public string FormatBadgeText
     {
@@ -99,6 +115,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         DownloadState.Downloading => "下载中",
         DownloadState.Merging => Data.AudioOutput == null ? "合并中" : "处理中",
         DownloadState.Paused => "已暂停",
+        DownloadState.Completed when FileStatus == CompletedFileStatus.Missing => "已删除",
         DownloadState.Completed => "已完成",
         DownloadState.Failed => "失败",
         DownloadState.Canceled => "已取消",
@@ -209,6 +226,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 
     public Brush StateBadgeBackground => ResolveBrush(Data.State switch
     {
+        DownloadState.Completed when FileStatus == CompletedFileStatus.Missing => "SystemFillColorCriticalBackgroundBrush",
         DownloadState.Completed => "SystemFillColorSuccessBackgroundBrush",
         DownloadState.Failed => "SystemFillColorCriticalBackgroundBrush",
         DownloadState.Paused => "SystemFillColorCautionBackgroundBrush",
@@ -218,6 +236,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
 
     public Brush StateBadgeForeground => ResolveBrush(Data.State switch
     {
+        DownloadState.Completed when FileStatus == CompletedFileStatus.Missing => "SystemFillColorCriticalBrush",
         DownloadState.Completed => "SystemFillColorSuccessBrush",
         DownloadState.Failed => "SystemFillColorCriticalBrush",
         DownloadState.Paused => "SystemFillColorCautionBrush",
@@ -235,11 +254,22 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     public bool CanResume => Data.State is DownloadState.Paused or DownloadState.Failed;
     public bool CanCancel => Data.State is not (DownloadState.Completed or DownloadState.Canceled);
     public CompletedFileStatus FileStatus { get; private set; }
+    public long? EffectiveFileSizeBytes => Data.FileSizeBytes is > 0 ? Data.FileSizeBytes : inspectedFileSizeBytes;
+    public string FileSizeText => EffectiveFileSizeBytes is > 0 ? MediaSize.Format(EffectiveFileSizeBytes.Value) : "";
+    public Visibility FileSizeVisibility => Data.State == DownloadState.Completed && FileSizeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Windows.UI.Text.TextDecorations FileSizeDecorations => FileStatus == CompletedFileStatus.Missing
+        ? Windows.UI.Text.TextDecorations.Strikethrough
+        : Windows.UI.Text.TextDecorations.None;
+    public double FileSizeOpacity => FileStatus == CompletedFileStatus.Missing ? 0.54 : 0.85;
     public bool CanUseFile => Data.State == DownloadState.Completed && FileStatus != CompletedFileStatus.Missing;
     public Visibility PauseVisibility => CanPause ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ResumeVisibility => CanResume ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CancelVisibility => CanCancel ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FileVisibility => CanUseFile ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility PostBurnDanmakuVisibility =>
+        CanUseFile && Item.Cid > 0 && !Item.UsesBridge && Item.Netease == null && Item.X == null && Data.AudioOutput == null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     public Visibility MissingFileVisibility => Data.State == DownloadState.Completed && FileStatus == CompletedFileStatus.Missing
         ? Visibility.Visible
         : Visibility.Collapsed;
@@ -266,7 +296,10 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         if (previous == value) return;
         Data = value;
         if (previous.State != value.State || previous.FilePath != value.FilePath)
+        {
             FileStatus = CompletedFileStatus.Unknown;
+            inspectedFileSizeBytes = null;
+        }
         if ((previous with { Progress = value.Progress, Transfer = value.Transfer, Message = value.Message }) != value)
         {
             PropertyChanged?.Invoke(this, new(null));
@@ -275,7 +308,11 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         if (previous.Message != value.Message)
             PropertyChanged?.Invoke(this, new(nameof(Message)));
         if (DisplayProgress(previous.Progress) != Progress)
+        {
             PropertyChanged?.Invoke(this, new(nameof(Progress)));
+            PropertyChanged?.Invoke(this, new(nameof(Stage1Progress)));
+            PropertyChanged?.Invoke(this, new(nameof(Stage2Progress)));
+        }
         if (Percent(previous.Progress) != Percent(value.Progress))
             PropertyChanged?.Invoke(this, new(nameof(ProgressText)));
         if (value.State == DownloadState.Downloading && previous.Transfer != value.Transfer)
@@ -287,12 +324,35 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         }
     }
 
-    public void UpdateFileStatus(string? path, CompletedFileStatus status)
+    public void UpdateFileStatus(string? path, CompletedFileStatus status) =>
+        UpdateFileInspection(path, status, null);
+
+    public void UpdateFileInspection(string? path, CompletedFileStatus status, long? sizeBytes)
     {
-        if (Data.State != DownloadState.Completed || Data.FilePath != path || FileStatus == status) return;
+        if (Data.State != DownloadState.Completed || Data.FilePath != path) return;
+        var statusChanged = FileStatus != status;
+        var effectiveNewSize = sizeBytes is > 0 ? sizeBytes : inspectedFileSizeBytes;
+        var sizeChanged = inspectedFileSizeBytes != effectiveNewSize;
+        if (!statusChanged && !sizeChanged) return;
         FileStatus = status;
-        PropertyChanged?.Invoke(this, new(nameof(FileVisibility)));
-        PropertyChanged?.Invoke(this, new(nameof(MissingFileVisibility)));
+        inspectedFileSizeBytes = effectiveNewSize;
+        if (statusChanged)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(StateLabel)));
+            PropertyChanged?.Invoke(this, new(nameof(StateBadgeBackground)));
+            PropertyChanged?.Invoke(this, new(nameof(StateBadgeForeground)));
+            PropertyChanged?.Invoke(this, new(nameof(FileVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(PostBurnDanmakuVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(MissingFileVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(FileSizeDecorations)));
+            PropertyChanged?.Invoke(this, new(nameof(FileSizeOpacity)));
+        }
+        if (sizeChanged)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(EffectiveFileSizeBytes)));
+            PropertyChanged?.Invoke(this, new(nameof(FileSizeText)));
+            PropertyChanged?.Invoke(this, new(nameof(FileSizeVisibility)));
+        }
     }
 
     public void RefreshTheme()
@@ -300,6 +360,12 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
         PropertyChanged?.Invoke(this, new(nameof(StateBadgeBackground)));
         PropertyChanged?.Invoke(this, new(nameof(StateBadgeForeground)));
         PropertyChanged?.Invoke(this, new(nameof(MessageForeground)));
+        PropertyChanged?.Invoke(this, new(nameof(PlatformBadgeBackground)));
+        PropertyChanged?.Invoke(this, new(nameof(PlatformBadgeForeground)));
+        PropertyChanged?.Invoke(this, new(nameof(PlatformBadgeBorderBrush)));
+        PropertyChanged?.Invoke(this, new(nameof(PlatformBadgeBorderThickness)));
+        PropertyChanged?.Invoke(this, new(nameof(Stage1Foreground)));
+        PropertyChanged?.Invoke(this, new(nameof(Stage2Foreground)));
         RefreshSelectionBrushes();
     }
     public void RefreshDensity() => PropertyChanged?.Invoke(this, new(null));

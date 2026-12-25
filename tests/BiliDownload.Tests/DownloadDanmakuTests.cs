@@ -56,9 +56,9 @@ public sealed class DownloadDanmakuTests
             if (hasAss) Assert.Equal(Ass, muxer.Danmaku);
             if (format == BiliDanmakuFormat.BurnMp4)
             {
-                Assert.Contains((94.5, "正在烧录弹幕（硬件加速）…"), stages);
-                Assert.Contains((94.5, "正在烧录弹幕…"), stages);
-                Assert.Contains((99, "正在烧录弹幕…"), stages);
+                Assert.Contains((52, "正在 GPU 硬件烧录弹幕 (50%)…"), stages);
+                Assert.Contains((52, "正在烧录弹幕…"), stages);
+                Assert.Contains((96, "正在烧录弹幕 (100%)…"), stages);
             }
         }
         finally

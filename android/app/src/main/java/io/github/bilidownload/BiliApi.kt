@@ -138,7 +138,15 @@ class BiliApi(private val session: Session) {
             {
                 val kind = when(code) { -101 -> BiliErrorKind.LoginRequired; -412, -352, -509 -> BiliErrorKind.RequestRestricted; else -> BiliErrorKind.Unknown }
                 if(kind == BiliErrorKind.LoginRequired && cookieOverride == null) session.expire(sessionGeneration)
-                throw BiliException(if(kind == BiliErrorKind.Unknown) "无法获取内容：${root.optString("message", code.toString())}" else AuthRecovery.message(kind, session.state), kind, apiCode = code)
+                val rawMessage = root.optString("message", code.toString()).trim()
+                val friendly = when {
+                    kind != BiliErrorKind.Unknown -> AuthRecovery.message(kind, session.state)
+                    code == -404 || "啥都木有" in rawMessage -> "无法获取内容：啥都木有（链接不正确或视频已下架）"
+                    code == 62002 -> "视频不可见或已下架，请检查链接是否正确。"
+                    code == 62004 -> "视频正在审核中，暂时无法获取。"
+                    else -> "无法获取内容：${rawMessage.ifEmpty { code.toString() }}"
+                }
+                throw BiliException(friendly, kind, apiCode = code)
             }
             root.optJSONObject("data") ?: root.optJSONObject("result") ?: throw BiliException("B 站接口响应格式发生变化。")
         } finally { cancelMonitor.cancel(); conn.disconnect() }

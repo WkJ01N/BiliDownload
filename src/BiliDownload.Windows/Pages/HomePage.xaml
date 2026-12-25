@@ -200,9 +200,12 @@
 
         <StackPanel x:Name="ResultDetails" Grid.Row="1" Grid.ColumnSpan="2" Spacing="6" VerticalAlignment="Center">
           <controls:SaltWrapPanel HorizontalSpacing="6" VerticalSpacing="4">
-            <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5">
+            <Border CornerRadius="8" Padding="7,1.5"
+                    Background="{Binding PlatformBadgeBackground}"
+                    BorderBrush="{Binding PlatformBadgeBorderBrush}"
+                    BorderThickness="{Binding PlatformBadgeBorderThickness}">
               <TextBlock Text="{Binding PlatformLabel}" FontSize="11" FontWeight="SemiBold"
-                         Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                         Foreground="{Binding PlatformBadgeForeground}"/>
             </Border>
             <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5">
               <TextBlock Text="{Binding KindLabel}" FontSize="11"
@@ -308,8 +311,13 @@
                         <TextBlock x:Name="ParseButtonLabel" Text="解析链接"/>
                       </StackPanel>
                     </Button>
-                    <Button x:Name="PasteButton" Content="粘贴" MinHeight="36" Padding="12,7"
-                            Style="{StaticResource SaltTonalButtonStyle}" Click="Paste_Click"/>
+                    <Button x:Name="PasteButton" MinHeight="36" Padding="12,7"
+                            Style="{StaticResource SaltTonalButtonStyle}" Click="Paste_Click">
+                      <StackPanel x:Name="PasteButtonContent" Orientation="Horizontal" Spacing="6">
+                        <FontIcon x:Name="PasteButtonIcon" Glyph="&#xE77F;" FontSize="13"/>
+                        <TextBlock x:Name="PasteButtonLabel" Text="粘贴"/>
+                      </StackPanel>
+                    </Button>
                     <Button x:Name="ClearButton" Content="清空" Visibility="Collapsed"
                             MinHeight="36" Padding="12,7" Style="{StaticResource SaltTonalButtonStyle}" Click="Clear_Click"/>
                     <Button x:Name="RestoreLinkButton" Content="填回上次链接" Visibility="Collapsed"
@@ -362,7 +370,21 @@
             </StackPanel>
           </Border>
 
-          <Border x:Name="EmptyGuide" Style="{StaticResource SaltCardStyle}">
+          <StackPanel x:Name="EmptyGuide" Spacing="10">
+            <Grid ColumnSpacing="8">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="使用步骤" Style="{StaticResource SaltCardTitleStyle}" VerticalAlignment="Center" Opacity="0.82"/>
+              <Button x:Name="GuideToggleButton" Grid.Column="1" Click="GuideToggle_Click"
+                      Style="{StaticResource SaltSubtleCompactButtonStyle}" AutomationProperties.Name="收起使用步骤">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock x:Name="GuideToggleLabel" Text="收起" FontSize="12"/>
+                  <FontIcon x:Name="GuideToggleIcon" Glyph="&#xE70E;" FontSize="11"/>
+                </StackPanel>
+              </Button>
+            </Grid>
             <Grid x:Name="GuideGrid" ColumnSpacing="14" RowSpacing="12">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="GuideCol0" Width="*"/>
@@ -399,7 +421,7 @@
                 </StackPanel>
               </Border>
             </Grid>
-          </Border>
+          </StackPanel>
 
           <Button x:Name="SearchBackButton" Content="返回搜索结果" Visibility="Collapsed" Click="SearchBack_Click"
                   Style="{StaticResource SaltCompactButtonStyle}"/>
@@ -447,14 +469,23 @@
                             DisplayMemberPath="Label" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
                 </controls:SaltWrapPanel>
 
-                <Grid ColumnSpacing="14">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
+                <StackPanel x:Name="HomeDanmakuOptionsRow" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                  <Button x:Name="HomeIncludeDanmakuToggle" MinHeight="34" Padding="12,5" CornerRadius="8"
+                          BorderThickness="1" AutomationProperties.Name="附带 B 站弹幕"
+                          Click="HomeIncludeDanmaku_Click">
+                    <TextBlock x:Name="HomeIncludeDanmakuLabel" Text="附带 B 站弹幕" FontSize="12.5"/>
+                  </Button>
+                  <Button x:Name="HomeIncludeBvidIntroToggle" MinHeight="34" Padding="12,5" CornerRadius="8"
+                          BorderThickness="1" AutomationProperties.Name="原视频 BV 号"
+                          Click="HomeIncludeBvidIntro_Click">
+                    <TextBlock x:Name="HomeIncludeBvidIntroLabel" Text="原视频 BV 号" FontSize="12.5"/>
+                  </Button>
+                </StackPanel>
+
+                <StackPanel Spacing="6">
                   <TextBlock x:Name="SizeSummary" Visibility="Collapsed" Text="" Style="{StaticResource SaltCaptionStyle}"
-                             VerticalAlignment="Center" TextWrapping="Wrap"/>
-                  <Button x:Name="DownloadButton" Grid.Column="1"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                  <Button x:Name="DownloadButton" HorizontalAlignment="Stretch"
                           AutomationProperties.Name="下载选中内容"
                           Style="{StaticResource SaltPillAccentButtonStyle}" IsEnabled="False" Click="Download_Click">
                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -462,38 +493,53 @@
                       <TextBlock x:Name="DownloadButtonLabel" Text="下载选中内容"/>
                     </StackPanel>
                   </Button>
-                </Grid>
+                </StackPanel>
               </StackPanel>
             </StackPanel>
           </Border>
         </StackPanel>
       </ListView.Header>
       <ListView.Footer>
-        <StackPanel Padding="0,0,0,70">
+        <StackPanel x:Name="HomeListFooter" Padding="0,0,0,18" Spacing="8">
           <Button x:Name="MoreButton" Visibility="Collapsed" Content="加载更多视频"
                   Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Click="More_Click"/>
           <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
                   Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
+          <TextBlock x:Name="HomeFooterText" Text="哔哩哔哩 ( ゜- ゜)つロ 干杯~"
+                     Style="{StaticResource SaltCaptionStyle}" Margin="0,6,0,4"
+                     Opacity="0.72" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
         </StackPanel>
       </ListView.Footer>
     </ListView>
 
     <StackPanel Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                 Margin="0,0,14,14" Spacing="10">
-      <Button x:Name="HomeScrollTopButton" Style="{StaticResource HomeFabStyle}"
-              Visibility="Collapsed" AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
-        <FontIcon Glyph="&#xE70E;" FontSize="18"/>
-      </Button>
+      <controls:ScrollProgressFab x:Name="HomeScrollTopButton" Visibility="Collapsed"
+                                  HorizontalAlignment="Center"
+                                  ScrollToTopRequested="HomeScrollTop_Requested"
+                                  ScrubProgressChanged="HomeScroll_ScrubProgressChanged"
+                                  ScrubbingChanged="HomeScroll_ScrubbingChanged"/>
       <Button x:Name="HomeCloseResultsFab" Style="{StaticResource HomeFabStyle}"
               Visibility="Collapsed" IsHitTestVisible="False" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
               AutomationProperties.Name="关闭解析结果" ToolTipService.ToolTip="关闭解析结果" Click="CloseResultsFab_Click">
-        <FontIcon Glyph="&#xE711;" FontSize="16"/>
+        <Grid x:Name="HomeSecondaryFabGlyphHost">
+          <FontIcon x:Name="HomeCloseResultsIcon" Glyph="&#xE711;" FontSize="16"/>
+          <Viewbox x:Name="HomeCancelAutoDownloadIcon" Width="18" Height="18" Visibility="Collapsed">
+            <Canvas Width="24" Height="24">
+              <Path Fill="{ThemeResource SystemFillColorCautionBrush}"
+                    Data="M2.81,2.81 L1.39,4.22 L6.17,9 H5 L12,16 L12.59,15.41 L15.17,18 H5 V20 H17.17 L19.78,22.61 L21.19,21.19 Z M9,3 H15 V9 H19 L15,13 L9,7 Z"/>
+            </Canvas>
+          </Viewbox>
+        </Grid>
       </Button>
       <Button x:Name="HomeQuickFab" Style="{StaticResource HomeFabStyle}"
               Background="{ThemeResource SaltAccentSoftBackgroundBrush}" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"
               BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"
               AutomationProperties.Name="粘贴链接" Click="QuickFab_Click">
-        <FontIcon x:Name="HomeQuickFabIcon" Glyph="&#xE77F;" FontSize="18"/>
+        <Grid x:Name="HomeQuickFabGlyphHost">
+          <FontIcon x:Name="HomeQuickFabIcon" Glyph="&#xE77F;" FontSize="18"/>
+          <ProgressRing x:Name="HomeQuickFabBusy" Width="18" Height="18" IsActive="False" Visibility="Collapsed"/>
+        </Grid>
       </Button>
     </StackPanel>
   </Grid>

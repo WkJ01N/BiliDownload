@@ -18,4 +18,9 @@ class PagePaddingTest {
         assertEquals(154.dp, pageListPadding(0.dp, 84.dp, showScrollToTop = true).calculateBottomPadding())
         assertEquals(202.dp, pageListPadding(48.dp, 84.dp, showScrollToTop = true).calculateBottomPadding())
     }
+
+    @Test fun homeQuickFabClearanceExtendsBottomScrollPadding() {
+        assertEquals(164.dp, pageListPadding(0.dp, 84.dp, extraBottom = 68.dp).calculateBottomPadding())
+        assertEquals(218.dp, pageListPadding(0.dp, 84.dp, extraBottom = 122.dp).calculateBottomPadding())
+    }
 }

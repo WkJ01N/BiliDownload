@@ -2,6 +2,8 @@ namespace BiliDownload.Core;
 
 public enum CompletedFileStatus { Unknown, Available, Missing }
 
+public readonly record struct CompletedFileInspection(CompletedFileStatus Status, long? SizeBytes);
+
 public static class CompletedFile
 {
     internal static BiliException Replaced() => new("文件已被替换或移动，已仅移除记录并保留本地文件。");
@@ -27,22 +29,25 @@ public static class CompletedFile
         }
     }
 
-    public static CompletedFileStatus Check(string? path)
+    public static CompletedFileStatus Check(string? path) => Inspect(path).Status;
+
+    public static CompletedFileInspection Inspect(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return CompletedFileStatus.Missing;
+        if (string.IsNullOrWhiteSpace(path)) return new(CompletedFileStatus.Missing, null);
         try
         {
-            return File.GetAttributes(path).HasFlag(FileAttributes.Directory)
-                ? CompletedFileStatus.Missing
-                : CompletedFileStatus.Available;
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Attributes.HasFlag(FileAttributes.Directory))
+                return new(CompletedFileStatus.Missing, null);
+            return new(CompletedFileStatus.Available, info.Length > 0 ? info.Length : null);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or ArgumentException or NotSupportedException)
         {
-            return CompletedFileStatus.Missing;
+            return new(CompletedFileStatus.Missing, null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return CompletedFileStatus.Unknown;
+            return new(CompletedFileStatus.Unknown, null);
         }
     }
 }

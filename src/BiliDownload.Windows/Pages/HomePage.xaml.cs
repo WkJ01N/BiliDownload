@@ -3,6 +3,7 @@ using BiliDownload_Windows.Controls;
 using BiliDownload_Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
@@ -12,10 +13,13 @@ namespace BiliDownload_Windows.Pages;
 public sealed partial class HomePage : Page
 {
     private CancellationTokenSource? parsing;
+    private string? inFlightParseKey;
     private string? lastInput;
     private string? activeParsedKey;
     private string? downloadedParsedKey;
     private bool clipboardMode;
+    private bool suppressQuickDisarmOnInput;
+    private bool guideExpanded = true;
     private readonly Dictionary<string, string> names = new();
     private MediaItem[] resolvedItems = [];
     private CancellationTokenSource? estimating, paging;
@@ -248,6 +252,10 @@ public sealed partial class HomePage : Page
         public Visibility PartTitleVisibility => string.IsNullOrWhiteSpace(PartTitle) ? Visibility.Collapsed : Visibility.Visible;
         public string PlatformLabel => Item.ExternalPlatform is { } platform ? ExternalMediaLink.Label(platform) :
             Item.Netease != null ? "网易云" : Item.X != null ? "X" : Item.Music ? "YT Music" : Item.YoutubeId != null ? "YouTube" : "Bilibili";
+        public Brush PlatformBadgeBackground => PlatformBrandHelper.ResolveBadge(PlatformLabel).Background;
+        public Brush PlatformBadgeForeground => PlatformBrandHelper.ResolveBadge(PlatformLabel).Foreground;
+        public Brush PlatformBadgeBorderBrush => PlatformBrandHelper.ResolveBadge(PlatformLabel).BorderBrush;
+        public Thickness PlatformBadgeBorderThickness => PlatformBrandHelper.ResolveBadge(PlatformLabel).BorderThickness;
         public string KindLabel => Item.Netease != null
             ? (Item.PlaylistId?.StartsWith("ne:playlist:", StringComparison.Ordinal) == true ? "歌单"
                 : Item.PlaylistId?.StartsWith("ne:album:", StringComparison.Ordinal) == true ? "专辑"
@@ -330,12 +338,18 @@ public sealed partial class HomePage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Enabled;
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
+        guideExpanded = App.Services.Settings.HomeGuideExpanded;
+        homeIncludeDanmaku = App.Services.Settings.BiliDanmaku != BiliDanmakuFormat.Disabled;
+        homeIncludeBvidIntro = App.Services.Settings.EffectiveDanmakuStyle.ShowSourceBvidIntro;
+        HomeFooterText.Text = PageFooters.HomeCheersText;
+        ApplyGuideExpanded(animate: false);
         UiMotion.BindNoticeHost(NoticeHost, Notice, NoticeProgress, () => { noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null; });
         ActualThemeChanged += (_, _) => RefreshTheme();
         Loaded += (_, _) =>
         {
             App.Services.NetworkSettingsChanged += OnNetworkSettingsChanged;
             SyncSessionRevision(); // Network preferences can change while this page is cached.
+            SyncHomeDanmakuControls();
             RefreshTheme();
             ResumeEstimation();
         };
@@ -371,8 +385,17 @@ public sealed partial class HomePage : Page
     private void SuspendHome()
     {
         pageInactive = true;
-        needsEstimate |= estimating != null || parsing != null || searchRequest != null;
-        CancelPending();
+        needsEstimate |= estimating != null || searchRequest != null;
+        FinishResultClose();
+        // Keep active link parsing running in the background across tab navigation; only cancel on app exit or explicit cancel.
+        if (App.Main is { IsExiting: true })
+        {
+            CancelPending();
+            return;
+        }
+        estimating?.Cancel();
+        paging?.Cancel();
+        CancelSearchRequest();
     }
 
     private void ResumeEstimation()
@@ -386,10 +409,18 @@ public sealed partial class HomePage : Page
     public void CancelPending()
     {
         FinishResultClose();
+        DisarmQuickPendingIntent();
         parsing?.Cancel();
         estimating?.Cancel();
         paging?.Cancel();
         CancelSearchRequest();
+    }
+
+    private void CancelActiveParse()
+    {
+        DisarmQuickPendingIntent();
+        parsing?.Cancel();
+        RefreshQuickActions();
     }
 
     private void ResetParseControls()
@@ -399,10 +430,32 @@ public sealed partial class HomePage : Page
         Busy.Visibility = Visibility.Collapsed;
         ParseButton.IsEnabled = RetryButton.IsEnabled = RefreshParseButton.IsEnabled = MoreButton.IsEnabled = true;
         UpdateImportedLinkControls();
+        SyncParseBusyVisuals();
         RefreshQuickActions();
     }
 
-    private void LinkInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateClearVisibility();
+    private void GuideToggle_Click(object sender, RoutedEventArgs e)
+    {
+        guideExpanded = !guideExpanded;
+        App.Services.SaveHomeGuideExpanded(guideExpanded);
+        ApplyGuideExpanded(animate: true);
+    }
+
+    private void ApplyGuideExpanded(bool animate)
+    {
+        if (GuideGrid == null || GuideToggleLabel == null || GuideToggleIcon == null || GuideToggleButton == null) return;
+        GuideToggleLabel.Text = guideExpanded ? "收起" : "展开";
+        GuideToggleIcon.Glyph = guideExpanded ? "\uE70E" : "\uE70D";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(GuideToggleButton, guideExpanded ? "收起使用步骤" : "展开使用步骤");
+        if (animate) UiMotion.SetVisibilityAnimated(GuideGrid, guideExpanded, offsetY: -4, revealMs: 190, hideMs: 130);
+        else GuideGrid.Visibility = guideExpanded ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void LinkInput_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!suppressQuickDisarmOnInput) DisarmQuickPendingIntent();
+        UpdateClearVisibility();
+    }
 
     private void HomePage_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -502,9 +555,15 @@ public sealed partial class HomePage : Page
                 && DateTime.UtcNow - cached.CachedAtUtc <= ParseCacheTtl
                 && cached.SessionRevision == sessionRevision)
             {
+                var preservedAutoDownload = pendingQuickIntent == HomeQuickPendingIntent.AutoDownload;
                 downloadedParsedKey = null;
                 RefreshQuickVisibility();
                 CancelPending();
+                if (preservedAutoDownload)
+                {
+                    pendingQuickIntent = HomeQuickPendingIntent.AutoDownload;
+                    armedAutoDownloadKey = requestKey;
+                }
                 noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null;
                 Notice.IsOpen = false; NoticeProgress.Visibility = Visibility.Collapsed; NoticeHost.Visibility = Visibility.Collapsed;
                 LoginButton.Visibility = RetryButton.Visibility = ComponentButton.Visibility = Visibility.Collapsed;
@@ -534,9 +593,17 @@ public sealed partial class HomePage : Page
             }
         }
 
+        var preservePendingAutoDownload = pendingQuickIntent == HomeQuickPendingIntent.AutoDownload &&
+            (armedAutoDownloadKey == null || armedAutoDownloadKey == requestKey);
         downloadedParsedKey = null;
         RefreshQuickVisibility();
-        CancelPending(); using var current = new CancellationTokenSource(); parsing = current; var ct = current.Token;
+        CancelPending();
+        if (preservePendingAutoDownload)
+        {
+            pendingQuickIntent = HomeQuickPendingIntent.AutoDownload;
+            armedAutoDownloadKey = requestKey;
+        }
+        using var current = new CancellationTokenSource(); parsing = current; inFlightParseKey = requestKey; var ct = current.Token;
         var selectedPlaylists = Results.SelectedItems.Cast<ResultRow>().Select(r => r.Item).Where(i => i.PlaylistId != null).ToArray();
         var sameInput = preserveSelection && activeParsedKey == requestKey;
         var previousIds = sameInput ? Results.SelectedItems.Cast<ResultRow>().Select(r => r.Item).Select(i => i.Id).ToHashSet() : null;
@@ -546,6 +613,7 @@ public sealed partial class HomePage : Page
         Busy.Visibility = Visibility.Visible;
         Busy.IsActive = true; ParseButton.IsEnabled = DownloadButton.IsEnabled = false;
         UpdateImportedLinkControls();
+        SyncParseBusyVisuals();
         RefreshQuickActions();
         if (RefreshParseButton != null) RefreshParseButton.IsEnabled = false;
         noticeCts?.Cancel(); noticeCts?.Dispose(); noticeCts = null;
@@ -644,10 +712,15 @@ public sealed partial class HomePage : Page
                 ShowImportedLinkFailures(failedLinks, firstFailure, InfoBarSeverity.Warning);
             return catalogs;
         }
-        catch (OperationCanceledException) { return null; }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(parsing, current)) DisarmQuickPendingIntent();
+            return null;
+        }
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return null;
+            DisarmQuickPendingIntent();
             lastParseFailed = true;
             Show(ex is BiliException ? ex.Message : "解析失败，请检查网络后重试。", InfoBarSeverity.Error);
             Recovery(ex);
@@ -658,6 +731,7 @@ public sealed partial class HomePage : Page
             if (ReferenceEquals(parsing, current))
             {
                 parsing = null;
+                inFlightParseKey = null;
                 ResetParseControls();
                 Estimate_Changed(this, null!);
             }
@@ -767,6 +841,11 @@ public sealed partial class HomePage : Page
 
     private async void Paste_Click(object sender, RoutedEventArgs e)
     {
+        if (parsing != null)
+        {
+            CancelActiveParse();
+            return;
+        }
         try { var content = Clipboard.GetContent(); if (content.Contains(StandardDataFormats.Text)) LinkInput.Text = await content.GetTextAsync(); }
         catch (Exception) { Show("暂时无法读取剪贴板，请手动粘贴。", InfoBarSeverity.Warning); }
     }
@@ -846,9 +925,19 @@ public sealed partial class HomePage : Page
                 var customName = task.Request.CustomName;
                 var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
+                var isBiliVideo = item.Cid > 0 && !item.UsesBridge && item.Netease == null && item.X == null && task.Audio == null;
+                BiliDanmakuFormat? danmakuOverride = isBiliVideo
+                    ? (!homeIncludeDanmaku
+                        ? BiliDanmakuFormat.Disabled
+                        : settings.BiliDanmaku == BiliDanmakuFormat.Disabled
+                            ? BiliDanmakuFormat.BurnMp4
+                            : settings.BiliDanmaku)
+                    : null;
                 added += await App.Services.Queue.EnqueueAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
                     task.Format, task.Audio, allowCompletedDuplicate: true,
-                    fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null);
+                    fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null,
+                    danmakuFormatOverride: danmakuOverride,
+                    danmakuShowBvidIntroOverride: isBiliVideo ? homeIncludeBvidIntro : null);
             }
             if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null &&
                 requestedKey == activeParsedKey && ReferenceEquals(requestedBatch, resolvedItems))
@@ -909,7 +998,7 @@ public sealed partial class HomePage : Page
     {
         if (!updatingQuality) UpdateDismissResultsAction();
         if (updatingQuality || parsing != null || searchRequest != null || showingCollections || closingResults || preparingDownloads || Results == null || SizeSummary == null || NeteaseQualityBox == null) return;
-        if (pageInactive || App.Main is { IsExiting: true })
+        if ((pageInactive && pendingQuickIntent != HomeQuickPendingIntent.AutoDownload) || App.Main is { IsExiting: true })
         {
             needsEstimate = Results.SelectedItems.Count > 0;
             return;
@@ -924,6 +1013,7 @@ public sealed partial class HomePage : Page
         UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
         var video = selected.FirstOrDefault(row => VideoQuality(row.Item))?.Item;
         UiMotion.SetVisibilityAnimated(QualityBox, video != null, offsetY: -4, revealMs: 180, hideMs: 120);
+        SyncHomeDanmakuControls();
         SetNeteaseQuality(selected);
         foreach (var row in Results.Items.OfType<ResultRow>())
         {
@@ -931,8 +1021,8 @@ public sealed partial class HomePage : Page
             row.AudioVisibility = AudioMode(row.Item) && row.Item.Netease == null ? Visibility.Visible : Visibility.Collapsed;
             row.FileName = NameFor(row.Item); row.SizeText = row.Item.X?.Available == false ? "此附件没有可下载的格式" : "";
         }
-        SizeSummary.Visibility = selected.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        SizeSummary.Text = "正在估算选中内容的大小…"; DownloadButton.IsEnabled = false;
+        UiMotion.SetVisibilityAnimated(SizeSummary, selected.Length > 0, offsetY: -3, revealMs: 160, hideMs: 110);
+        SizeSummary.Text = "正在估算大小…"; DownloadButton.IsEnabled = false;
         if (DownloadButtonLabel != null) DownloadButtonLabel.Text = selected.Length > 0 ? $"下载选中内容 ({selected.Length})" : "下载选中内容";
         long total = 0; var unknown = 0; bool ready = true;
         try
@@ -971,17 +1061,26 @@ public sealed partial class HomePage : Page
                 if (bytes is > 0) total += bytes.Value; else unknown++;
             }
             DownloadButton.IsEnabled = ready;
-            SizeSummary.Text = $"选中 {selected.Length} 项：{MediaSize.Format(total)}" + (unknown > 0 ? $"，另有 {unknown} 项大小未知" : "");
+            SizeSummary.Text = MediaSize.Format(total) + (unknown > 0 ? $"（另有 {unknown} 项未知）" : "");
             SyncActiveCacheSnapshot();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
+            DisarmQuickPendingIntent();
             DownloadButton.IsEnabled = false; Recovery(ex); RetryButton.Visibility = Visibility.Visible;
             Show(ex is BiliException ? ex.Message : "无法获取画质，请重试。", InfoBarSeverity.Warning);
         }
-        finally { if (ReferenceEquals(estimating, request)) estimating = null; }
+        finally
+        {
+            if (ReferenceEquals(estimating, request))
+            {
+                estimating = null;
+                RefreshQuickActions();
+                await TryTriggerArmedAutoDownloadAsync();
+            }
+        }
     }
 
     private static MediaVariant? AtMost(IReadOnlyList<MediaVariant> variants, MediaVariant limit, MediaItem item)
@@ -992,6 +1091,47 @@ public sealed partial class HomePage : Page
             <= 6 => 240, <= 16 => 360, <= 32 => 480, <= 74 => 720, <= 116 => 1080, <= 126 => 2160, _ => 4320
         };
         return variants.Where(v => Height(v) <= Height(limit)).MaxBy(Height);
+    }
+
+    private bool homeIncludeDanmaku;
+    private bool homeIncludeBvidIntro = true;
+
+    private void SyncHomeDanmakuControls()
+    {
+        if (HomeDanmakuOptionsRow == null) return;
+        var hasBiliVideo = !searchMode && resolvedItems.Any(i => i.Cid > 0 && !i.UsesBridge && i.Netease == null && i.X == null && !AudioMode(i));
+        UiMotion.SetVisibilityAnimated(HomeDanmakuOptionsRow, hasBiliVideo, offsetY: -4, revealMs: 180, hideMs: 120);
+        if (!hasBiliVideo) return;
+        ApplyHomeToggleStyle(HomeIncludeDanmakuToggle, HomeIncludeDanmakuLabel, homeIncludeDanmaku);
+        ApplyHomeToggleStyle(HomeIncludeBvidIntroToggle, HomeIncludeBvidIntroLabel, homeIncludeBvidIntro);
+    }
+
+    private void ApplyHomeToggleStyle(Button button, TextBlock label, bool active)
+    {
+        button.IsEnabled = true;
+        var radix = Application.Current.Resources.MergedDictionaries.FirstOrDefault(d =>
+            d.Source?.OriginalString.EndsWith("RadixTheme.xaml", StringComparison.OrdinalIgnoreCase) == true);
+        var dict = radix != null ? (ResourceDictionary)radix.ThemeDictionaries[ActualTheme == ElementTheme.Light ? "Light" : "Default"] : null;
+        if (dict != null)
+        {
+            button.Background = (Brush)dict[active ? "SaltAccentSoftBackgroundBrush" : "SaltSubCardBackgroundBrush"];
+            button.BorderBrush = (Brush)dict[active ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
+            label.Foreground = (Brush)dict[active ? "SaltAccentSoftForegroundBrush" : "RadixSecondaryTextBrush"];
+        }
+        label.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+        button.Opacity = 1.0;
+    }
+
+    private void HomeIncludeDanmaku_Click(object sender, RoutedEventArgs e)
+    {
+        homeIncludeDanmaku = !homeIncludeDanmaku;
+        SyncHomeDanmakuControls();
+    }
+
+    private void HomeIncludeBvidIntro_Click(object sender, RoutedEventArgs e)
+    {
+        homeIncludeBvidIntro = !homeIncludeBvidIntro;
+        SyncHomeDanmakuControls();
     }
 
     private void Show(string text, InfoBarSeverity severity)

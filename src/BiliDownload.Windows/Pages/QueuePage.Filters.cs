@@ -9,7 +9,7 @@ namespace BiliDownload_Windows.Pages;
 
 public sealed partial class QueuePage
 {
-    private readonly record struct CheckedFile(string? Path, CompletedFileStatus Status);
+    private readonly record struct CheckedFile(string? Path, CompletedFileStatus Status, long? SizeBytes);
 
     private readonly Dictionary<Guid, CheckedFile> checkedFiles = new();
     private QueueFilterCriteria criteria = new() { SeparateYouTubeMusic = true };
@@ -20,6 +20,7 @@ public sealed partial class QueuePage
         : criteria with { FileState = QueueFileStateFilter.All };
 
     private bool FiltersByFile => completed && criteria.FileState != QueueFileStateFilter.All;
+    private bool SortsBySize => completed && criteria.SortOrder is QueueSortOrder.SizeDesc or QueueSortOrder.SizeAsc;
 
     private async void QueueFilter_Click(object sender, RoutedEventArgs e)
     {
@@ -45,7 +46,7 @@ public sealed partial class QueuePage
         searchDelay.Stop();
         criteria = criteria with { Query = TaskSearchBox.Text.Trim() };
         ApplyVisibleRows();
-        if (FiltersByFile) ScheduleFileCheck(soon: true);
+        if (FiltersByFile || SortsBySize) ScheduleFileCheck(soon: true);
     }
 
     private void RefreshFilterChrome()
@@ -72,11 +73,15 @@ public sealed partial class QueuePage
     }
 
     private IReadOnlyList<DownloadTaskData> FilterTasks(QueueFilterCriteria filters) =>
-        QueueFilter.Apply(pageTasks, filters, CachedFileStatus, IndexedSearchText);
+        QueueFilter.Apply(pageTasks, filters, CachedFileStatus, IndexedSearchText, CachedFileSize);
 
     private CompletedFileStatus CachedFileStatus(DownloadTaskData task) =>
         string.IsNullOrWhiteSpace(task.FilePath) ? CompletedFileStatus.Missing :
         checkedFiles.TryGetValue(task.Id, out var check) && check.Path == task.FilePath ? check.Status : CompletedFileStatus.Unknown;
+
+    private long? CachedFileSize(DownloadTaskData task) =>
+        task.FileSizeBytes is > 0 ? task.FileSizeBytes :
+        checkedFiles.TryGetValue(task.Id, out var check) && check.Path == task.FilePath ? check.SizeBytes : null;
 
     private bool NeedsFileCheck(DownloadTaskData task) => !string.IsNullOrWhiteSpace(task.FilePath) &&
         (!checkedFiles.TryGetValue(task.Id, out var check) || check.Path != task.FilePath);
@@ -86,22 +91,24 @@ public sealed partial class QueuePage
     private void ApplyCachedFileStatus(DownloadTaskViewModel row, DownloadTaskData task)
     {
         if (checkedFiles.TryGetValue(task.Id, out var check) && check.Path == task.FilePath)
-            row.UpdateFileStatus(check.Path, check.Status);
+            row.UpdateFileInspection(check.Path, check.Status, check.SizeBytes);
     }
 
-    private bool RecordFileStatus(Guid id, string? path, CompletedFileStatus status)
+    private bool RecordFileInspection(Guid id, string? path, CompletedFileStatus status, long? sizeBytes)
     {
-        var check = new CheckedFile(path, status);
+        var effectiveSize = sizeBytes is > 0 ? sizeBytes :
+            checkedFiles.TryGetValue(id, out var existing) && existing.Path == path ? existing.SizeBytes : null;
+        var check = new CheckedFile(path, status, effectiveSize);
         if (checkedFiles.TryGetValue(id, out var previous) && previous == check) return false;
         checkedFiles[id] = check;
-        if (knownRows.TryGetValue(id, out var row)) row.UpdateFileStatus(path, status);
+        if (knownRows.TryGetValue(id, out var row)) row.UpdateFileInspection(path, status, effectiveSize);
         return true;
     }
 
     private IReadOnlyList<DownloadTaskData> FileCheckTargets()
     {
-        // A file filter must also classify rows that are still hidden. Otherwise probe only the viewport.
-        if (FiltersByFile) return FilterTasks(PageCriteria with { FileState = QueueFileStateFilter.All });
+        // A file filter or size sort must also inspect rows outside the current viewport.
+        if (FiltersByFile || SortsBySize) return FilterTasks(PageCriteria with { FileState = QueueFileStateFilter.All });
         if (Tasks.ItemsPanelRoot is not ItemsStackPanel { FirstVisibleIndex: >= 0 } panel) return [];
         var first = panel.FirstVisibleIndex;
         var count = Math.Min(panel.LastVisibleIndex, rows.Count - 1) - first + 1;

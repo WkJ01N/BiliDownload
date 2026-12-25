@@ -148,5 +148,186 @@ class BiliDanmakuTest {
         assertEquals("image/jpeg", legacy.mime)
     }
 
+    @Test
+    fun protobufParsesViewAndSegAndLayoutMergesDuplicatesAndFiltersWeight() {
+        val segCfg = byteArrayOf(0x08, 0xA0.toByte(), 0xFC.toByte(), 0x15, 0x10, 0x05)
+        val viewReply = byteArrayOf(0x08, 0x00, 0x22, segCfg.size.toByte()) + segCfg
+        val meta = DanmakuProtobuf.parseViewReply(viewReply)
+        assertEquals(0, meta.state)
+        assertEquals(5, meta.totalSegments)
+
+        val textBytes = "前方高能🔥".toByteArray(Charsets.UTF_8)
+        val elem = byteArrayOf(
+            0x08, 101,
+            0x10, 0xC4.toByte(), 0x13,
+            0x18, 0x01,
+            0x20, 25,
+            0x28, 0xFF.toByte(), 0x99.toByte(), 0x9B.toByte(), 0x03,
+            0x3A, textBytes.size.toByte(),
+        ) + textBytes + byteArrayOf(0x48, 8)
+        val segReply = byteArrayOf(0x0A, elem.size.toByte()) + elem
+        val parsed = DanmakuProtobuf.parseSegReply(segReply)
+        assertEquals(1, parsed.size)
+        assertEquals(101L, parsed[0].id)
+        assertEquals(2500, parsed[0].timeMs)
+        assertEquals(0x66CCFF, parsed[0].rgbColor)
+        assertEquals("前方高能🔥", parsed[0].text)
+        assertEquals(8, parsed[0].weight)
+
+        val comments = listOf(
+            DanmakuComment(1, 1000, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", weight = 9),
+            DanmakuComment(2, 1800, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", weight = 8),
+            DanmakuComment(3, 2500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "哈哈哈", weight = 7),
+            DanmakuComment(4, 3000, DanmakuMotion.Scroll, 25, 0xFFFFFF, "低权重刷屏", weight = 2),
+            DanmakuComment(5, 3200, DanmakuMotion.Top, 25, 0xFFD966, "高能预警", weight = 10),
+        )
+        val style = DanmakuStyleSettings(opacity = 0.75f, displayAreaRatio = 0.5f, mergeDuplicates = true, minWeight = 5)
+        val placed = DanmakuLayoutEngine.layout(comments, 1920, 1080, style)
+        assertEquals(2, placed.size)
+        assertEquals("哈哈哈 ×3", placed[0].text)
+        assertEquals("高能预警", placed[1].text)
+        assertTrue(placed.filterNot { it.isFixed }.all { it.topY < 1080 * 0.5f })
+        assertEquals(BiliDanmakuFormat.BurnMp4, BiliDanmakuFormat.BurnMp4.androidFormat)
+    }
+
+    @Test
+    fun protobufParsesHighLikeAttrVipColorfulAndPreviewWeightCurve() {
+        val textBytes = "高赞大会员🔥".toByteArray(Charsets.UTF_8)
+        val elem = byteArrayOf(
+            0x08, 0xCA.toByte(), 0x01,
+            0x10, 0xE8.toByte(), 0x07,
+            0x18, 0x01,
+            0x20, 25,
+            0x28, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x07,
+            0x3A, textBytes.size.toByte(),
+        ) + textBytes + byteArrayOf(
+            0x48, 10,
+            0x68, 0x04,
+            0xC0.toByte(), 0x01, 0xE1.toByte(), 0xD4.toByte(), 0x03,
+        )
+        val segReply = byteArrayOf(0x0A, elem.size.toByte()) + elem
+        val parsed = DanmakuProtobuf.parseSegReply(segReply)
+        assertEquals(1, parsed.size)
+        assertTrue(parsed[0].isHighLike)
+        assertTrue(parsed[0].isVipGradual)
+
+        val ass = DanmakuLayoutEngine.toStyledAss(
+            DanmakuLayoutEngine.layout(parsed, 1280, 720),
+            1280,
+            720,
+        )
+        assertTrue(ass.contains("\\c&H5CD1FF&"))
+        assertTrue(ass.contains("\\p1"))
+        assertTrue(ass.contains("9972FB"))
+
+        val samples = DanmakuLayoutEngine.samplePreviewComments()
+        assertEquals(12, samples.size)
+        var prevCount = Int.MAX_VALUE
+        for (w in 0..10) {
+            val placed = DanmakuLayoutEngine.layout(samples, 640, 360, DanmakuStyleSettings(minWeight = w, displayAreaRatio = 1.0f))
+            assertTrue("Expected strict decrease at weight=$w", placed.size < prevCount)
+            assertTrue("Preview must stay non-empty at weight=$w", placed.isNotEmpty())
+            prevCount = placed.size
+        }
+        val top = DanmakuLayoutEngine.layout(samples, 640, 360, DanmakuStyleSettings(minWeight = 10, displayAreaRatio = 1.0f))
+        assertEquals(1, top.size)
+        assertTrue(top[0].isHighLike)
+    }
+
+    @Test
+    fun hapticPolicyAndSliderSnapPrecisionBehaveAsConfigured() {
+        for (kind in AppHapticKind.entries) {
+            assertFalse(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Off, kind))
+            assertTrue(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Full, kind))
+        }
+        assertTrue(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Light, AppHapticKind.Toggle))
+        assertTrue(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Light, AppHapticKind.NavSwitch))
+        assertTrue(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Light, AppHapticKind.QuickFab))
+        assertFalse(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Light, AppHapticKind.SliderTick))
+        assertFalse(AppHapticPolicy.shouldFire(HapticFeedbackLevel.Light, AppHapticKind.ButtonClick))
+
+        assertEquals(0.85f, io.github.bilidownload.ui.components.snapSliderValue(0.83f, 0.25f..1.0f, 0.05f), 0.0001f)
+        assertEquals(0.83f, io.github.bilidownload.ui.components.snapSliderValue(0.83f, 0.25f..1.0f, 0.01f), 0.0001f)
+        assertEquals(237f, io.github.bilidownload.ui.components.snapSliderValue(237.2f, 200f..520f, 1f), 0.0001f)
+        assertEquals(240f, io.github.bilidownload.ui.components.snapSliderValue(237.2f, 200f..520f, 20f), 0.0001f)
+    }
+
+    @Test
+    fun sourceBvidIntroAndPlatformBrandPaletteBehaveCorrectly() {
+        val base = listOf(DanmakuComment(10, 500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "普通弹幕", weight = 5))
+        val enabled = DanmakuStyleSettings(opacity = 0.72f, minWeight = 10, showSourceBvidIntro = true)
+        val withIntro = DanmakuLayoutEngine.withSourceBvidIntro(base, "BV1xx411c7mD", enabled)
+        assertEquals(2, withIntro.size)
+        assertEquals("原视频：BV1xx411c7mD", withIntro[0].text)
+        assertEquals(0, withIntro[0].timeMs)
+        val placed = DanmakuLayoutEngine.layout(withIntro, 1280, 720, enabled)
+        assertEquals(1, placed.size)
+        assertEquals("原视频：BV1xx411c7mD", placed[0].text)
+        assertEquals(0.72f, placed[0].opacity, 0.001f)
+
+        val disabled = enabled.copy(showSourceBvidIntro = false)
+        assertEquals(1, DanmakuLayoutEngine.withSourceBvidIntro(base, "BV1xx411c7mD", disabled).size)
+
+        val fallback = androidx.compose.ui.graphics.Color.Gray
+        val douyin = io.github.bilidownload.ui.components.PlatformBrandPalette.resolve("抖音", isDark = true, fallback, fallback)
+        assertEquals(2, douyin.gradientBorderColors?.size)
+        val xDark = io.github.bilidownload.ui.components.PlatformBrandPalette.resolve("X", isDark = true, fallback, fallback)
+        assertTrue(xDark.borderColor != null)
+        val xLight = io.github.bilidownload.ui.components.PlatformBrandPalette.resolve("X", isDark = false, fallback, fallback)
+        assertTrue(xLight.borderColor == null)
+
+        // Abbreviated badges for compact/multi-select modes
+        assertEquals("B站", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("Bilibili"))
+        assertEquals("YT", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("YouTube"))
+        assertEquals("YT音乐", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("YT Music"))
+        assertEquals("SC", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("SoundCloud"))
+        assertEquals("网易云", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("网易云音乐"))
+        assertEquals("抖音", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("抖音"))
+        assertEquals("X", io.github.bilidownload.ui.components.PlatformBrandPalette.shortLabel("X"))
+    }
+
+    @Test
+    fun customAccentGeneratorPerformancePresetsAndTipsCatalogWork() {
+        assertEquals(17, PageFooters.queueTips.size)
+        assertTrue(PageFooters.queueTips.all { it.isNotBlank() && '·' !in it })
+
+        // Official Bilibili Pink #FB7299
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFFB7299), AccentPreset.Pink.swatchColor)
+        assertEquals(0x33AACC, AccentPreset.parseCustomRgb("Custom:#33aacc"))
+        assertEquals(null, AccentPreset.parseCustomRgb("Custom:#ZZZZZZ"))
+        assertEquals("Custom:#FB7299", AccentPreset.formatCustomKey(0xFB7299))
+        val hsl = CustomAccentGenerator.rgbToHsl(0xFB7299)
+        val roundTrip = CustomAccentGenerator.hslToRgb(hsl[0], hsl[1], hsl[2])
+        assertTrue(kotlin.math.abs(((roundTrip shr 16) and 0xFF) - 0xFB) <= 2)
+
+        assertEquals(PerformancePreset.Low, VisualPerformanceSettings.forPreset(PerformancePreset.Low).matchingPreset())
+        assertEquals(PerformancePreset.Balanced, VisualPerformanceSettings.forPreset(PerformancePreset.Balanced).matchingPreset())
+        assertEquals(PerformancePreset.High, VisualPerformanceSettings.forPreset(PerformancePreset.High).matchingPreset())
+        val customPerf = VisualPerformanceSettings(
+            navRealtimeBlur = false,
+            scrubberSoftBlur = true,
+            richListAnimations = false,
+            coverQuality = CoverQualityPreset.High,
+        )
+        assertEquals(PerformancePreset.Custom, customPerf.matchingPreset())
+
+        // Luminous Amber swatch #F5A623 (not dark brown #AB6400)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFF5A623), AccentPreset.Amber.swatchColor)
+        assertTrue(CustomAccentGenerator.relativeLuminance(0xF5A623) > 0.40f)
+
+        // Selection floating top bar collapse math: monotonic & continuous across header->filters boundary
+        val range = 300f
+        val headerH = 150
+        assertEquals(0f, io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(0, 0, headerH, range), 0.0001f)
+        val atMidHeader = io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(0, 75, headerH, range)
+        assertEquals(0.25f, atMidHeader, 0.0001f)
+        val beforeBoundary = io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(0, headerH - 1, headerH, range)
+        val atBoundary = io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(1, 0, headerH, range)
+        assertTrue(atBoundary > beforeBoundary)
+        assertEquals(0.50f, atBoundary, 0.0001f)
+        assertEquals(1f, io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(1, 150, headerH, range), 0.0001f)
+        assertEquals(1f, io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(5, 0, headerH, range), 0.0001f)
+    }
+
     private fun String.dialogues(): List<String> = lineSequence().filter { it.startsWith("Dialogue: ") }.toList()
 }

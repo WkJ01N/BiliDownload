@@ -142,4 +142,37 @@ class DownloadLifecycleTest {
         assertEquals(42, next.await())
         assertEquals(0, locks.size)
     }
+
+    @Test fun foregroundNotificationSummaryHandlesSingleAndMultiTask() {
+        assertNull(summarizeDownloadNotification(emptyList()))
+
+        val queued = entry.copy(id = "q1", state = "Queued", progress = 0f, message = "等待下载")
+        val singleQueued = requireNotNull(summarizeDownloadNotification(listOf(queued)))
+        assertEquals("title", singleQueued.title)
+        assertTrue(singleQueued.indeterminate)
+        assertTrue(singleQueued.ongoing)
+        assertEquals(queued, singleQueued.singleEntry)
+
+        val d1 = entry.copy(
+            id = "d1",
+            item = media.copy(title = "视频一"),
+            state = "Downloading",
+            progress = 0.6f,
+            message = "下载中 8.5 MB/s",
+        )
+        val d2 = entry.copy(
+            id = "d2",
+            item = media.copy(title = "视频二"),
+            state = "Queued",
+            progress = 0.2f,
+            message = "等待下载",
+        )
+        val multi = requireNotNull(summarizeDownloadNotification(listOf(d1, d2)))
+        assertEquals("正在下载 2 个任务（40%）", multi.title)
+        assertEquals(40, multi.progressPercent)
+        assertFalse(multi.indeterminate)
+        assertTrue(multi.ongoing)
+        assertNull(multi.singleEntry)
+        assertTrue(multi.text.contains("视频一"))
+    }
 }

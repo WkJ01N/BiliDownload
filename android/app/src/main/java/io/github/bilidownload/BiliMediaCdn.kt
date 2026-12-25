@@ -4,6 +4,28 @@ import java.net.URI
 import java.net.InetAddress
 import java.net.URISyntaxException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+private const val SLOW_HOST_PENALTY_MS = 5L * 60_000L
+private val slowBiliHosts = ConcurrentHashMap<String, Long>()
+
+internal fun reportSlowBiliHost(uri: URI) {
+    val host = uri.host?.lowercase(Locale.ROOT)?.removeSuffix(".") ?: return
+    slowBiliHosts[host] = System.nanoTime() / 1_000_000L + SLOW_HOST_PENALTY_MS
+}
+
+internal fun isSlowBiliHost(host: String): Boolean {
+    val normalized = host.lowercase(Locale.ROOT).removeSuffix(".")
+    val until = slowBiliHosts[normalized] ?: return false
+    val now = System.nanoTime() / 1_000_000L
+    if (now <= until) return true
+    slowBiliHosts.remove(normalized, until)
+    return false
+}
+
+internal fun clearSlowBiliHosts() {
+    slowBiliHosts.clear()
+}
 
 private val biliUposMirrorHosts = listOf(
     "upos-sz-mirrorcos.bilivideo.com",
@@ -68,23 +90,24 @@ internal fun prioritizeBiliMediaUrls(primary: String, backups: List<String>): Li
     val existingHosts = candidates.mapTo(HashSet()) { it.mediaHost() }
     val mirrors = biliUposMirrorHosts.filterNot(existingHosts::contains)
         .map { host -> httpsMediaUri(mirrorSource, host) }
-    return (candidates + mirrors).map(URI::toString)
+    return (candidates + mirrors).sortedBy { if (isSlowBiliHost(it.mediaHost())) 1 else 0 }.map(URI::toString)
 }
 
 private fun biliMediaPriority(uri: URI): Int {
     val host = uri.mediaHost()
+    val penalty = if (isSlowBiliHost(host)) 10 else 0
     val nonstandardPort = uri.port != -1 && uri.port != 443
     val ipLiteral = ':' in host || host.all { it in '0'..'9' || it == '.' }
     if (nonstandardPort || ipLiteral || "mcdn" in host || host == "szbdyd.com" || host.endsWith(".szbdyd.com") ||
         host.startsWith("pcdn.") || ".pcdn." in host
-    ) return 3
+    ) return 3 + penalty
 
     val bilivideo = host.endsWith(".bilivideo.com")
     val akamai = host.endsWith(".akamaized.net")
     return when {
-        (host.startsWith("upos-") && (bilivideo || akamai)) || (host.startsWith("cn-") && bilivideo) -> 0
-        bilivideo || akamai || host.endsWith(".hdslb.com") -> 1
-        else -> 2
+        (host.startsWith("upos-") && (bilivideo || akamai)) || (host.startsWith("cn-") && bilivideo) -> 0 + penalty
+        bilivideo || akamai || host.endsWith(".hdslb.com") -> 1 + penalty
+        else -> 2 + penalty
     }
 }
 

@@ -78,14 +78,20 @@ internal class TaskProgress {
         if (running.isEmpty()) rows else rows.map { observe(it)?.value ?: it }
 }
 
-class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 1) {
+class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 2) {
     private val gson = BiliApplication.gson
     private val journal = PublicationJournal(File(context.filesDir, "download-recovery"), gson)
     private val downloadCache = File(context.cacheDir, "downloads")
     private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutable = MutableStateFlow<List<DownloadEntry>>(emptyList())
+    private val recycledMutable = MutableStateFlow<List<RecycledEntry>>(emptyList())
     // List observers (filters, counts and completion detection) only need structural and state changes.
     val entries = mutable.asStateFlow()
+    internal val recycledEntries = recycledMutable.asStateFlow()
+    val recycledCount: StateFlow<Int> = recycledMutable
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(storeScope, SharingStarted.Eagerly, 0)
     private val progressRows = TaskProgress()
     internal fun progressFor(row: DownloadEntry): StateFlow<DownloadEntry>? = progressRows.observe(row)
     val entriesSize: StateFlow<Int> = mutable
@@ -106,7 +112,20 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
     // null means SQLite has not been loaded. An empty list is a confirmed empty history.
     val completedEntries: StateFlow<List<DownloadEntry>?> = mutable
         .onStart { ensureLoadedLocked() }
-        .map { list -> list.filter { it.state == "Completed" } }
+        .map { list ->
+            val completed = list.filter { it.state == "Completed" }
+            if (completed.any { it.completedAtMs > 0L || it.createdAtMs > 0L }) {
+                completed.withIndex()
+                    .sortedWith(
+                        compareByDescending<IndexedValue<DownloadEntry>> {
+                            it.value.completedAtMs.takeIf { ts -> ts > 0L } ?: it.value.createdAtMs.takeIf { ts -> ts > 0L } ?: 0L
+                        }.thenBy { it.index },
+                    )
+                    .map { it.value }
+            } else {
+                completed
+            }
+        }
         .stateIn(storeScope, SharingStarted.Eagerly, null)
 
     @Synchronized private fun ensureLoadedLocked() {
@@ -134,15 +153,43 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
             if (restored.committed) discardTaskCache(downloadCache, saved.id)
         }
         mutable.value = list
+        val recycled = mutableListOf<RecycledEntry>()
+        readableDatabase.rawQuery("SELECT id, deleted_at, data FROM recycle_bin ORDER BY deleted_at DESC", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val deletedAtMs = cursor.getLong(1)
+                val entry = runCatching {
+                    gson.fromJson(cursor.getString(2), DownloadEntry::class.java)?.takeIf {
+                        it.id == id && it.item.id.isNotBlank() && it.state.isNotBlank()
+                    }
+                }.getOrNull() ?: continue
+                recycled += RecycledEntry(entry.copy(state = "Completed", publicationPending = false), deletedAtMs)
+            }
+        }
+        recycledMutable.value = recycled
         loaded = true
     }
 
-    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL)") }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS recycle_bin (id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL, data TEXT NOT NULL)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS recycle_bin (id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL, data TEXT NOT NULL)")
+        }
+    }
 
     private fun persistLocked(entry: DownloadEntry) {
-        val values = ContentValues().apply { put("id", entry.id); put("data", gson.toJson(entry)) }
-        if (writableDatabase.insertWithOnConflict("tasks", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1L)
+        val json = gson.toJson(entry)
+        val updateValues = ContentValues().apply { put("data", json) }
+        val updated = writableDatabase.update("tasks", updateValues, "id = ?", arrayOf(entry.id))
+        if (updated > 0) return
+        val insertValues = ContentValues().apply {
+            put("id", entry.id)
+            put("data", json)
+        }
+        if (writableDatabase.insert("tasks", null, insertValues) == -1L)
             throw BiliException("下载记录写入失败，请检查存储空间。")
     }
 
@@ -159,16 +206,155 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         val index = previous.indexOfFirst { it.id == entry.id }
         mutable.value = if (index < 0) listOf(entry) + previous else previous.toMutableList().apply { set(index, entry) }
     }
-    @Synchronized internal fun delete(expected: DownloadEntry): Boolean {
+    @Synchronized internal fun delete(expected: DownloadEntry, moveToRecycleBin: Boolean = false, deletedAtMs: Long = System.currentTimeMillis()): Boolean {
         val id = expected.id
         val current = get(id) ?: return false
         if (!current.canRemoveAfterStop(expected)) return false
         lastPersistedAt.remove(id)
-        writableDatabase.delete("tasks", "id = ?", arrayOf(id))
+        val recycled = if (moveToRecycleBin && current.state == "Completed") {
+            RecycledEntry(current.copy(state = "Completed", publicationPending = false), deletedAtMs)
+        } else null
+        writableDatabase.transaction {
+            delete("tasks", "id = ?", arrayOf(id))
+            if (recycled != null) {
+                val values = ContentValues().apply {
+                    put("id", recycled.entry.id)
+                    put("deleted_at", recycled.deletedAtMs)
+                    put("data", gson.toJson(recycled.entry))
+                }
+                if (insertWithOnConflict("recycle_bin", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1L) {
+                    throw BiliException("回收站记录写入失败，请检查存储空间。")
+                }
+            }
+        }
         journal.forget(id)
         progressRows.remove(id)
         mutable.value = mutable.value.filter { it.id != id }
+        if (recycled != null) {
+            recycledMutable.value = listOf(recycled) + recycledMutable.value.filter { it.entry.id != id }
+        }
         return true
+    }
+
+    @Synchronized internal fun moveCompletedToRecycleBin(
+        expected: List<DownloadEntry>,
+        deletedAtMs: Long = System.currentTimeMillis(),
+    ): List<DownloadEntry> {
+        ensureLoadedLocked()
+        val matched = expected.mapNotNull { candidate ->
+            val current = get(candidate.id) ?: return@mapNotNull null
+            current.takeIf { it.state == "Completed" && it.canRemoveAfterStop(candidate) }
+        }
+        if (matched.isEmpty()) return emptyList()
+        val added = matched.mapIndexed { index, entry ->
+            RecycledEntry(entry.copy(state = "Completed", publicationPending = false), deletedAtMs + index)
+        }
+        writableDatabase.transaction {
+            for (item in added) {
+                delete("tasks", "id = ?", arrayOf(item.entry.id))
+                val values = ContentValues().apply {
+                    put("id", item.entry.id)
+                    put("deleted_at", item.deletedAtMs)
+                    put("data", gson.toJson(item.entry))
+                }
+                if (insertWithOnConflict("recycle_bin", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1L) {
+                    throw BiliException("回收站记录写入失败，请检查存储空间。")
+                }
+            }
+        }
+        val removedIds = matched.mapTo(HashSet()) { it.id }
+        for (id in removedIds) {
+            progressRows.remove(id)
+            lastPersistedAt.remove(id)
+            journal.forget(id)
+        }
+        mutable.value = mutable.value.filter { it.id !in removedIds }
+        recycledMutable.value = added.asReversed() + recycledMutable.value.filter { it.entry.id !in removedIds }
+        return matched
+    }
+
+    @Synchronized internal fun restoreFromRecycleBin(ids: Set<String>): Int {
+        ensureLoadedLocked()
+        if (ids.isEmpty()) return 0
+        val targets = recycledMutable.value.filter { it.entry.id in ids }
+        if (targets.isEmpty()) return 0
+        val usedIds = mutable.value.mapTo(HashSet()) { it.id }
+        val pairs = targets.map { recycled ->
+            val restoredId = if (usedIds.add(recycled.entry.id)) recycled.entry.id else {
+                var next = UUID.randomUUID().toString()
+                while (!usedIds.add(next)) next = UUID.randomUUID().toString()
+                next
+            }
+            recycled.entry.id to recycled.entry.copy(id = restoredId, state = "Completed", publicationPending = false)
+        }
+        writableDatabase.transaction {
+            for ((recycledId, restored) in pairs) {
+                delete("recycle_bin", "id = ?", arrayOf(recycledId))
+                persistLocked(restored)
+            }
+        }
+        val removedRecycledIds = pairs.mapTo(HashSet()) { it.first }
+        recycledMutable.value = recycledMutable.value.filter { it.entry.id !in removedRecycledIds }
+        mutable.value = pairs.map { it.second } + mutable.value
+        return pairs.size
+    }
+
+    @Synchronized internal fun deleteFromRecycleBin(ids: Set<String>): List<RecycledEntry> {
+        ensureLoadedLocked()
+        if (ids.isEmpty()) return emptyList()
+        val found = recycledMutable.value.filter { it.entry.id in ids }
+        if (found.isEmpty()) return emptyList()
+        writableDatabase.transaction {
+            for (item in found) {
+                delete("recycle_bin", "id = ?", arrayOf(item.entry.id))
+            }
+        }
+        val removedIds = found.mapTo(HashSet()) { it.entry.id }
+        recycledMutable.value = recycledMutable.value.filter { it.entry.id !in removedIds }
+        return found
+    }
+
+    @Synchronized internal fun clearRecycleBin(): List<RecycledEntry> {
+        ensureLoadedLocked()
+        val all = recycledMutable.value
+        if (all.isEmpty()) return emptyList()
+        writableDatabase.delete("recycle_bin", null, null)
+        recycledMutable.value = emptyList()
+        return all
+    }
+
+    @Synchronized internal fun purgeExpiredRecycleBin(retentionDays: Int, nowMs: Long = System.currentTimeMillis()): Int {
+        ensureLoadedLocked()
+        val days = RecycleBinPolicy.normalizeDays(retentionDays)
+        if (days <= 0) return 0
+        val expired = recycledMutable.value.filter { RecycleBinPolicy.isExpired(it.deletedAtMs, days, nowMs) }
+        if (expired.isEmpty()) return 0
+        writableDatabase.transaction {
+            for (item in expired) {
+                delete("recycle_bin", "id = ?", arrayOf(item.entry.id))
+            }
+        }
+        val expiredIds = expired.mapTo(HashSet()) { it.entry.id }
+        recycledMutable.value = recycledMutable.value.filter { it.entry.id !in expiredIds }
+        return expired.size
+    }
+
+    @Synchronized internal fun requeueBatch(requests: List<Pair<DownloadEntry, DownloadEntry>>): List<Admission> {
+        ensureLoadedLocked()
+        val admissions = mutableListOf<Admission>()
+        val updated = LinkedHashMap<String, DownloadEntry>()
+        for ((nextEntry, expected) in requests) {
+            val previous = get(nextEntry.id) ?: continue
+            if (previous.state != "Completed" || previous.state != expected.state ||
+                previous.uri != expected.uri || previous.runGeneration != expected.runGeneration) continue
+            val original = if (previous.publicationPending) previous.copy(message = "下载完成", publicationPending = false) else previous
+            val queued = nextEntry.queuedAgain()
+            admissions += Admission(queued, original)
+            updated[queued.id] = queued
+        }
+        if (admissions.isEmpty()) return emptyList()
+        applyBatchLocked(updated)
+        return admissions
     }
     @Synchronized fun get(id: String): DownloadEntry? {
         ensureLoadedLocked()
@@ -182,15 +368,44 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         get(entry.id)?.takeIf { it.activeRun(entry.runGeneration) }?.let { put(change(it)) }
     }
 
-    @Synchronized internal fun complete(entry: DownloadEntry, uri: String, name: String, output: AudioOutput?): Publication {
+    @Synchronized internal fun complete(
+        entry: DownloadEntry,
+        uri: String,
+        name: String,
+        output: AudioOutput?,
+        fileSizeBytes: Long? = null,
+    ): Publication {
         val current = get(entry.id)
         // A provider may finish publishing just as a newer run starts. Keep its URI separately.
         val source = current?.takeIf { it.activeRun(entry.runGeneration) } ?: entry.copy(id = UUID.randomUUID().toString())
-        val completed = source.copy(state = "Completed", progress = 1f, message = "下载完成", uri = uri,
-            audioOutput = output, finalFileName = name, failureKind = null)
+        val now = System.currentTimeMillis()
+        val completed = source.copy(
+            state = "Completed",
+            progress = 1f,
+            message = "下载完成",
+            uri = uri,
+            audioOutput = output,
+            finalFileName = name,
+            failureKind = null,
+            createdAtMs = source.createdAtMs.takeIf { it > 0L } ?: now,
+            completedAtMs = now,
+            fileSizeBytes = fileSizeBytes?.takeIf { it > 0L } ?: source.fileSizeBytes,
+        )
         val result = journal.record(completed, ::persistLocked)
         replaceInMemory(result.entry)
         return result
+    }
+
+    @Synchronized internal fun backfillCompletedMetadata(id: String, fileSizeBytes: Long?, completedAtMs: Long?) {
+        ensureLoadedLocked()
+        val current = mutable.value.firstOrNull { it.id == id } ?: return
+        if (current.state != "Completed") return
+        val nextSize = current.fileSizeBytes ?: fileSizeBytes?.takeIf { it > 0L }
+        val nextCompleted = if (current.completedAtMs > 0L) current.completedAtMs else (completedAtMs?.takeIf { it > 0L } ?: 0L)
+        if (nextSize == current.fileSizeBytes && nextCompleted == current.completedAtMs) return
+        val updated = current.copy(fileSizeBytes = nextSize, completedAtMs = nextCompleted)
+        persistLocked(updated)
+        replaceInMemory(updated)
     }
 
     @Synchronized internal fun pause(id: String, canceled: Boolean, generation: Long?): DownloadEntry? {
@@ -203,7 +418,9 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
 
     @Synchronized internal fun enqueue(requests: List<DownloadEntry>): List<Admission> {
         ensureLoadedLocked()
-        val admissions = newAdmissions(mutable.value, requests)
+        val now = System.currentTimeMillis()
+        val stamped = requests.map { if (it.createdAtMs > 0L) it else it.copy(createdAtMs = now) }
+        val admissions = newAdmissions(mutable.value, stamped)
         if (admissions.isNotEmpty()) {
             writableDatabase.transaction { admissions.forEach { persistLocked(it.queued) } }
             mutable.value = admissions.asReversed().map { it.queued } + mutable.value

@@ -63,6 +63,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     private readonly Dictionary<Guid, TaskContext> tasks = new();
+    private readonly Dictionary<Guid, RecycledTaskData> recycleBin = new();
     private readonly HashSet<Guid> waitingForAttachments = new();
     private readonly Channel<(Guid Id, int Revision)> channel = Channel.CreateUnbounded<(Guid, int)>();
     private readonly Channel<Func<Task>> commits = Channel.CreateUnbounded<Func<Task>>(new() { SingleReader = true });
@@ -77,12 +78,13 @@ public sealed class DownloadQueue : IAsyncDisposable
     private int activeWorkers;
     private readonly Task[] workers;
     public event Action? Changed;
+    public event Action? RecycleBinChanged;
     /// <summary>Raised on a queue worker after a completed download has been published and saved.</summary>
     public event Action<DownloadTaskData>? TaskCompleted;
 
     public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null,
-        Func<AppSettings>? settings = null)
-        : this(media, store, cache, ffmpeg, netease, settings, new DanmakuMuxer()) { }
+        Func<AppSettings>? settings = null, DanmakuMuxer? danmakuMuxer = null)
+        : this(media, store, cache, ffmpeg, netease, settings, (IDanmakuMuxer)(danmakuMuxer ?? new DanmakuMuxer())) { }
 
     internal DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease,
         Func<AppSettings>? settings, IDanmakuMuxer danmakuMuxer, MediaDownloader? downloader = null,
@@ -103,10 +105,22 @@ public sealed class DownloadQueue : IAsyncDisposable
         {
             tasks[item.Id] = new(RestoreTask(item));
         }
+        var initialRetention = RecycleBinPolicy.NormalizeAutoDeleteDays(settings?.Invoke().RecycleBinAutoDeleteDays ?? 0);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var recycled in store.LoadRecycleBin())
+        {
+            if (RecycleBinPolicy.IsExpired(recycled.DeletedAt, initialRetention, now)) continue;
+            recycleBin[recycled.Task.Id] = recycled;
+        }
         writer = Task.Run(async () =>
         {
             await foreach (var commit in commits.Reader.ReadAllAsync()) await commit();
         });
+        if (initialRetention > 0)
+        {
+            var cutoff = now.AddDays(-initialRetention);
+            _ = commits.Writer.TryWrite(() => store.PurgeExpiredRecycleBinAsync(cutoff));
+        }
         workers = Enumerable.Range(0, 4).Select(_ => Task.Run(WorkerAsync)).ToArray();
     }
 
@@ -227,10 +241,11 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     public Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
-        string? fileNameTemplate = null) => EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate);
+        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null) =>
+        EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate, danmakuFormatOverride, danmakuShowBvidIntroOverride);
 
     public async Task<int> EnqueueAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
-        string? fileNameTemplate = null)
+        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null)
     {
         using var command = EnterCommand();
         var preferences = settings?.Invoke();
@@ -252,7 +267,9 @@ public sealed class DownloadQueue : IAsyncDisposable
             var queuedTemplate = item.Netease == null ? null : fileNameTemplate ??
                 (fileName != null ? null : preferences?.FileNameTemplate ?? FileNaming.DefaultTemplate);
             var data = new DownloadTaskData(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow,
-                OutputFileName: fileName, FormatId: formatId, AudioOutput: output, OutputFileNameTemplate: queuedTemplate);
+                OutputFileName: fileName, FormatId: formatId, AudioOutput: output, OutputFileNameTemplate: queuedTemplate,
+                DanmakuFormatOverride: danmakuFormatOverride,
+                DanmakuShowBvidIntroOverride: danmakuShowBvidIntroOverride);
             if (await CommitAsync(async () =>
             {
                 lock (sync)
@@ -302,6 +319,56 @@ public sealed class DownloadQueue : IAsyncDisposable
         }).ConfigureAwait(false);
         if (changed) NotifyChanged();
         return changed;
+    }
+
+    public async Task<int> RedownloadCompletedBatchAsync(IEnumerable<Guid> ids)
+    {
+        var targets = ids.Distinct().ToArray();
+        if (targets.Length == 0) return 0;
+        using var command = EnterCommand();
+        var added = await CommitAsync(async () =>
+        {
+            var updated = new List<DownloadTaskData>(targets.Length);
+            lock (sync)
+            {
+                var queuedInBatch = new List<DownloadTaskData>();
+                foreach (var id in targets)
+                {
+                    if (!tasks.TryGetValue(id, out var context) || context.Data.State != DownloadState.Completed) continue;
+                    var old = context.Data;
+                    if (tasks.Values.Any(t => IsActive(t.Data) && SameDownload(t.Data, old.Item, old.Quality, old.AudioOutput)))
+                        continue;
+                    if (queuedInBatch.Any(t => SameDownload(t, old.Item, old.Quality, old.AudioOutput)))
+                        continue;
+                    var next = InState(old, DownloadState.Queued) with
+                    {
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Progress = 0,
+                        FilePath = null,
+                        FileIdentity = null,
+                        OutputFileName = old.FinalFileName ?? old.OutputFileName,
+                        OutputFileNameTemplate = null,
+                        FinalFileName = null,
+                    };
+                    queuedInBatch.Add(next);
+                    updated.Add(next);
+                }
+            }
+            if (updated.Count == 0) return 0;
+            await store.SaveBatchAsync(updated).ConfigureAwait(false);
+            lock (sync)
+            {
+                foreach (var item in updated) ChangeStateLocked(item);
+            }
+            return updated.Count;
+        }).ConfigureAwait(false);
+        if (added > 0) NotifyChanged();
+        return added;
+    }
+
+    public IReadOnlyList<RecycledTaskData> RecycleBinSnapshot()
+    {
+        lock (sync) return recycleBin.Values.OrderByDescending(item => item.DeletedAt).ToArray();
     }
 
     private static bool IsActive(DownloadTaskData task) =>
@@ -358,7 +425,64 @@ public sealed class DownloadQueue : IAsyncDisposable
     public Task<int> ApplyBatchAsync(QueueBatchAction action) => ApplyBatchAsync(action, null);
 
     public Task<int> ClearCompletedAsync(IEnumerable<DownloadTaskData> expected) =>
-        ApplyBatchAsync(QueueBatchAction.ClearCompleted, expected);
+        ClearCompletedAsync(expected, moveToRecycleBin: true);
+
+    public async Task<int> ClearCompletedAsync(IEnumerable<DownloadTaskData> expected, bool moveToRecycleBin) =>
+        (await ClearCompletedDetailedAsync(expected, deleteFiles: false, moveToRecycleBin).ConfigureAwait(false)).Removed;
+
+    public async Task<CompletedRemovalResult> ClearCompletedDetailedAsync(
+        IEnumerable<DownloadTaskData> expected,
+        bool deleteFiles = false,
+        bool moveToRecycleBin = true)
+    {
+        using var command = EnterCommand();
+        var confirmed = expected.DistinctBy(task => task.Id).ToDictionary(task => task.Id);
+        if (confirmed.Count == 0) return default;
+        var result = await CommitAsync<(int Removed, int FileFailures, bool Recycled, Guid[] Ids)>(async () =>
+        {
+            var eligible = CaptureTasks().Where(task =>
+                task.State == DownloadState.Completed &&
+                confirmed.TryGetValue(task.Id, out var previous) &&
+                SameCompletedRecord(task, previous))
+                .OrderBy(task => task.CreatedAt).ToArray();
+            if (eligible.Length == 0) return (Removed: 0, FileFailures: 0, Recycled: false, Ids: Array.Empty<Guid>());
+            var deletedAt = DateTimeOffset.UtcNow;
+            var recycledItems = moveToRecycleBin
+                ? eligible.Select((task, idx) => new RecycledTaskData(task, deletedAt.AddMilliseconds(idx))).ToArray()
+                : [];
+            if (moveToRecycleBin)
+                await store.MoveToRecycleBinAsync(recycledItems).ConfigureAwait(false);
+            else
+                await store.DeleteBatchAsync(eligible.Select(task => task.Id).ToArray()).ConfigureAwait(false);
+
+            lock (sync)
+            {
+                foreach (var task in eligible) DetachTaskLocked(task.Id);
+                foreach (var item in recycledItems) recycleBin[item.Task.Id] = item;
+            }
+            var fileFailures = 0;
+            if (deleteFiles)
+            {
+                var deletedPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                foreach (var task in eligible)
+                {
+                    if (string.IsNullOrWhiteSpace(task.FilePath)) continue;
+                    string fullPath;
+                    try { fullPath = Path.GetFullPath(task.FilePath); }
+                    catch (Exception) { fileFailures++; continue; }
+                    if (!deletedPaths.Add(fullPath)) continue;
+                    try { DeleteOutput(task); }
+                    catch (BiliException) { fileFailures++; }
+                }
+            }
+            return (eligible.Length, fileFailures, moveToRecycleBin, eligible.Select(task => task.Id).ToArray());
+        }).ConfigureAwait(false);
+        if (result.Removed == 0) return default;
+        NotifyChanged();
+        if (result.Recycled) NotifyRecycleBinChanged();
+        foreach (var id in result.Ids) DeleteCache(id);
+        return new CompletedRemovalResult(result.Removed, result.FileFailures);
+    }
 
     private async Task<int> ApplyBatchAsync(QueueBatchAction action, IEnumerable<DownloadTaskData>? selected)
     {
@@ -452,6 +576,16 @@ public sealed class DownloadQueue : IAsyncDisposable
         {
             try { handler(); }
             catch (Exception ex) { Trace.TraceError("Queue listener failed ({0}).", ex.GetType().Name); }
+        }
+    }
+
+    private void NotifyRecycleBinChanged()
+    {
+        if (RecycleBinChanged is not { } handlers) return;
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try { handler(); }
+            catch (Exception ex) { Trace.TraceError("Recycle bin listener failed ({0}).", ex.GetType().Name); }
         }
     }
 
@@ -609,14 +743,28 @@ public sealed class DownloadQueue : IAsyncDisposable
         {
             var downloadSettings = settings?.Invoke();
             var isBiliVideo = !item.Item.UsesBridge && item.Item.Netease == null && item.Item.X == null && item.AudioOutput == null;
-            var danmakuFormat = isBiliVideo ? downloadSettings?.BiliDanmaku ?? BiliDanmakuFormat.Disabled : BiliDanmakuFormat.Disabled;
-            var inVideoDanmaku = danmakuFormat is BiliDanmakuFormat.EmbedMkv or BiliDanmakuFormat.BurnMp4;
-            var downloadProgressLimit = danmakuFormat == BiliDanmakuFormat.BurnMp4 ? 90 : 95;
+            var danmakuFormat = isBiliVideo
+                ? item.DanmakuFormatOverride ?? downloadSettings?.BiliDanmaku ?? BiliDanmakuFormat.Disabled
+                : BiliDanmakuFormat.Disabled;
+            var baseDanmakuStyle = downloadSettings?.EffectiveDanmakuStyle ?? DanmakuStyleSettings.Default;
+            var danmakuStyle = item.DanmakuShowBvidIntroOverride is { } showBvid
+                ? baseDanmakuStyle with { ShowSourceBvidIntro = showBvid }
+                : baseDanmakuStyle;
+            var wantBvidIntroOnly = isBiliVideo && danmakuFormat == BiliDanmakuFormat.Disabled &&
+                item.DanmakuShowBvidIntroOverride == true && !string.IsNullOrWhiteSpace(item.Item.Bvid);
+            var effectiveDanmakuFormat = wantBvidIntroOnly ? BiliDanmakuFormat.BurnMp4 : danmakuFormat;
+            var inVideoDanmaku = effectiveDanmakuFormat is BiliDanmakuFormat.EmbedMkv or BiliDanmakuFormat.BurnMp4;
+            var downloadProgressLimit = inVideoDanmaku ? 96 : 100;
             var related = item.Item.X?.Related ?? [];
             var executable = item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif ? "" : ffmpeg();
             if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
             else if (item.Item.X?.ExportGif == true) await AudioExporter.CheckGifAsync(executable, ct);
-            else if (inVideoDanmaku) await danmakuMuxer.CheckCapabilitiesAsync(executable, danmakuFormat, ct);
+            else if (inVideoDanmaku)
+            {
+                await danmakuMuxer.CheckCapabilitiesAsync(executable, effectiveDanmakuFormat, ct);
+                if (effectiveDanmakuFormat == BiliDanmakuFormat.BurnMp4 && danmakuMuxer.HasNativeGpuBurn)
+                    await checkFfmpeg(executable, ct);
+            }
             else if (item.Item.X == null && item.Item.Netease == null)
                 await checkFfmpeg(executable, ct);
             Directory.CreateDirectory(item.Directory);
@@ -640,10 +788,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                 } else {
                     if (media is not MediaRouter router) throw YoutubeEngine.XFailure("Engine");
                     var file = await router.FetchXAsync(item,work, fraction => Report(id,revision,t => t with {
-                        Progress = fraction * 95, Message = "正在下载 X 附件" }), ct, transfer);
+                        Progress = Math.Clamp(fraction, 0, 1) * 100, Message = "正在下载 X 附件" }), ct, transfer);
                     if (item.AudioOutput != null) videoFiles = [file];
                     else if (x.ExportGif) {
-                        await UpdateAsync(id,revision,t => t with { State = DownloadState.Merging, Message = "转换 GIF" });
+                        await UpdateAsync(id,revision,t => t with { State = DownloadState.Merging, Progress = 20, Message = "转换 GIF" });
                         await MediaDownloader.RunAsync(executable, ["-hide_banner","-loglevel","error","-nostdin","-y","-protocol_whitelist","file","-i",file,
                             "-filter_complex","fps=15,scale='min(480,iw)':-2:flags=lanczos,split[v][p];[p]palettegen[pal];[v][pal]paletteuse","-loop","0",temporary],ct);
                     } else temporary = file;
@@ -656,7 +804,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                         new BiliException("请安装 YouTube 下载组件。", BiliErrorKind.YoutubeComponent));
                 var label = item.Item.ExternalPlatform is { } platform ? ExternalMediaLink.Label(platform) : "YouTube";
                 var tracks = await router.FetchAsync(item, work, fraction => Report(id, revision, t => t with {
-                    Progress = fraction * 95, Message = item.AudioOutput == null ? $"正在下载 {label} 视频" : "正在下载音轨" }), ct, transfer);
+                    Progress = Math.Clamp(fraction, 0, 1) * 100, Message = item.AudioOutput == null ? $"正在下载 {label} 视频" : "正在下载音轨" }), ct, transfer);
                 videoFiles = tracks.Video; audioFile = tracks.Audio; actualQuality = tracks.Quality;
                 await UpdateAsync(id, revision, t => t with { FormatId = tracks.Format });
             }
@@ -665,7 +813,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 if (netease == null) throw new BiliException("请安装网易云音乐下载组件。", BiliErrorKind.NeteaseSession);
                 var requestedOutput = item.AudioOutput ?? new AudioOutput(NeteaseQuality.TrackFor(item.Item, item.Quality), 0);
                 var song = await netease.FetchSongAsync(item.Item, item.Quality, work, fraction => Report(id, revision, t => t with {
-                    Progress = fraction * 85, Message = "正在下载网易云音频" }), ct, transfer);
+                    Progress = Math.Clamp(fraction, 0, 1) * 100, Message = "正在下载网易云音频" }), ct, transfer);
                 videoFiles = [song.Path]; audioFile = null;
                 actualQuality = song.Quality > 0 ? song.Quality : NeteaseQuality.ActualCode(
                     song.Track.Id[(song.Track.Id.LastIndexOf('-') + 1)..], song.Track.Bitrate, song.Track.Codec, item.Quality);
@@ -684,23 +832,98 @@ public sealed class DownloadQueue : IAsyncDisposable
                     var plan = await GetBiliPlanAsync(item, ct);
                     actualQuality = plan.Variant.Quality;
                     var parts = plan.Video.Concat(plan.Audio is { } a ? [a] : []).ToArray();
-                    var files = new List<string>(); videoFiles = files; audioFile = null;
-                    long? estimatedBytes = plan.Variant.EstimatedBytes;
+                    var files = new string[parts.Length];
+                    var downloadedVideos = new List<string>(plan.Video.Count);
+                    audioFile = null;
+                    var threadsPerTask = AppSettings.NormalizeDownloadThreads(downloadSettings?.DownloadThreadsPerTask ?? 4);
+                    var partReceived = new long[parts.Length];
+                    var partTotal = new long[parts.Length];
+                    var partFraction = new double[parts.Length];
+                    long lastReportMs = 0;
+                    var progressGate = new object();
+
+                    void ReportComposite(bool force)
+                    {
+                        var now = Environment.TickCount64;
+                        lock (progressGate)
+                        {
+                            if (!force && now - lastReportMs < 180) return;
+                            lastReportMs = now;
+                            long sumRecv = 0, sumTotal = 0;
+                            var allTotalsKnown = true;
+                            for (var k = 0; k < parts.Length; k++)
+                            {
+                                sumRecv += partReceived[k];
+                                if (partTotal[k] > 0) sumTotal += partTotal[k];
+                                else allTotalsKnown = false;
+                            }
+                            double combined;
+                            if (allTotalsKnown && sumTotal > 0)
+                            {
+                                combined = Math.Clamp((double)sumRecv / sumTotal, 0, 1);
+                            }
+                            else if (plan.Variant.EstimatedBytes is > 0 and var est && sumRecv > 0)
+                            {
+                                combined = Math.Clamp((double)sumRecv / Math.Max(est, sumRecv), 0, 0.99);
+                            }
+                            else
+                            {
+                                double avg = 0;
+                                for (var k = 0; k < parts.Length; k++) avg += partFraction[k];
+                                combined = Math.Clamp(avg / Math.Max(1, parts.Length), 0, 1);
+                            }
+                            Report(id, revision, t => t with
+                            {
+                                Progress = combined * downloadProgressLimit,
+                                Message = $"正在下载  {plan.Variant.Label}"
+                            });
+                        }
+                    }
+
+                    async Task DownloadOnePartAsync(int index)
+                    {
+                        var part = parts[index];
+                        var file = Path.Combine(work, LinkParser.SafeName(part.Key) + ".part");
+                        files[index] = file;
+                        var partThreads = index < plan.Video.Count ? threadsPerTask : Math.Min(threadsPerTask, 2);
+                        await downloader.DownloadPartAsync(
+                            part,
+                            file,
+                            fraction =>
+                            {
+                                lock (progressGate) partFraction[index] = Math.Clamp(fraction, 0, 1);
+                                ReportComposite(fraction >= 1);
+                            },
+                            ct,
+                            transfer,
+                            plan.Variant.EstimatedBytes,
+                            parts.Length > 1,
+                            maxSegments: partThreads,
+                            onBytes: (recv, tot) =>
+                            {
+                                lock (progressGate)
+                                {
+                                    partReceived[index] = recv;
+                                    if (tot is > 0) partTotal[index] = tot.Value;
+                                }
+                            });
+                    }
+
+                    if (plan.Video.Count == 1 && plan.Audio != null)
+                    {
+                        // Download DASH video and audio streams in parallel.
+                        await Task.WhenAll(DownloadOnePartAsync(0), DownloadOnePartAsync(1));
+                    }
+                    else
+                    {
+                        for (var p = 0; p < parts.Length; p++) await DownloadOnePartAsync(p);
+                    }
                     for (var p = 0; p < parts.Length; p++)
                     {
-                        var index = p; var part = parts[p];
-                        var file = Path.Combine(work, LinkParser.SafeName(part.Key) + ".part");
-                        var last = DateTime.UtcNow.AddSeconds(-2);
-                        await downloader.DownloadPartAsync(part, file, fraction =>
-                        {
-                            if ((DateTime.UtcNow - last).TotalMilliseconds < 700 && fraction < 1) return;
-                            last = DateTime.UtcNow;
-                            Report(id, revision, t => t with { Progress = (index + fraction) / parts.Length * downloadProgressLimit,
-                                Message = $"正在下载  {plan.Variant.Label}" });
-                        }, ct, transfer, estimatedBytes, p + 1 < parts.Length);
-                        if (estimatedBytes.HasValue) estimatedBytes -= new FileInfo(file).Length;
-                        if (p < plan.Video.Count) files.Add(file); else audioFile = file;
+                        if (p < plan.Video.Count) downloadedVideos.Add(files[p]);
+                        else audioFile = files[p];
                     }
+                    videoFiles = downloadedVideos;
                     break;
                 }
                 catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested && IsNetworkFailure(ex))
@@ -710,36 +933,102 @@ public sealed class DownloadQueue : IAsyncDisposable
                 }
             }
             ct.ThrowIfCancellationRequested();
-            var inVideoComments = inVideoDanmaku
-                ? await FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, BiliDanmakuFormat.Ass, token), ct)
-                : default;
+            IReadOnlyList<DanmakuComment>? fetchedComments = null;
+            OptionalContent<byte[]> inVideoComments = default;
+            if (inVideoDanmaku)
+            {
+                if (wantBvidIntroOnly)
+                {
+                    var onlyIntro = DanmakuLayoutEngine.WithSourceBvidIntro([], item.Item.Bvid, danmakuStyle with { ShowSourceBvidIntro = true });
+                    fetchedComments = onlyIntro;
+                    var styledPlaced = DanmakuLayoutEngine.Layout(onlyIntro, 1280, 720, danmakuStyle);
+                    var styledAssBytes = styledPlaced.Count > 0
+                        ? System.Text.Encoding.UTF8.GetBytes(DanmakuLayoutEngine.ToStyledAss(styledPlaced, 1280, 720, danmakuStyle))
+                        : null;
+                    inVideoComments = new(styledAssBytes, DownloadExtraStatus.NotRequested);
+                    Report(id, revision, t => t with { Progress = 100, Message = "下载完成" });
+                }
+                else
+                {
+                    Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 96), Message = "正在拉取全片 B 站弹幕…" });
+                    var segResult = await FetchOptionalAsync(token => media.GetDanmakuCommentsAsync(item.Item, token), ct);
+                    if (segResult.Content is { Count: > 0 } segList)
+                    {
+                        var withIntro = DanmakuLayoutEngine.WithSourceBvidIntro(segList, item.Item.Bvid, danmakuStyle);
+                        fetchedComments = withIntro;
+                        var styledPlaced = DanmakuLayoutEngine.Layout(withIntro, 1280, 720, danmakuStyle);
+                        var styledAssBytes = styledPlaced.Count > 0
+                            ? System.Text.Encoding.UTF8.GetBytes(DanmakuLayoutEngine.ToStyledAss(styledPlaced, 1280, 720, danmakuStyle))
+                            : null;
+                        inVideoComments = new(styledAssBytes, segResult.Missing);
+                    }
+                    else
+                    {
+                        inVideoComments = await FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, BiliDanmakuFormat.Ass, token), ct);
+                    }
+                    Report(id, revision, t => t with { Progress = 100, Message = "下载完成" });
+                }
+            }
             var danmakuAss = inVideoComments.Content;
-            var hasDanmaku = danmakuAss is { Length: > 0 };
-            var burnDanmaku = hasDanmaku && danmakuFormat == BiliDanmakuFormat.BurnMp4;
+            var hasDanmaku = danmakuAss is { Length: > 0 } || fetchedComments is { Count: > 0 };
+            var burnDanmaku = hasDanmaku && effectiveDanmakuFormat == BiliDanmakuFormat.BurnMp4;
             if (item.Item.X == null || item.AudioOutput != null)
                 await UpdateAsync(id, revision, t => t with
                 {
-                    State = DownloadState.Merging, Progress = burnDanmaku ? 90 : 96,
-                    Message = burnDanmaku ? "正在烧录弹幕…" : item.AudioOutput == null ? "合并音视频" : "处理音频"
+                    State = DownloadState.Merging, Progress = burnDanmaku ? 4 : 20,
+                    Message = burnDanmaku ? "合并音视频准备烧录弹幕…" : item.AudioOutput == null ? "合并音视频" : "处理音频"
                 });
             if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct, coverRequests);
             else if (hasDanmaku)
             {
-                if (danmakuFormat == BiliDanmakuFormat.EmbedMkv) temporary = Path.ChangeExtension(temporary, ".mkv");
+                if (effectiveDanmakuFormat == BiliDanmakuFormat.EmbedMkv) temporary = Path.ChangeExtension(temporary, ".mkv");
                 danmakuOutput = temporary;
                 Func<double?, bool, Task>? progress = burnDanmaku ? (fraction, hardware) =>
                 {
                     Report(id, revision, t => t with
                     {
-                        Progress = fraction is { } value ? Math.Max(t.Progress, 90 + Math.Clamp(value, 0, 1) * 9) : t.Progress,
-                        Message = hardware ? "正在烧录弹幕（硬件加速）…" : "正在烧录弹幕…"
+                        Progress = fraction is { } value ? Math.Max(t.Progress, 8 + Math.Clamp(value, 0, 1) * 88) : Math.Max(t.Progress, 8),
+                        Message = fraction is { } pct
+                            ? (hardware
+                                ? $"正在 GPU 硬件烧录弹幕 ({(int)Math.Round(Math.Clamp(pct, 0, 1) * 100)}%)…"
+                                : $"正在烧录弹幕 ({(int)Math.Round(Math.Clamp(pct, 0, 1) * 100)}%)…")
+                            : (hardware ? "正在 GPU 硬件烧录弹幕…" : "正在烧录弹幕…")
                     });
                     return Task.CompletedTask;
                 } : null;
-                await danmakuMuxer.MuxAsync(executable, danmakuFormat, videoFiles, audioFile, danmakuAss!, work, temporary, progress, ct);
+
+                var burnedNatively = false;
+                if (burnDanmaku && danmakuMuxer.HasNativeGpuBurn && fetchedComments is { Count: > 0 })
+                {
+                    var preMerged = Path.Combine(work, "pre-danmaku-merged.mp4");
+                    try
+                    {
+                        await mergeVideo(executable, videoFiles, audioFile, preMerged, ct);
+                        Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 8), Message = "正在 GPU 硬件烧录弹幕…" });
+                        burnedNatively = await danmakuMuxer.TryNativeBurnAsync(preMerged, temporary, fetchedComments, danmakuStyle, progress, ct);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception)
+                    {
+                        DeleteOptionalStaging(temporary);
+                        burnedNatively = false;
+                    }
+                    finally
+                    {
+                        DeleteOptionalStaging(preMerged);
+                    }
+                }
+                if (!burnedNatively)
+                {
+                    if (danmakuAss is not { Length: > 0 })
+                        throw new BiliException("未能生成可用的弹幕数据，请重试。");
+                    await danmakuMuxer.MuxAsync(executable, effectiveDanmakuFormat, videoFiles, audioFile, danmakuAss, work, temporary, progress, ct);
+                }
             }
             else if (item.Item.X == null) await mergeVideo(executable, videoFiles, audioFile, temporary, ct);
             ct.ThrowIfCancellationRequested();
+            if (item.Item.X == null || item.AudioOutput != null)
+                Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 96), Message = "正在保存文件…" });
             var filename = item.Item.Netease != null
                 ? NeteaseFileName(item, actualQuality, downloadSettings?.FileNameTemplate)
                 : item.OutputFileName ?? (item.Item.ExternalPlatform != null ? FileNaming.Render(item.Item,
@@ -858,7 +1147,7 @@ public sealed class DownloadQueue : IAsyncDisposable
         var subtitles = preferences.DownloadVideoSubtitles
             ? FetchOptionalAsync(token => media.GetSubtitlesAsync(item.Item, token), ct)
             : Task.FromResult(default(OptionalContent<string>));
-        var format = preferences.BiliDanmaku;
+        var format = item.DanmakuFormatOverride ?? preferences.BiliDanmaku;
         var externalDanmaku = !item.Item.UsesBridge && format is BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass;
         var danmaku = externalDanmaku
             ? FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, format, token), ct)
@@ -929,9 +1218,12 @@ public sealed class DownloadQueue : IAsyncDisposable
                 }
                 foreach (var extension in published) staged.Remove(extension);
                 var results = extras.Results(embedded, published);
+                long? finalSize = null;
+                try { finalSize = new FileInfo(destination).Length; } catch { }
                 return t with { State = DownloadState.Completed, Progress = 100, Extras = results,
                     Message = results?.HasFailure == true ? "下载完成，部分附加内容保存失败。" : "下载完成",
-                    FilePath = destination, FinalFileName = Path.GetFileName(destination), FileIdentity = identity };
+                    FilePath = destination, FinalFileName = Path.GetFileName(destination), FileIdentity = identity,
+                    FileSizeBytes = finalSize };
             });
         }
         finally
@@ -970,16 +1262,16 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     public Task RemoveAsync(Guid id) => RemoveAsync(id, false);
-    public Task RemoveAsync(Guid id, bool deleteFile) => RemoveTaskAsync(id, deleteFile, null);
+    public Task RemoveAsync(Guid id, bool deleteFile) => RemoveTaskAsync(id, deleteFile, null, moveToRecycleBin: false);
 
-    public Task<bool> RemoveCompletedAsync(DownloadTaskData expected, bool deleteFile) =>
-        expected.State == DownloadState.Completed ? RemoveTaskAsync(expected.Id, deleteFile, expected) : Task.FromResult(false);
+    public Task<bool> RemoveCompletedAsync(DownloadTaskData expected, bool deleteFile, bool moveToRecycleBin = true) =>
+        expected.State == DownloadState.Completed ? RemoveTaskAsync(expected.Id, deleteFile, expected, moveToRecycleBin) : Task.FromResult(false);
 
-    private async Task<bool> RemoveTaskAsync(Guid id, bool deleteFile, DownloadTaskData? expectedCompleted)
+    private async Task<bool> RemoveTaskAsync(Guid id, bool deleteFile, DownloadTaskData? expectedCompleted, bool moveToRecycleBin)
     {
         using var command = EnterCommand();
         BiliException? error = null;
-        var result = await CommitAsync<(bool Removed, Execution? Running)>(async () =>
+        var result = await CommitAsync<(bool Removed, bool Recycled, Execution? Running)>(async () =>
         {
             DownloadTaskData removed;
             lock (sync)
@@ -988,24 +1280,170 @@ public sealed class DownloadQueue : IAsyncDisposable
                 removed = context.Data;
                 if (expectedCompleted != null && !SameCompletedRecord(removed, expectedCompleted)) return default;
             }
-            await store.DeleteAsync(id);
+            var recycle = moveToRecycleBin && removed.State == DownloadState.Completed;
+            RecycledTaskData? recycledItem = recycle ? new RecycledTaskData(removed, DateTimeOffset.UtcNow) : null;
+            if (recycledItem != null)
+                await store.MoveToRecycleBinAsync([recycledItem]).ConfigureAwait(false);
+            else
+                await store.DeleteAsync(id).ConfigureAwait(false);
             Execution? running;
-            lock (sync) running = DetachTaskLocked(id);
+            lock (sync)
+            {
+                running = DetachTaskLocked(id);
+                if (recycledItem != null) recycleBin[recycledItem.Task.Id] = recycledItem;
+            }
             if (deleteFile && removed.State == DownloadState.Completed)
             {
                 // Keep the shared-path check and deletion ordered with new publications.
                 try { DeleteOutput(removed); }
                 catch (BiliException ex) { error = ex; }
             }
-            return (true, running);
+            return (true, recycle, running);
         }).ConfigureAwait(false);
         if (!result.Removed) return false;
         if (result.Running != null) await result.Running.CancelAsync().ConfigureAwait(false);
         NotifyChanged();
+        if (result.Recycled) NotifyRecycleBinChanged();
         if (result.Running != null) await result.Running.Finished.Task.ConfigureAwait(false);
         DeleteCache(id);
         if (error != null) throw error;
         return true;
+    }
+
+    public async Task<int> RestoreFromRecycleBinAsync(IEnumerable<Guid> ids)
+    {
+        var targets = ids.Distinct().ToArray();
+        if (targets.Length == 0) return 0;
+        using var command = EnterCommand();
+        var count = await CommitAsync(async () =>
+        {
+            var pairs = new List<(Guid RecycledId, DownloadTaskData Restored)>(targets.Length);
+            lock (sync)
+            {
+                var usedIds = tasks.Keys.ToHashSet();
+                foreach (var id in targets)
+                {
+                    if (!recycleBin.TryGetValue(id, out var recycled)) continue;
+                    var restoredId = usedIds.Add(recycled.Task.Id) ? recycled.Task.Id : Guid.NewGuid();
+                    while (restoredId != recycled.Task.Id && !usedIds.Add(restoredId)) restoredId = Guid.NewGuid();
+                    var restored = recycled.Task with { Id = restoredId, State = DownloadState.Completed, Transfer = null };
+                    pairs.Add((id, restored));
+                }
+            }
+            if (pairs.Count == 0) return 0;
+            await store.RestoreFromRecycleBinAsync(pairs).ConfigureAwait(false);
+            lock (sync)
+            {
+                structureRevision++;
+                foreach (var (recycledId, restored) in pairs)
+                {
+                    recycleBin.Remove(recycledId);
+                    tasks[restored.Id] = new TaskContext(restored);
+                }
+            }
+            return pairs.Count;
+        }).ConfigureAwait(false);
+        if (count > 0)
+        {
+            NotifyChanged();
+            NotifyRecycleBinChanged();
+        }
+        return count;
+    }
+
+    public async Task<CompletedRemovalResult> DeleteFromRecycleBinAsync(IEnumerable<Guid> ids, bool deleteFiles = false)
+    {
+        var targets = ids.Distinct().ToArray();
+        if (targets.Length == 0) return default;
+        using var command = EnterCommand();
+        var result = await CommitAsync<CompletedRemovalResult>(async () =>
+        {
+            RecycledTaskData[] found;
+            lock (sync)
+                found = targets.Select(id => recycleBin.TryGetValue(id, out var item) ? item : null).OfType<RecycledTaskData>().ToArray();
+            if (found.Length == 0) return default(CompletedRemovalResult);
+            await store.DeleteFromRecycleBinAsync(found.Select(item => item.Task.Id).ToArray()).ConfigureAwait(false);
+            lock (sync)
+                foreach (var item in found) recycleBin.Remove(item.Task.Id);
+            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(found) : 0;
+            return new CompletedRemovalResult(found.Length, fileFailures);
+        }).ConfigureAwait(false);
+        if (result.Removed > 0) NotifyRecycleBinChanged();
+        return result;
+    }
+
+    public async Task<CompletedRemovalResult> ClearRecycleBinAsync(bool deleteFiles = false)
+    {
+        using var command = EnterCommand();
+        var result = await CommitAsync<CompletedRemovalResult>(async () =>
+        {
+            RecycledTaskData[] all;
+            lock (sync) all = recycleBin.Values.ToArray();
+            if (all.Length == 0) return default(CompletedRemovalResult);
+            await store.ClearRecycleBinAsync().ConfigureAwait(false);
+            lock (sync) recycleBin.Clear();
+            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(all) : 0;
+            return new CompletedRemovalResult(all.Length, fileFailures);
+        }).ConfigureAwait(false);
+        if (result.Removed > 0) NotifyRecycleBinChanged();
+        return result;
+    }
+
+    public async Task<int> PurgeExpiredRecycleBinAsync(int retentionDays, DateTimeOffset? now = null)
+    {
+        var days = RecycleBinPolicy.NormalizeAutoDeleteDays(retentionDays);
+        if (days <= 0) return 0;
+        var current = now ?? DateTimeOffset.UtcNow;
+        using var command = EnterCommand();
+        var removed = await CommitAsync(async () =>
+        {
+            Guid[] expired;
+            lock (sync)
+                expired = recycleBin.Values.Where(item => RecycleBinPolicy.IsExpired(item.DeletedAt, days, current))
+                    .Select(item => item.Task.Id).ToArray();
+            if (expired.Length == 0) return 0;
+            await store.DeleteFromRecycleBinAsync(expired).ConfigureAwait(false);
+            lock (sync)
+                foreach (var id in expired) recycleBin.Remove(id);
+            return expired.Length;
+        }).ConfigureAwait(false);
+        if (removed > 0) NotifyRecycleBinChanged();
+        return removed;
+    }
+
+    private int DeleteRecycledOutputFiles(IReadOnlyList<RecycledTaskData> items)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var deletedPaths = new HashSet<string>(comparer);
+        var failures = 0;
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Task.FilePath)) continue;
+            string fullPath;
+            try { fullPath = Path.GetFullPath(item.Task.FilePath); }
+            catch (Exception) { failures++; continue; }
+            if (!deletedPaths.Add(fullPath)) continue;
+            try
+            {
+                // Do not delete files still referenced by completed tasks or remaining recycle bin entries.
+                if (CaptureTasks().Any(other => other.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(other.FilePath)
+                    && string.Equals(Path.GetFullPath(other.FilePath), fullPath, comparison)))
+                    throw new BiliException("其他已完成记录仍在使用该文件。");
+                lock (sync)
+                {
+                    if (recycleBin.Values.Any(other => !string.IsNullOrWhiteSpace(other.Task.FilePath)
+                        && string.Equals(Path.GetFullPath(other.Task.FilePath), fullPath, comparison)))
+                        throw new BiliException("回收站内其他记录仍在使用该文件。");
+                }
+                CompletedFile.Delete(fullPath, item.Task.FileIdentity);
+            }
+            catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                failures++;
+            }
+        }
+        return failures;
     }
 
     private void DeleteOutput(DownloadTaskData removed)
@@ -1026,6 +1464,33 @@ public sealed class DownloadQueue : IAsyncDisposable
         }
     }
 
+    public async Task BackfillFileSizesAsync(IReadOnlyDictionary<Guid, long> sizes)
+    {
+        if (sizes.Count == 0) return;
+        await CommitAsync(async () =>
+        {
+            var updates = new List<DownloadTaskData>();
+            lock (sync)
+            {
+                foreach (var (id, size) in sizes)
+                {
+                    if (size < 0 || !tasks.TryGetValue(id, out var ctx)) continue;
+                    if (ctx.Data.State == DownloadState.Completed && ctx.Data.FileSizeBytes != size)
+                        updates.Add(ctx.Data with { FileSizeBytes = size });
+                }
+            }
+            if (updates.Count == 0) return false;
+            foreach (var updated in updates) await store.SaveAsync(updated).ConfigureAwait(false);
+            lock (sync)
+            {
+                foreach (var updated in updates)
+                    if (tasks.TryGetValue(updated.Id, out var ctx) && ctx.Data.State == DownloadState.Completed)
+                        ctx.Data = updated;
+            }
+            return true;
+        }).ConfigureAwait(false);
+    }
+
     private static bool SameCompletedRecord(DownloadTaskData current, DownloadTaskData expected) =>
         current.State == DownloadState.Completed && expected.State == DownloadState.Completed &&
         current.CreatedAt == expected.CreatedAt && current.FilePath == expected.FilePath && current.FileIdentity == expected.FileIdentity;
@@ -1035,6 +1500,86 @@ public sealed class DownloadQueue : IAsyncDisposable
         var directory = Path.Combine(cache, id.ToString("N"));
         if (Directory.Exists(directory))
             try { Directory.Delete(directory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    public async Task<string> PostBurnDanmakuAsync(Guid completedTaskId, Func<double, string, Task>? onProgress = null, CancellationToken ct = default, bool? showBvidIntroOverride = null)
+    {
+        DownloadTaskData task;
+        lock (sync)
+        {
+            if (!tasks.TryGetValue(completedTaskId, out var context) || context.Data.State != DownloadState.Completed)
+                throw new BiliException("找不到对应的已完成视频记录。");
+            task = context.Data;
+        }
+        if (task.Item.Cid <= 0 || task.Item.UsesBridge || task.Item.Netease != null || task.Item.X != null)
+            throw new BiliException("仅支持为 B 站视频合成弹幕。");
+        if (string.IsNullOrWhiteSpace(task.FilePath) || !File.Exists(task.FilePath))
+            throw new BiliException("本地视频文件不存在，请先重新下载。");
+
+        var executable = ffmpeg();
+        await danmakuMuxer.CheckCapabilitiesAsync(executable, BiliDanmakuFormat.BurnMp4, ct).ConfigureAwait(false);
+        if (onProgress != null) await onProgress(0.05, "正在拉取全片 B 站弹幕…").ConfigureAwait(false);
+
+        var baseStyle = settings?.Invoke()?.EffectiveDanmakuStyle ?? DanmakuStyleSettings.Default;
+        var style = showBvidIntroOverride is { } showBvid
+            ? baseStyle with { ShowSourceBvidIntro = showBvid }
+            : baseStyle;
+        var rawComments = await media.GetDanmakuCommentsAsync(task.Item, ct).ConfigureAwait(false) ?? [];
+        var comments = DanmakuLayoutEngine.WithSourceBvidIntro(rawComments, task.Item.Bvid, style);
+        if (comments.Count == 0)
+            throw new BiliException("未能获取到该视频的弹幕。");
+        var dir = Path.GetDirectoryName(task.FilePath) ?? task.Directory;
+        var stem = Path.GetFileNameWithoutExtension(task.FilePath);
+        var candidate = Path.Combine(dir, $"{stem} [弹幕].mp4");
+        var suffix = 2;
+        while (File.Exists(candidate))
+            candidate = Path.Combine(dir, $"{stem} [弹幕] ({suffix++}).mp4");
+
+        var work = Path.Combine(cache, $"postburn-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        var staging = Path.Combine(work, "burned.mp4");
+        try
+        {
+            Func<double?, bool, Task> burnProgress = async (frac, hw) =>
+            {
+                if (onProgress == null) return;
+                var p = frac is { } v ? 0.10 + Math.Clamp(v, 0, 1) * 0.88 : 0.10;
+                var msg = hw
+                    ? $"正在 GPU 硬件烧录弹幕 ({(int)Math.Round(p * 100)}%)…"
+                    : $"正在烧录弹幕 ({(int)Math.Round(p * 100)}%)…";
+                await onProgress(p, msg).ConfigureAwait(false);
+            };
+
+            var burnedNatively = false;
+            if (danmakuMuxer.HasNativeGpuBurn)
+            {
+                try
+                {
+                    burnedNatively = await danmakuMuxer.TryNativeBurnAsync(task.FilePath, staging, comments, style, burnProgress, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception)
+                {
+                    DeleteOptionalStaging(staging);
+                    burnedNatively = false;
+                }
+            }
+            if (!burnedNatively)
+            {
+                var placed = DanmakuLayoutEngine.Layout(comments, 1280, 720, style);
+                if (placed.Count == 0) throw new BiliException("未能生成可渲染的弹幕。");
+                var assBytes = System.Text.Encoding.UTF8.GetBytes(DanmakuLayoutEngine.ToStyledAss(placed, 1280, 720, style));
+                await danmakuMuxer.MuxAsync(executable, BiliDanmakuFormat.BurnMp4, [task.FilePath], null, assBytes, work, staging, burnProgress, ct).ConfigureAwait(false);
+            }
+
+            File.Move(staging, candidate, overwrite: false);
+            if (onProgress != null) await onProgress(1.0, "弹幕视频合成完成").ConfigureAwait(false);
+            return candidate;
+        }
+        finally
+        {
+            try { Directory.Delete(work, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     public ValueTask DisposeAsync()

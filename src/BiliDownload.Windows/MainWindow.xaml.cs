@@ -47,6 +47,10 @@ public sealed partial class MainWindow : Window
     private int currentPageIndex;
     private bool smokeMode;
     private bool expectResultSelection;
+    private bool startupUpdateChecked;
+    private CancellationTokenSource? startupUpdateCts;
+    private CancellationTokenSource? updateNoticeCts;
+    private AppUpdateCheckResult? startupUpdateResult;
 
     private NavigationTransitionInfo SlideTransitionTo(int targetIndex)
     {
@@ -61,6 +65,7 @@ public sealed partial class MainWindow : Window
         "queue" => 1,
         "completed" => 2,
         "settings" => 3,
+        "recycle_bin" => 4,
         _ => 0
     };
 
@@ -100,7 +105,15 @@ public sealed partial class MainWindow : Window
         ApplyTheme();
         Root.ActualThemeChanged += (_, _) => RefreshWindowTheme();
         Navigation.DisplayModeChanged += (_, _) => AdjustNavigationLayout();
-        Root.Loaded += (_, _) => AdjustNavigationLayout();
+        Root.Loaded += (_, _) =>
+        {
+            AdjustNavigationLayout();
+            if (!smokeMode && !startupUpdateChecked)
+            {
+                startupUpdateChecked = true;
+                _ = RunSilentStartupUpdateCheckAsync();
+            }
+        };
         if (ContentFrame.Content == null) NavigateToPage("home");
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -164,6 +177,12 @@ public sealed partial class MainWindow : Window
         catch (InvalidOperationException) { ShowMessage("系统暂时无法监听剪贴板，仍可手动粘贴链接。"); }
         Closed += (_, _) =>
         {
+            startupUpdateCts?.Cancel();
+            startupUpdateCts?.Dispose();
+            startupUpdateCts = null;
+            updateNoticeCts?.Cancel();
+            updateNoticeCts?.Dispose();
+            updateNoticeCts = null;
             dragLeaveTimer.Stop();
             dragPreview?.Dispose();
             dragPreview = null;
@@ -302,6 +321,8 @@ public sealed partial class MainWindow : Window
     public async Task RequestExitAsync()
     {
         if (exiting) return; exiting = true;
+        startupUpdateCts?.Cancel();
+        updateNoticeCts?.Cancel();
         StopQueueUpdates();
         DialogCoordinator.DismissForExit();
         WebLoginWindow.CloseAll();
@@ -435,6 +456,11 @@ public sealed partial class MainWindow : Window
     {
         Navigation.SelectedItem = Navigation.SettingsItem;
         NavigateToPage("settings");
+    }
+    public void OpenRecycleBin()
+    {
+        Navigation.SelectedItem = Navigation.SettingsItem;
+        NavigateToPage("recycle_bin");
     }
     public void OpenAudioSettings() { OpenSettings(); (ContentFrame.Content as SettingsPage)?.SelectFullFfmpeg(); }
     public async Task ReparseAsync(string url, bool audio, bool forceRefresh = false)
@@ -578,7 +604,7 @@ public sealed partial class MainWindow : Window
         {
             expectCommands = true;
             expectedLabels = state switch {
-                "Completed" => ["复制文件", "文件夹", "播放"],
+                "Completed" => ["复制文件", "文件夹", "播放", "合成弹幕"],
                 "Failed" => ["登录 B 站", "继续 / 重试", "取消"],
                 "Paused" => ["继续 / 重试", "取消"],
                 "Canceled" => [],
@@ -736,7 +762,13 @@ public sealed partial class MainWindow : Window
     private void NavigateToPage(string tag)
     {
         var targetIndex = PageIndexForTag(tag);
-        var targetType = tag switch { "home" => typeof(HomePage), "settings" => typeof(SettingsPage), _ => typeof(QueuePage) };
+        var targetType = tag switch
+        {
+            "home" => typeof(HomePage),
+            "settings" => typeof(SettingsPage),
+            "recycle_bin" => typeof(RecycleBinPage),
+            _ => typeof(QueuePage)
+        };
         if (currentPageIndex == targetIndex && ContentFrame.Content?.GetType() == targetType) return;
         if (ContentFrame.Navigate(targetType, tag, SlideTransitionTo(targetIndex)))
         {
@@ -816,5 +848,127 @@ public sealed partial class MainWindow : Window
     private void ViewClipboard_Click(object sender, RoutedEventArgs e)
     {
         if (pendingClipboard is { } id) EnqueueActivation(new("preview", id));
+    }
+
+    private async Task RunSilentStartupUpdateCheckAsync()
+    {
+        var cts = new CancellationTokenSource();
+        startupUpdateCts = cts;
+        try
+        {
+            await Task.Delay(1200, cts.Token);
+            if (exiting) return;
+            var currentVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.5";
+            var result = await AppUpdateChecker.CheckAsync(
+                currentVersion,
+                () => App.Services.Settings.EffectiveNetwork,
+                cts.Token);
+            if (exiting || cts.IsCancellationRequested) return;
+            var prompt = AppUpdatePromptPolicy.ShouldShowStartupBanner(result, App.Services.Settings.DismissedUpdateVersion);
+            if (prompt == null) return;
+            startupUpdateResult = result;
+            ShowStartupUpdateBanner(result);
+        }
+        catch (Exception)
+        {
+            // Silent on startup failure, cancellation, or timeout.
+        }
+        finally
+        {
+            if (ReferenceEquals(startupUpdateCts, cts)) startupUpdateCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private async void ShowStartupUpdateBanner(AppUpdateCheckResult result)
+    {
+        updateNoticeCts?.Cancel();
+        updateNoticeCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        updateNoticeCts = cts;
+
+        UpdateNotice.Title = $"发现新版本 v{result.Latest.Version}";
+        UpdateNotice.Message = "点击查看更新详情或前往下载";
+        UpdateNotice.Severity = InfoBarSeverity.Informational;
+        UpdateNotice.IsOpen = true;
+
+        if (Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var brushObj) && brushObj is Brush brush)
+            UpdateNoticeProgress.Background = brush;
+        UpdateNoticeProgress.Visibility = Visibility.Visible;
+        UpdateNoticeProgress.Opacity = 0.22;
+        UpdateNoticeProgress.RenderTransformOrigin = new Windows.Foundation.Point(0, 0.5);
+        var scale = UpdateNoticeProgress.RenderTransform as ScaleTransform ?? new ScaleTransform();
+        scale.ScaleX = 1;
+        scale.ScaleY = 1;
+        UpdateNoticeProgress.RenderTransform = scale;
+
+        UiMotion.SetVisibilityAnimated(UpdateNoticeHost, true);
+
+        const int durationMs = 5500;
+        var storyboard = new Storyboard();
+        var countdown = new DoubleAnimation { From = 1, To = 0, Duration = TimeSpan.FromMilliseconds(durationMs) };
+        Storyboard.SetTarget(countdown, scale);
+        Storyboard.SetTargetProperty(countdown, nameof(ScaleTransform.ScaleX));
+        storyboard.Children.Add(countdown);
+        storyboard.Begin();
+
+        try
+        {
+            await Task.Delay(durationMs, cts.Token);
+            if (exiting || cts.IsCancellationRequested || !UpdateNotice.IsOpen) return;
+            PersistDismissedUpdateVersion(result.Latest.Version);
+            DismissStartupUpdateBannerVisual();
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by user action or app exit; app exit leaves DismissedUpdateVersion untouched.
+        }
+        finally
+        {
+            storyboard.Stop();
+            if (ReferenceEquals(updateNoticeCts, cts)) updateNoticeCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private void DismissStartupUpdateBannerVisual()
+    {
+        UpdateNoticeProgress.Visibility = Visibility.Collapsed;
+        UiMotion.AnimateHide(UpdateNoticeHost, onHidden: () =>
+        {
+            try { UpdateNotice.IsOpen = false; }
+            catch (Exception) { }
+        });
+    }
+
+    private void PersistDismissedUpdateVersion(string version)
+    {
+        var normalized = AppUpdateChecker.NormalizeVersion(version);
+        if (string.IsNullOrEmpty(normalized)) return;
+        var current = App.Services.Settings;
+        if (string.Equals(AppUpdateChecker.NormalizeVersion(current.DismissedUpdateVersion), normalized, StringComparison.OrdinalIgnoreCase))
+            return;
+        try { App.Services.SaveSettings(current with { DismissedUpdateVersion = normalized }); }
+        catch (Exception) { }
+    }
+
+    private void UpdateNotice_Closing(InfoBar sender, InfoBarClosingEventArgs args)
+    {
+        if (args.Reason != InfoBarCloseReason.CloseButton) return;
+        args.Cancel = true;
+        updateNoticeCts?.Cancel();
+        if (startupUpdateResult is { } result)
+            PersistDismissedUpdateVersion(result.Latest.Version);
+        DismissStartupUpdateBannerVisual();
+    }
+
+    private async void ViewUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        updateNoticeCts?.Cancel();
+        var result = startupUpdateResult;
+        if (result != null) PersistDismissedUpdateVersion(result.Latest.Version);
+        DismissStartupUpdateBannerVisual();
+        if (result != null && Root.XamlRoot is { } root)
+            await SettingsPage.ShowAppUpdateDialogAsync(root, result);
     }
 }

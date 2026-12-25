@@ -169,7 +169,7 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
         var original = Assert.Single(rows);
         for (var step = 1; step <= 100; step++) report(step / 100d);
         Assert.True(queue.TryReadProgress(revision, rows));
-        Assert.Equal(85, rows[0].Progress);
+        Assert.Equal(100, rows[0].Progress);
         Assert.NotSame(original, rows[0]);
         await queue.SetStateAsync(original.Id, DownloadState.Paused).WaitAsync(Timeout);
         report(0.1);

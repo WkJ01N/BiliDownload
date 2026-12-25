@@ -40,8 +40,17 @@ public sealed partial class HomePage
         UiMotion.SetVisibilityAnimated(SearchModePanel, enabled, offsetY: 5);
         UiMotion.SetVisibilityAnimated(LinkModePanel, !enabled, offsetY: 5);
         RefreshParseButton.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
-        if (enabled) UiMotion.AnimateHide(EmptyGuide, durationMs: 0);
-        else UiMotion.AnimateReveal(EmptyGuide, durationMs: 0);
+        if (enabled)
+        {
+            // Hide footer before collapsing EmptyGuide so the cheers text never jumps upward.
+            HomeFooterText.Visibility = Visibility.Collapsed;
+            UiMotion.AnimateHide(EmptyGuide, durationMs: 0);
+        }
+        else
+        {
+            UiMotion.AnimateReveal(EmptyGuide, durationMs: 0);
+            UiMotion.SetVisibilityAnimated(HomeFooterText, true, offsetY: 0, revealMs: 180, hideMs: 90);
+        }
         HomeTitle.Text = enabled ? "网易云搜索" : "链接解析";
         RefreshHomeSegments(animate: true);
         GetHomeScrollViewer()?.ChangeView(null, 0, null, disableAnimation: true);
@@ -54,7 +63,11 @@ public sealed partial class HomePage
         if (enabled) NeteaseSearchInput.Focus(FocusState.Programmatic);
     }
 
-    internal void RefreshTheme() => RefreshHomeSegments(animate: false);
+    internal void RefreshTheme()
+    {
+        RefreshHomeSegments(animate: false);
+        SyncHomeDanmakuControls();
+    }
 
     private void HomeSegment_SizeChanged(object sender, SizeChangedEventArgs e) => RefreshHomeSegments(animate: false);
 

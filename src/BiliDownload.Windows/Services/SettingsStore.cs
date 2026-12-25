@@ -29,7 +29,8 @@ internal sealed class SettingsStore(string path)
             {
                 Network = stored.Network?.RecoverStoredSettings(),
                 ConcurrentDownloads = AppSettings.NormalizeConcurrentDownloads(stored.ConcurrentDownloads),
-                TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(stored.TaskSpeedLimitKbPerSecond)
+                TaskSpeedLimitKbPerSecond = AppSettings.NormalizeTaskSpeedLimit(stored.TaskSpeedLimitKbPerSecond),
+                RecycleBinAutoDeleteDays = AppSettings.NormalizeRecycleBinAutoDeleteDays(stored.RecycleBinAutoDeleteDays)
             };
         }
         catch (FileNotFoundException)

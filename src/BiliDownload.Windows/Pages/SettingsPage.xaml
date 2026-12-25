@@ -353,12 +353,12 @@
                   </Border>
                   <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="主题强调色" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="AccentLabel" Text="品牌粉" Style="{StaticResource SaltCaptionStyle}"/>
+                    <TextBlock x:Name="AccentLabel" Text="B 站粉" Style="{StaticResource SaltCaptionStyle}"/>
                   </StackPanel>
                   <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Button x:Name="AccentPink" Tag="Pink" Style="{StaticResource SaltSwatchButtonStyle}"
-                            Background="#D6409F" ToolTipService.ToolTip="品牌粉" AutomationProperties.Name="品牌粉" Click="AccentSwatch_Click">
-                      <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC"/>
+                            Background="#FB7299" ToolTipService.ToolTip="B 站粉" AutomationProperties.Name="B 站粉" Click="AccentSwatch_Click">
+                      <FontIcon x:Name="CheckPink" Glyph="&#xE73E;" FontSize="12" Foreground="#FFFFFF"/>
                     </Button>
                     <Button x:Name="AccentBlue" Tag="Blue" Style="{StaticResource SaltSwatchButtonStyle}"
                             Background="#0090FF" ToolTipService.ToolTip="海盐蓝" AutomationProperties.Name="海盐蓝" Click="AccentSwatch_Click">
@@ -369,8 +369,20 @@
                       <FontIcon x:Name="CheckJade" Glyph="&#xE73E;" FontSize="12" Foreground="#FCFCFC" Visibility="Collapsed"/>
                     </Button>
                     <Button x:Name="AccentAmber" Tag="Amber" Style="{StaticResource SaltSwatchButtonStyle}"
-                            Background="#E2A336" ToolTipService.ToolTip="琥珀金" AutomationProperties.Name="琥珀金" Click="AccentSwatch_Click">
+                            Background="#F5A623" ToolTipService.ToolTip="琥珀金" AutomationProperties.Name="琥珀金" Click="AccentSwatch_Click">
                       <FontIcon x:Name="CheckAmber" Glyph="&#xE73E;" FontSize="12" Foreground="#211F26" Visibility="Collapsed"/>
+                    </Button>
+                    <Button x:Name="AccentCustom" Tag="Custom" Style="{StaticResource SaltSwatchButtonStyle}"
+                            ToolTipService.ToolTip="自定义主题色" AutomationProperties.Name="自定义主题色" Click="AccentCustom_Click">
+                      <Button.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                          <GradientStop Color="#FB7299" Offset="0"/>
+                          <GradientStop Color="#E79A3A" Offset="0.33"/>
+                          <GradientStop Color="#29A383" Offset="0.66"/>
+                          <GradientStop Color="#0090FF" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Button.Background>
+                      <FontIcon x:Name="CheckCustom" Glyph="&#xE790;" FontSize="12" Foreground="#FFFFFF"/>
                     </Button>
                   </StackPanel>
                 </Grid>
@@ -392,7 +404,6 @@
                   </Border>
                   <StackPanel x:Name="DensityLabel" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="列表显示密度" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                    <TextBlock Tag="SettingsDescription" Text="调整下载中与已完成列表的卡片大小和间距。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
                   </StackPanel>
                   <Border x:Name="DensitySegment" Grid.Column="2" Style="{StaticResource SaltSubCardStyle}" Padding="3" CornerRadius="10"
                           SizeChanged="DensitySegment_SizeChanged">
@@ -451,6 +462,103 @@
                   <ToggleSwitch x:Name="ShowHomeQuickFabSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0"
                                 AutomationProperties.AutomationId="ShowHomeQuickFabSwitch" AutomationProperties.Name="解析页右下角快捷悬浮按钮"
                                 Toggled="InstantSetting_Changed"/>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE74A;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="长按回到顶部快速定位样式" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Tag="SettingsDescription" Text="长按回到顶部按钮快速定位。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ComboBox x:Name="QuickScrubberStyleBox" Grid.Column="2" MinWidth="136" SelectedValuePath="Tag"
+                            AutomationProperties.AutomationId="QuickScrubberStyleBox" AutomationProperties.Name="长按回到顶部快速定位样式"
+                            SelectionChanged="QuickScrubberStyle_Changed">
+                    <ComboBoxItem Content="直型滑轨" Tag="Linear"/>
+                    <ComboBoxItem Content="准焦螺旋" Tag="FocusDial"/>
+                  </ComboBox>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE718;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="长按松手后保持滑轨显示" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Tag="SettingsDescription" Text="松手保留滑轨，点触他处直接操作并收回。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="QuickScrubberKeepOpenSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="QuickScrubberKeepOpenSwitch" AutomationProperties.Name="长按松手后保持滑轨显示"
+                                Toggled="QuickScrubberKeepOpen_Toggled"/>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE9E9;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="滑条精细调节" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Tag="SettingsDescription" Text="步进与显示精度一致，随时可点数字手动输入。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="PreciseSliderStepSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="PreciseSliderStepSwitch" AutomationProperties.Name="滑条精细调节"
+                                Toggled="PreciseSliderStep_Toggled"/>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE945;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="性能与视觉预设" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Tag="SettingsDescription" Text="切换滑轨柔化模糊等视觉开销方案。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ComboBox x:Name="PerformancePresetBox" Grid.Column="2" MinWidth="136" SelectedValuePath="Tag"
+                            AutomationProperties.AutomationId="PerformancePresetBox" AutomationProperties.Name="性能与视觉预设"
+                            SelectionChanged="PerformancePreset_Changed">
+                    <ComboBoxItem Content="省电流畅" Tag="Low"/>
+                    <ComboBoxItem Content="均衡" Tag="Balanced"/>
+                    <ComboBoxItem Content="极致视觉" Tag="High"/>
+                  </ComboBox>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE790;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="滑轨读数边缘柔化模糊" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Tag="SettingsDescription" Text="关闭改用纯色描边胶囊。" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch x:Name="ScrubberSoftBlurSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0"
+                                AutomationProperties.AutomationId="ScrubberSoftBlurSwitch" AutomationProperties.Name="滑轨读数边缘柔化模糊"
+                                Toggled="ScrubberSoftBlur_Toggled"/>
                 </Grid>
               </StackPanel>
             </Border>
@@ -603,6 +711,29 @@
                     <ComboBoxItem Content="2"/>
                     <ComboBoxItem Content="3"/>
                     <ComboBoxItem Content="4"/>
+                  </ComboBox>
+                </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Grid Padding="18,13" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <FontIcon Glyph="&#xE945;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="单任务分片线程数" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Text="支持断点续传的媒体流采用多线程分片并行下载（默认 4）" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ComboBox x:Name="DownloadThreadsBox" Grid.Column="2" MinWidth="92" SelectedValuePath="Tag" VerticalAlignment="Center"
+                            AutomationProperties.AutomationId="DownloadThreadsBox" AutomationProperties.Name="单任务分片线程数"
+                            SelectionChanged="DownloadThreads_Changed">
+                    <ComboBoxItem Content="1 线程" Tag="1"/>
+                    <ComboBoxItem Content="2 线程" Tag="2"/>
+                    <ComboBoxItem Content="4 线程" Tag="4"/>
+                    <ComboBoxItem Content="6 线程" Tag="6"/>
                   </ComboBox>
                 </Grid>
                 <Border Style="{StaticResource SaltInsetDividerStyle}"/>
@@ -800,7 +931,7 @@
                         <ComboBoxItem Tag="Xml" Content="外挂 XML 文件"/>
                         <ComboBoxItem Tag="Ass" Content="外挂 ASS 字幕文件"/>
                         <ComboBoxItem Tag="EmbedMkv" Content="内嵌弹幕（MKV，可开关）"/>
-                        <ComboBoxItem Tag="BurnMp4" Content="烧录弹幕（MP4，需重编码）"/>
+                        <ComboBoxItem Tag="BurnMp4" Content="烧录弹幕（MP4，GPU 硬件加速）"/>
                       </ComboBox>
                     </controls:SaltWrapPanel>
                     <TextBlock x:Name="BiliDanmakuHint" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
@@ -808,6 +939,123 @@
                             Style="{StaticResource SaltCompactButtonStyle}" Visibility="Collapsed"/>
                   </StackPanel>
                 </Grid>
+                <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                <Expander x:Name="DanmakuStyleExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          Background="Transparent" BorderThickness="0" Padding="18,8,18,14">
+                  <Expander.Header>
+                    <StackPanel Spacing="2" Margin="0,6">
+                      <TextBlock Text="弹幕外观与过滤设置" FontWeight="SemiBold"/>
+                      <TextBlock x:Name="DanmakuStyleSummaryText" Text="不透明度 82% · 字号 1.0x · 显示区域 75%" Style="{StaticResource SaltCaptionStyle}"/>
+                    </StackPanel>
+                  </Expander.Header>
+                  <StackPanel Spacing="12" Padding="0,6,0,2">
+                    <!-- 16:9 Live Preview Canvas -->
+                    <Border CornerRadius="12" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Height="186" MaxWidth="420" HorizontalAlignment="Left" Width="330">
+                      <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                          <GradientStop Color="#1A1E2E" Offset="0"/>
+                          <GradientStop Color="#28223A" Offset="0.55"/>
+                          <GradientStop Color="#141824" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Border.Background>
+                      <Grid>
+                        <Canvas x:Name="DanmakuPreviewCanvas" Width="330" Height="186" IsHitTestVisible="False">
+                          <Canvas.Clip>
+                            <RectangleGeometry Rect="0,0,330,186"/>
+                          </Canvas.Clip>
+                        </Canvas>
+                        <TextBlock x:Name="DanmakuPreviewCountText" Text="实时预览 16:9  12/12 条" FontSize="10.5" Foreground="#A0FFFFFF"
+                                   HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,8,5"/>
+                      </Grid>
+                    </Border>
+
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                      </Grid.RowDefinitions>
+
+                      <StackPanel Spacing="2">
+                        <Grid>
+                          <TextBlock Text="不透明度" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+                          <Button x:Name="DanmakuOpacityValueBtn" Content="82%" Tag="Opacity" HorizontalAlignment="Right"
+                                  Style="{StaticResource SaltSubtleCompactButtonStyle}" Padding="7,1" FontSize="12"
+                                  Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" Click="DanmakuValuePill_Click"/>
+                        </Grid>
+                        <Slider x:Name="DanmakuOpacitySlider" Minimum="25" Maximum="100" StepFrequency="5" Value="82"
+                                IsThumbToolTipEnabled="False" SnapsTo="StepValues" ValueChanged="DanmakuStyleSlider_Changed"/>
+                      </StackPanel>
+
+                      <StackPanel Grid.Column="1" Spacing="2">
+                        <Grid>
+                          <TextBlock Text="字号缩放" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+                          <Button x:Name="DanmakuFontScaleValueBtn" Content="1.00x" Tag="FontScale" HorizontalAlignment="Right"
+                                  Style="{StaticResource SaltSubtleCompactButtonStyle}" Padding="7,1" FontSize="12"
+                                  Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" Click="DanmakuValuePill_Click"/>
+                        </Grid>
+                        <Slider x:Name="DanmakuFontScaleSlider" Minimum="0.6" Maximum="1.5" StepFrequency="0.05" Value="1.0"
+                                IsThumbToolTipEnabled="False" SnapsTo="StepValues" ValueChanged="DanmakuStyleSlider_Changed"/>
+                      </StackPanel>
+
+                      <StackPanel Grid.Row="1" Spacing="2">
+                        <Grid>
+                          <TextBlock Text="滚动时长" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+                          <Button x:Name="DanmakuDurationValueBtn" Content="8.0 秒" Tag="Duration" HorizontalAlignment="Right"
+                                  Style="{StaticResource SaltSubtleCompactButtonStyle}" Padding="7,1" FontSize="12"
+                                  Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" Click="DanmakuValuePill_Click"/>
+                        </Grid>
+                        <Slider x:Name="DanmakuDurationSlider" Minimum="4.5" Maximum="13.0" StepFrequency="0.5" Value="8.0"
+                                IsThumbToolTipEnabled="False" SnapsTo="StepValues" ValueChanged="DanmakuStyleSlider_Changed"/>
+                      </StackPanel>
+
+                      <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+                        <Grid>
+                          <TextBlock Text="描边粗细" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+                          <Button x:Name="DanmakuOutlineValueBtn" Content="1.5 px" Tag="Outline" HorizontalAlignment="Right"
+                                  Style="{StaticResource SaltSubtleCompactButtonStyle}" Padding="7,1" FontSize="12"
+                                  Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" Click="DanmakuValuePill_Click"/>
+                        </Grid>
+                        <Slider x:Name="DanmakuOutlineSlider" Minimum="0.5" Maximum="3.0" StepFrequency="0.5" Value="1.5"
+                                IsThumbToolTipEnabled="False" SnapsTo="StepValues" ValueChanged="DanmakuStyleSlider_Changed"/>
+                      </StackPanel>
+
+                      <ComboBox x:Name="DanmakuAreaBox" Grid.Row="2" Header="显示区域（避开底部字幕）" SelectedValuePath="Tag"
+                                HorizontalAlignment="Stretch" SelectionChanged="DanmakuStyleBox_Changed">
+                        <ComboBoxItem Tag="0.25" Content="1/4 屏"/>
+                        <ComboBoxItem Tag="0.5" Content="半屏（50%）"/>
+                        <ComboBoxItem Tag="0.75" Content="3/4 屏（75%）"/>
+                        <ComboBoxItem Tag="1.0" Content="全屏（100%）"/>
+                      </ComboBox>
+
+                      <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2">
+                        <Grid>
+                          <TextBlock Text="智能权重过滤" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+                          <Button x:Name="DanmakuWeightValueBtn" Content="关闭" Tag="Weight" HorizontalAlignment="Right"
+                                  Style="{StaticResource SaltSubtleCompactButtonStyle}" Padding="7,1" FontSize="12"
+                                  Foreground="{ThemeResource SaltAccentSoftForegroundBrush}" Click="DanmakuValuePill_Click"/>
+                        </Grid>
+                        <Slider x:Name="DanmakuWeightSlider" Minimum="0" Maximum="10" StepFrequency="1" Value="0"
+                                IsThumbToolTipEnabled="False" SnapsTo="StepValues" ValueChanged="DanmakuStyleSlider_Changed"/>
+                      </StackPanel>
+                    </Grid>
+
+                    <controls:SaltWrapPanel HorizontalSpacing="20" VerticalSpacing="8">
+                      <CheckBox x:Name="DanmakuBoldCheck" Content="粗体弹幕文字" IsChecked="True"
+                                Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
+                      <CheckBox x:Name="DanmakuMergeDupCheck" Content="合并短时重复刷屏（哈哈哈 ×N）" IsChecked="True"
+                                Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
+                      <CheckBox x:Name="DanmakuBvidIntroCheck" Content="默认开启片头原视频 BV 号弹幕" IsChecked="True"
+                                Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
+                      <Button Content="恢复默认样式" Style="{StaticResource SaltCompactButtonStyle}" Click="ResetDanmakuStyle_Click"/>
+                    </controls:SaltWrapPanel>
+                  </StackPanel>
+                </Expander>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -871,6 +1119,27 @@
               </Grid>
             </Border>
           </StackPanel>
+          <StackPanel>
+            <TextBlock Text="回收站" Style="{StaticResource SaltSectionTitleStyle}"/>
+            <Border Style="{StaticResource SaltGroupCardStyle}">
+              <Grid Padding="18,13" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                  <FontIcon Glyph="&#xE74D;" FontSize="17" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="已完成记录回收站" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="RecycleBinSummaryText" Text="暂无记录 · 从不自动删除" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="OpenRecycleBinButton" Grid.Column="2" Content="打开回收站"
+                        Style="{StaticResource SaltTonalButtonStyle}" Click="OpenRecycleBin_Click"/>
+              </Grid>
+            </Border>
+          </StackPanel>
         </StackPanel>
 
         <!-- TAB 4: Components & About -->
@@ -914,21 +1183,40 @@
           <StackPanel>
             <TextBlock Text="关于" Style="{StaticResource SaltSectionTitleStyle}"/>
             <Border Style="{StaticResource SaltGroupCardStyle}">
-              <Grid Padding="18,14" ColumnSpacing="14">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto"/>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
-                  <Image Source="ms-appx:///Assets/AppIcon.png" Width="24" Height="24" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                </Border>
-                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                  <TextBlock Text="BiliDownload" FontWeight="SemiBold"/>
-                  <TextBlock x:Name="VersionLabel" Style="{StaticResource SaltCaptionStyle}"/>
+              <StackPanel>
+                <Grid Padding="18,14" ColumnSpacing="14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <Image Source="ms-appx:///Assets/AppIcon.png" Width="24" Height="24" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="BiliDownload" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="VersionLabel" Style="{StaticResource SaltCaptionStyle}"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <ProgressRing x:Name="AppUpdateProgress" Width="18" Height="18" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center"/>
+                    <Button x:Name="CheckAppUpdateButton" Content="检查更新" Style="{StaticResource SaltCompactButtonStyle}"
+                            AutomationProperties.Name="检查更新" Click="CheckAppUpdate_Click"/>
+                    <HyperlinkButton Content="GitHub 仓库" NavigateUri="https://github.com/WkJ01N/BiliDownload" Padding="8,6"/>
+                  </StackPanel>
+                </Grid>
+                <StackPanel x:Name="AppUpdateStatusRow" Visibility="Collapsed">
+                  <Border Style="{StaticResource SaltInsetDividerStyle}"/>
+                  <Grid Padding="18,11" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="AppUpdateStatusText" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button x:Name="OpenAppUpdateButton" Grid.Column="1" Content="查看更新" Visibility="Collapsed"
+                            Style="{StaticResource SaltPillAccentCompactButtonStyle}" Click="OpenAppUpdate_Click"/>
+                  </Grid>
                 </StackPanel>
-                <HyperlinkButton Grid.Column="2" Content="GitHub 仓库" NavigateUri="https://github.com/WkJ01N/BiliDownload" Padding="8,6"/>
-              </Grid>
+              </StackPanel>
             </Border>
           </StackPanel>
           <StackPanel>

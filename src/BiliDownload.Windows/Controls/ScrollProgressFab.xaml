@@ -1,0 +1,137 @@
+<UserControl x:Class="BiliDownload_Windows.Controls.ScrollProgressFab"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="46" Height="46">
+  <Grid x:Name="RootGrid" Width="46" Height="46">
+    <!-- Main 46x46 FAB Surface (smoothly morphs into the scrubber on long press) -->
+    <Border x:Name="FabSurface" Width="46" Height="46" CornerRadius="23"
+            Background="{ThemeResource SaltCardBackgroundBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            PointerPressed="Fab_PointerPressed"
+            PointerMoved="Fab_PointerMoved"
+            PointerReleased="Fab_PointerReleased"
+            PointerCanceled="Fab_PointerCanceled"
+            PointerCaptureLost="Fab_PointerCaptureLost"
+            PointerWheelChanged="Fab_PointerWheelChanged"
+            PointerEntered="Fab_PointerEntered"
+            PointerExited="Fab_PointerExited"
+            IsTabStop="True"
+            KeyDown="Fab_KeyDown"
+            AutomationProperties.Name="回到顶部"
+            ToolTipService.ToolTip="点击回到顶部，长按拖动快速定位">
+      <Grid>
+        <!-- Outer osu! Progress Ring -->
+        <Canvas Width="44" Height="44" IsHitTestVisible="False">
+          <Ellipse Width="42" Height="42" Canvas.Left="1" Canvas.Top="1"
+                   Stroke="{ThemeResource AccentFillColorDefaultBrush}"
+                   StrokeThickness="2.5" Opacity="0.18"/>
+          <Path x:Name="ProgressArcPath"
+                Stroke="{ThemeResource AccentFillColorDefaultBrush}"
+                StrokeThickness="2.8"
+                StrokeStartLineCap="Round"
+                StrokeEndLineCap="Round"/>
+        </Canvas>
+        <FontIcon x:Name="ArrowIcon" Glyph="&#xE70E;" FontSize="16"
+                  Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                  IsHitTestVisible="False"/>
+      </Grid>
+    </Border>
+
+    <!-- Floating Morphed Scrubber Overlay (Linear Rail OR Bottom Curved Camera Zoom Dial) -->
+    <Popup x:Name="ScrubberPopup" IsLightDismissEnabled="False" ShouldConstrainToRootBounds="False">
+      <Grid x:Name="PopupHost" IsHitTestVisible="False" Width="340" Height="244">
+        <!-- Linear Indicator Bubble (left of vertical rail) -->
+        <Border x:Name="IndicatorBubble"
+                HorizontalAlignment="Right" VerticalAlignment="Top"
+                Margin="0,0,46,0" Padding="11,6" CornerRadius="12"
+                Background="{ThemeResource SaltCardBackgroundBrush}"
+                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                BorderThickness="1.2"
+                Visibility="Collapsed">
+          <StackPanel Spacing="1">
+            <TextBlock x:Name="IndicatorPrimaryText" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{ThemeResource AccentFillColorDefaultBrush}"
+                       HorizontalAlignment="Right"/>
+            <TextBlock x:Name="IndicatorSecondaryText" FontSize="11"
+                       Foreground="{ThemeResource RadixSecondaryTextBrush}"
+                       HorizontalAlignment="Right"/>
+          </StackPanel>
+        </Border>
+
+        <!-- Style 1: Linear Vertical Pill Rail (replaces FAB directly in-place) -->
+        <Border x:Name="LinearTrackBorder"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="0,0,12,0" Width="26" Height="224" CornerRadius="13"
+                Background="{ThemeResource SaltCardBackgroundBrush}"
+                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                BorderThickness="1" Padding="4,10"
+                Visibility="Collapsed"
+                PointerPressed="Linear_PointerPressed"
+                PointerMoved="Linear_PointerMoved"
+                PointerReleased="Linear_PointerReleased"
+                PointerCanceled="Linear_PointerCanceled"
+                PointerCaptureLost="Linear_PointerCaptureLost"
+                PointerWheelChanged="Fab_PointerWheelChanged">
+          <Grid x:Name="LinearTrackInner">
+            <Border Width="4" CornerRadius="2" HorizontalAlignment="Center"
+                    Background="{ThemeResource SaltSubCardBackgroundBrush}"/>
+            <Border x:Name="LinearFillBar" Width="4" CornerRadius="2"
+                    HorizontalAlignment="Center" VerticalAlignment="Top" Height="0"
+                    Background="{ThemeResource AccentFillColorDefaultBrush}"/>
+            <Border x:Name="LinearThumb" Width="12" Height="12" CornerRadius="6"
+                    HorizontalAlignment="Center" VerticalAlignment="Top"
+                    Background="{ThemeResource AccentFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource SaltCardBackgroundBrush}" BorderThickness="2"/>
+          </Grid>
+        </Border>
+
+        <!-- Style 2: Camera Zoom Wheel (Bottom Semi-Circular Curved Arc Dial) -->
+        <Grid x:Name="CameraDialHost"
+              HorizontalAlignment="Center" VerticalAlignment="Bottom"
+              Width="340" Height="222" Visibility="Collapsed">
+          <!-- High-contrast Frosted Readout Pill floating above the 12-o'clock needle -->
+          <Border x:Name="DialReadoutPill"
+                  HorizontalAlignment="Center" VerticalAlignment="Top"
+                  Margin="0,2,0,0" Padding="14,5" CornerRadius="16"
+                  Background="{ThemeResource SaltCardBackgroundBrush}"
+                  BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                  BorderThickness="1.2"
+                  Translation="0,0,16"
+                  IsHitTestVisible="False">
+            <Border.Shadow>
+              <ThemeShadow/>
+            </Border.Shadow>
+            <StackPanel HorizontalAlignment="Center" Spacing="1">
+              <TextBlock x:Name="DialPrimaryText" FontSize="19" FontWeight="Bold"
+                         Foreground="{ThemeResource AccentFillColorDefaultBrush}"
+                         HorizontalAlignment="Center"/>
+              <TextBlock x:Name="DialSecondaryText" FontSize="11"
+                         Foreground="{ThemeResource RadixSecondaryTextBrush}"
+                         HorizontalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+
+          <!-- Tight hit-target ONLY over the bottom curved dome so areas above/beside stay click-through -->
+          <Border x:Name="CameraDialHitArea" Width="340" Height="156"
+                  VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                  Background="Transparent"
+                  PointerPressed="Dial_PointerPressed"
+                  PointerMoved="Dial_PointerMoved"
+                  PointerReleased="Dial_PointerReleased"
+                  PointerCanceled="Dial_PointerCanceled"
+                  PointerCaptureLost="Dial_PointerCaptureLost"
+                  PointerWheelChanged="Fab_PointerWheelChanged">
+            <!-- Curved Semi-Circular Camera Dome + Rotating Radial Ticks + Landmarks -->
+            <Canvas x:Name="CameraDialCanvas" Width="340" Height="156" IsHitTestVisible="False">
+              <Canvas.Clip>
+                <RectangleGeometry Rect="0,0,340,156"/>
+              </Canvas.Clip>
+            </Canvas>
+          </Border>
+        </Grid>
+      </Grid>
+    </Popup>
+  </Grid>
+</UserControl>

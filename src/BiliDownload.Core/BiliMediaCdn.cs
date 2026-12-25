@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 
 namespace BiliDownload.Core;
@@ -5,9 +6,23 @@ namespace BiliDownload.Core;
 internal static class BiliMediaCdn
 {
     internal const int MaxRedirects = 5;
+    private const long SlowHostPenaltyMs = 5L * 60 * 1000;
+    private static readonly ConcurrentDictionary<string, long> SlowHosts = new(StringComparer.Ordinal);
 
     private static readonly string[] MirrorHosts =
         ["upos-sz-mirrorcos.bilivideo.com", "upos-sz-mirrorali.bilivideo.com", "upos-sz-mirrorhw.bilivideo.com"];
+
+    internal static void ReportSlowHost(Uri uri) => SlowHosts[Host(uri)] = Environment.TickCount64 + SlowHostPenaltyMs;
+
+    internal static bool IsSlowHost(string host)
+    {
+        if (!SlowHosts.TryGetValue(host, out var until)) return false;
+        if (Environment.TickCount64 <= until) return true;
+        SlowHosts.TryRemove(host, out _);
+        return false;
+    }
+
+    internal static void ClearSlowHosts() => SlowHosts.Clear();
 
     internal static IReadOnlyList<Uri> Prioritize(string primary, IEnumerable<string> backups)
     {
@@ -24,7 +39,7 @@ internal static class BiliMediaCdn
         {
             if (!existingHosts.Contains(mirror)) candidates.Add(WithAuthority(origin, mirror));
         }
-        return candidates;
+        return candidates.OrderBy(uri => IsSlowHost(Host(uri)) ? 1 : 0).ToList();
     }
 
     internal static bool IsRedirect(HttpStatusCode status) => (int)status is 301 or 302 or 303 or 307 or 308;
@@ -64,16 +79,17 @@ internal static class BiliMediaCdn
     private static int Priority(Uri uri)
     {
         var host = Host(uri);
+        var penalty = IsSlowHost(host) ? 10 : 0;
         if (uri.Port != 443 || uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 ||
             host.Contains("mcdn", StringComparison.Ordinal) || host == "szbdyd.com" ||
             host.EndsWith(".szbdyd.com", StringComparison.Ordinal) || host.StartsWith("pcdn.", StringComparison.Ordinal) ||
-            host.Contains(".pcdn.", StringComparison.Ordinal)) return 3;
+            host.Contains(".pcdn.", StringComparison.Ordinal)) return 3 + penalty;
 
         var bilivideo = IsBiliVideo(host);
         var akamai = host.EndsWith(".akamaized.net", StringComparison.Ordinal);
         if ((bilivideo || akamai) && host.StartsWith("upos-", StringComparison.Ordinal) ||
-            bilivideo && host.StartsWith("cn-", StringComparison.Ordinal)) return 0;
-        return bilivideo || akamai || host.EndsWith(".hdslb.com", StringComparison.Ordinal) ? 1 : 2;
+            bilivideo && host.StartsWith("cn-", StringComparison.Ordinal)) return 0 + penalty;
+        return (bilivideo || akamai || host.EndsWith(".hdslb.com", StringComparison.Ordinal) ? 1 : 2) + penalty;
     }
 }
 

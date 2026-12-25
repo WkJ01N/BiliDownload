@@ -86,26 +86,39 @@
 
     <Border x:Name="BatchBar" Grid.Row="3" Style="{StaticResource SaltSubCardStyle}" Visibility="Collapsed" Padding="14,10" Margin="0,0,0,12">
       <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-        <TextBlock x:Name="SelectedCountText" Text="已选 0 项" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
         <Button x:Name="SelectAllButton" Content="全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectAll_Click"/>
         <Button x:Name="SelectNoneButton" Content="取消全选" Style="{StaticResource SaltCompactButtonStyle}" Click="SelectNone_Click"/>
-        <Button x:Name="BatchCopyButton" Content="复制文件" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchCopy_Click"/>
+        <Button x:Name="BatchCopyButton" Style="{StaticResource SaltCompactButtonStyle}" Click="BatchCopy_Click" AutomationProperties.Name="复制文件">
+          <TextBlock x:Name="BatchCopyLabel" Text="复制文件"/>
+        </Button>
         <Button x:Name="BatchRemoveButton" Content="批量删除" Style="{StaticResource SaltDangerCompactButtonStyle}" Click="BatchRemove_Click"/>
         <Button Content="完成" Style="{StaticResource SaltPillAccentCompactButtonStyle}" Click="BatchExit_Click"/>
       </controls:SaltWrapPanel>
     </Border>
 
     <!-- Empty State Card -->
-    <Border x:Name="Empty" Grid.Row="4" Style="{StaticResource SaltCardStyle}" VerticalAlignment="Top">
-      <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="16,28">
-        <Border Width="56" Height="56" CornerRadius="28" Background="{ThemeResource SaltAccentSoftBackgroundBrush}" HorizontalAlignment="Center">
-          <FontIcon Glyph="&#xE896;" FontSize="24" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
-        </Border>
-        <TextBlock x:Name="EmptyTitle" Text="暂无下载任务" Style="{StaticResource SaltCardTitleStyle}" HorizontalAlignment="Center"/>
-        <TextBlock x:Name="EmptySubtitle" Text="未完成的下载任务会显示在这里，完成后自动归入「已完成」" Style="{StaticResource SaltCaptionStyle}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
-        <Button x:Name="EmptyAction" Content="去解析链接" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Center" Margin="0,6,0,0" Click="EmptyAction_Click"/>
-      </StackPanel>
-    </Border>
+    <StackPanel x:Name="Empty" Grid.Row="4" Spacing="12" VerticalAlignment="Top">
+      <Border Style="{StaticResource SaltCardStyle}">
+        <StackPanel Spacing="12" HorizontalAlignment="Center" Padding="16,28">
+          <Border Width="56" Height="56" CornerRadius="28" Background="{ThemeResource SaltAccentSoftBackgroundBrush}" HorizontalAlignment="Center">
+            <FontIcon Glyph="&#xE896;" FontSize="24" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+          </Border>
+          <TextBlock x:Name="EmptyTitle" Text="暂无下载任务" Style="{StaticResource SaltCardTitleStyle}" HorizontalAlignment="Center"/>
+          <TextBlock x:Name="EmptySubtitle" Text="未完成的下载任务会显示在这里，完成后自动归入「已完成」" Style="{StaticResource SaltCaptionStyle}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
+          <Button x:Name="EmptyAction" Content="去解析链接" Style="{StaticResource SaltPillAccentButtonStyle}" HorizontalAlignment="Center" Margin="0,6,0,0" Click="EmptyAction_Click"/>
+        </StackPanel>
+      </Border>
+      <Button x:Name="QueueEmptyTipsButton" Visibility="Collapsed" Click="QueueTips_Click"
+              HorizontalAlignment="Center" Background="Transparent" BorderThickness="0" Padding="14,8" CornerRadius="10"
+              AutomationProperties.Name="切换实用小贴士与颜文字">
+        <StackPanel x:Name="QueueEmptyTipsContent" HorizontalAlignment="Center" Spacing="3">
+          <TextBlock x:Name="QueueEmptyTipText" Style="{StaticResource SaltCaptionStyle}"
+                     Opacity="0.74" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+          <TextBlock x:Name="QueueEmptyKaomojiText" Style="{StaticResource SaltCaptionStyle}"
+                     Opacity="0.82" HorizontalAlignment="Center" TextAlignment="Center"/>
+        </StackPanel>
+      </Button>
+    </StackPanel>
 
     <ListView x:Name="Tasks" Grid.Row="4" Padding="0,0,0,18" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Tasks_ItemClick"
               ContainerContentChanging="TaskContainer_Changing" HorizontalContentAlignment="Stretch">
@@ -166,9 +179,12 @@
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Border Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
+                      <Border CornerRadius="8" Padding="7,1.5" VerticalAlignment="Center"
+                              Background="{x:Bind PlatformBadgeBackground, Mode=OneWay}"
+                              BorderBrush="{x:Bind PlatformBadgeBorderBrush, Mode=OneWay}"
+                              BorderThickness="{x:Bind PlatformBadgeBorderThickness, Mode=OneWay}">
                         <TextBlock Text="{x:Bind PlatformLabel, Mode=OneWay}" FontSize="10.5" FontWeight="SemiBold"
-                                   Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+                                   Foreground="{x:Bind PlatformBadgeForeground, Mode=OneWay}"/>
                       </Border>
                       <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center"
                               Visibility="{x:Bind FormatBadgeVisibility, Mode=OneWay}">
@@ -177,6 +193,11 @@
                       </Border>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                      <TextBlock Text="{x:Bind FileSizeText, Mode=OneWay}" FontSize="11.5" FontWeight="Medium"
+                                 Foreground="{ThemeResource RadixSecondaryTextBrush}" VerticalAlignment="Center"
+                                 TextDecorations="{x:Bind FileSizeDecorations, Mode=OneWay}"
+                                 Opacity="{x:Bind FileSizeOpacity, Mode=OneWay}"
+                                 Visibility="{x:Bind FileSizeVisibility, Mode=OneWay}"/>
                       <Border CornerRadius="8" Padding="8,1.5" Background="{x:Bind StateBadgeBackground, Mode=OneWay}">
                         <TextBlock Text="{x:Bind StateLabel, Mode=OneWay}" FontSize="11" FontWeight="SemiBold"
                                    Foreground="{x:Bind StateBadgeForeground, Mode=OneWay}"/>
@@ -194,16 +215,17 @@
                              Style="{StaticResource SaltCaptionStyle}" MaxLines="1" TextTrimming="CharacterEllipsis"/>
                   <TextBlock Text="{x:Bind FileName, Mode=OneWay}" Visibility="{x:Bind FileNameVisibility, Mode=OneWay}"
                              Style="{StaticResource SaltCaptionStyle}" MaxLines="1" TextTrimming="CharacterEllipsis"/>
-                  <Border Style="{StaticResource SaltPillBadgeStyle}" Padding="7,1.5" HorizontalAlignment="Left"
-                          Visibility="{x:Bind MissingFileVisibility, Mode=OneWay}">
-                    <TextBlock Text="文件已移动或删除" FontSize="11" TextWrapping="Wrap"
-                               Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
-                  </Border>
                 </StackPanel>
               </Grid>
 
-              <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Maximum="100" Height="5" CornerRadius="3"
-                           Visibility="{x:Bind ProgressVisibility, Mode=OneWay}"/>
+              <Grid Height="5" CornerRadius="3" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}">
+                <ProgressBar Value="{x:Bind Stage1Progress, Mode=OneWay}" Maximum="100" Height="5" CornerRadius="3"
+                             Foreground="{x:Bind Stage1Foreground, Mode=OneWay}"/>
+                <ProgressBar Value="{x:Bind Stage2Progress, Mode=OneWay}" Maximum="100" Height="5" CornerRadius="3"
+                             Background="Transparent"
+                             Foreground="{x:Bind Stage2Foreground, Mode=OneWay}"
+                             Visibility="{x:Bind Stage2Visibility, Mode=OneWay}"/>
+              </Grid>
               <controls:SaltWrapPanel HorizontalSpacing="12" VerticalSpacing="3"
                                       Visibility="{x:Bind MessageVisibility, Mode=OneWay}">
                 <TextBlock Text="{x:Bind Message, Mode=OneWay}" FontSize="12"
@@ -310,6 +332,14 @@
                   </StackPanel>
                 </Button>
 
+                <Button Tag="{x:Bind}" Visibility="{x:Bind PostBurnDanmakuVisibility, Mode=OneWay}" Click="PostBurnDanmaku_Click"
+                        Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="合成弹幕">
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <FontIcon Glyph="&#xE90A;" FontSize="12"/>
+                    <TextBlock Text="合成弹幕"/>
+                  </StackPanel>
+                </Button>
+
                 <Button Tag="{x:Bind}" Click="RedownloadOther_Click"
                         Style="{StaticResource SaltCompactButtonStyle}" AutomationProperties.Name="其他格式">
                   <StackPanel Orientation="Horizontal" Spacing="5">
@@ -330,12 +360,39 @@
           </Border>
         </DataTemplate>
       </ListView.ItemTemplate>
+      <ListView.Footer>
+        <StackPanel HorizontalAlignment="Center" Padding="0,8,0,18">
+          <StackPanel x:Name="QueueListTipsFooter" Visibility="Collapsed" HorizontalAlignment="Center">
+            <Button Click="QueueTips_Click"
+                    Background="Transparent" BorderThickness="0" Padding="14,8" CornerRadius="10"
+                    AutomationProperties.Name="切换实用小贴士与颜文字">
+              <StackPanel x:Name="QueueListTipsContent" HorizontalAlignment="Center" Spacing="3">
+                <TextBlock x:Name="QueueListTipText" Style="{StaticResource SaltCaptionStyle}"
+                           Opacity="0.74" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock x:Name="QueueListKaomojiText" Style="{StaticResource SaltCaptionStyle}"
+                           Opacity="0.82" HorizontalAlignment="Center" TextAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </StackPanel>
+          <StackPanel x:Name="CompletedCompanionFooter" Visibility="Collapsed" HorizontalAlignment="Center">
+            <Button x:Name="CompletedCompanionButton" Click="CompletedCompanion_Click"
+                    Background="Transparent" BorderThickness="0" Padding="14,8" CornerRadius="10"
+                    AutomationProperties.Name="切换陪伴颜文字">
+              <StackPanel HorizontalAlignment="Center" Spacing="3">
+                <TextBlock x:Name="CompletedCompanionCountText" Style="{StaticResource SaltCaptionStyle}"
+                           Opacity="0.72" HorizontalAlignment="Center" TextAlignment="Center"/>
+                <TextBlock x:Name="CompletedCompanionKaomojiText" Style="{StaticResource SaltCaptionStyle}"
+                           Opacity="0.82" HorizontalAlignment="Center" TextAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+      </ListView.Footer>
     </ListView>
-    <Button x:Name="QueueScrollTopButton" Grid.Row="4" Visibility="Collapsed" Style="{StaticResource SaltTonalButtonStyle}"
-            Width="46" Height="46" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="23"
-            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,14"
-            AutomationProperties.Name="回到顶部" ToolTipService.ToolTip="回到顶部" Click="ScrollTop_Click">
-      <FontIcon Glyph="&#xE70E;" FontSize="18"/>
-    </Button>
+    <controls:ScrollProgressFab x:Name="QueueScrollTopButton" Grid.Row="4" Visibility="Collapsed"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,14"
+                                ScrollToTopRequested="ScrollTop_Requested"
+                                ScrubProgressChanged="QueueScroll_ScrubProgressChanged"
+                                ScrubbingChanged="QueueScroll_ScrubbingChanged"/>
   </Grid>
 </Page>

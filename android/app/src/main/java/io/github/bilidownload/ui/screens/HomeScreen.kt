@@ -6,9 +6,11 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -18,9 +20,14 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -35,19 +42,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.bilidownload.*
 import io.github.bilidownload.R
 import io.github.bilidownload.ui.components.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -62,6 +77,7 @@ private enum class HomeHeroActionMode { Parse, Search, SearchDetails }
 private data class HomeHeroActionState(
     val mode: HomeHeroActionMode,
     val loading: Boolean,
+    val showBusyVisual: Boolean,
     val canSubmit: Boolean,
     val showRestoreInput: Boolean,
 )
@@ -113,7 +129,15 @@ internal fun HomeScreen(
     parsedInput: String?,
     quickFabEnabled: Boolean,
     quickFabPosition: String,
+    scrubberStyle: QuickScrubberStyle,
+    scrubberKeepOpen: Boolean = true,
     showQuickClose: Boolean,
+    isLinkParsing: Boolean,
+    isQuickBusy: Boolean,
+    autoDownloadArmed: Boolean,
+    quickFabPulseTrigger: Int,
+    guideExpanded: Boolean,
+    onToggleGuideExpanded: () -> Unit,
     onInputChange: (String) -> Unit,
     search: HomeSearchContent,
     onToggleSearch: (Boolean) -> Unit,
@@ -158,18 +182,24 @@ internal fun HomeScreen(
     onRefreshParse: () -> Unit = {},
     onLoadMore: () -> Unit,
     onParse: () -> Unit,
+    onCancelParse: () -> Unit,
     onImportLinkFile: () -> Unit,
     importingLinkFile: Boolean,
     remainingImportedLinks: Int,
     onParseImportedBatch: () -> Unit,
     onPaste: () -> Unit,
-    onQuickPaste: () -> Unit,
+    onQuickFabClick: () -> Unit,
+    onCancelAutoDownload: () -> Unit,
     onSelectAll: () -> Unit,
     onSelectNone: () -> Unit,
     onCloseResults: () -> Unit,
     onToggleItem: (String, Boolean) -> Unit,
     onRenameItem: (MediaItem, String) -> Unit,
     onDownloadSelected: () -> Unit,
+    includeDanmaku: Boolean = false,
+    includeBvidIntro: Boolean = true,
+    onIncludeDanmakuChange: (Boolean) -> Unit = {},
+    onIncludeBvidIntroChange: (Boolean) -> Unit = {},
 ) {
     var toolboxOpen by remember(isActive) { mutableStateOf(false) }
     val sortedMedia = remember(media, mode) {
@@ -189,6 +219,60 @@ internal fun HomeScreen(
             input.trim() == parsedInput?.trim() -> HomeQuickFabStep.Download
         else -> HomeQuickFabStep.Parse
     }
+    var showLinkParsingVisual by remember { mutableStateOf(false) }
+    LaunchedEffect(isLinkParsing) {
+        if (!isLinkParsing) {
+            showLinkParsingVisual = false
+        } else {
+            delay(HomeQuickPipeline.VISUAL_BUSY_GRACE_MS)
+            showLinkParsingVisual = true
+        }
+    }
+    var showSearchBusyVisual by remember { mutableStateOf(false) }
+    val isSearchLoading = search.active && loading
+    LaunchedEffect(isSearchLoading) {
+        if (!isSearchLoading) {
+            showSearchBusyVisual = false
+        } else {
+            delay(HomeQuickPipeline.VISUAL_BUSY_GRACE_MS)
+            showSearchBusyVisual = true
+        }
+    }
+    var showFabSpinnerVisual by remember { mutableStateOf(false) }
+    LaunchedEffect(isQuickBusy) {
+        if (!isQuickBusy) {
+            showFabSpinnerVisual = false
+        } else {
+            delay(HomeQuickPipeline.VISUAL_BUSY_GRACE_MS)
+            showFabSpinnerVisual = true
+        }
+    }
+    var showAutoDownloadCancelVisual by remember { mutableStateOf(false) }
+    LaunchedEffect(autoDownloadArmed) {
+        if (!autoDownloadArmed) {
+            showAutoDownloadCancelVisual = false
+        } else if (HomeQuickPipeline.shouldShowCancelQueuedImmediately(showFabSpinnerVisual)) {
+            showAutoDownloadCancelVisual = true
+        } else {
+            delay(HomeQuickPipeline.BUFFERED_SECONDARY_GRACE_MS)
+            showAutoDownloadCancelVisual = true
+        }
+    }
+    val secondaryFabMode = HomeQuickPipeline.resolveSecondaryFabMode(
+        autoDownloadArmed = autoDownloadArmed,
+        showAutoDownloadCancelVisual = showAutoDownloadCancelVisual,
+        showQuickClose = showQuickClose,
+        isBusy = isQuickBusy,
+    )
+    val fabEnabledOnHome = isActive && quickFabEnabled && !search.active
+    val haptics = LocalAppHaptics.current
+    val homeScope = rememberCoroutineScope()
+    val awayFromTopOnHome by rememberScrollAwayFromTop(listState = listState, thresholdIndex = 3)
+    val homeScrollProgress by rememberLazyListScrollProgress(
+        listState = listState,
+        headerCount = 3,
+        resetKey = listOf(search.active, sortedMedia.size),
+    )
 
     if (isActive && toolboxOpen) {
         HomeToolboxSheet(
@@ -225,7 +309,8 @@ internal fun HomeScreen(
                     search.expandedTitle != null -> HomeHeroActionMode.SearchDetails
                     else -> HomeHeroActionMode.Search
                 },
-                loading = loading,
+                loading = if (search.active) loading else isLinkParsing,
+                showBusyVisual = if (search.active) showSearchBusyVisual else showLinkParsingVisual,
                 canSubmit = !search.active || input.isNotBlank(),
                 showRestoreInput = currentShowRestore,
             )
@@ -257,6 +342,7 @@ internal fun HomeScreen(
             if (remainingImportedLinks > 0) {
                 SideEffect { lastRemainingCount = remainingImportedLinks }
             }
+            Column(modifier = Modifier.fillMaxWidth()) {
             SaltCard {
                 Column(modifier = Modifier.padding(top = 16.dp)) {
                     SaltSegmentedControl(
@@ -378,18 +464,53 @@ internal fun HomeScreen(
                                         )
                                     },
                                     second = { modifier ->
+                                        val salt = saltColors()
+                                        val showCancelAction = isCurrent && showLinkParsingVisual
+                                        val cancelContainerColor by animateColorAsState(
+                                            targetValue = if (showCancelAction) salt.errorBg else MaterialTheme.colorScheme.secondaryContainer,
+                                            animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                            label = "pasteCancelContainer",
+                                        )
+                                        val cancelContentColor by animateColorAsState(
+                                            targetValue = if (showCancelAction) salt.error else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                            label = "pasteCancelContent",
+                                        )
                                         SaltTonalButton(
-                                            onClick = { if (!latestSearchActive) onPaste() },
+                                            onClick = {
+                                                if (!latestSearchActive) {
+                                                    if (isLinkParsing) onCancelParse() else onPaste()
+                                                }
+                                            },
                                             modifier = modifier.heightIn(min = 48.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = cancelContainerColor,
+                                                contentColor = cancelContentColor,
+                                            ),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                         ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_paste),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("粘贴")
+                                            AnimatedContent(
+                                                targetState = showCancelAction,
+                                                transitionSpec = {
+                                                    (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                                                        scaleIn(tween(160, easing = FastOutSlowInEasing), initialScale = 0.90f))
+                                                        .togetherWith(
+                                                            fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                                                                scaleOut(tween(110, easing = FastOutSlowInEasing), targetScale = 0.90f),
+                                                        )
+                                                },
+                                                label = "pasteOrCancelLabel",
+                                            ) { cancelling ->
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        painter = painterResource(if (cancelling) R.drawable.ic_clear else R.drawable.ic_paste),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(if (cancelling) "取消解析" else "粘贴")
+                                                }
+                                            }
                                         }
                                     },
                                 )
@@ -431,23 +552,91 @@ internal fun HomeScreen(
                     }
                 }
             }
-        }
-
-        if (!search.active && media.isEmpty() && !hasMorePages) {
-            item(key = "home_guide", contentType = "guide") {
-                SaltCard(modifier = Modifier.animateItem()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+            AnimatedVisibility(
+                visible = !search.active && media.isEmpty() && !hasMorePages,
+                enter = expandVertically(HomeExpandSpec) + fadeIn(tween(180, delayMillis = 30)),
+                exit = fadeOut(tween(100)) + shrinkVertically(tween(180, delayMillis = 65, easing = FastOutSlowInEasing)),
+            ) {
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (guideExpanded) 90f else 0f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+                    label = "guideChevronRotation",
+                )
+                val headerInteraction = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = headerInteraction,
+                                indication = null,
+                            ) {
+                                haptics.perform(AppHapticKind.SubtleTick)
+                                onToggleGuideExpanded()
+                            }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("使用步骤", style = MaterialTheme.typography.titleMedium)
-                        GuideStep("01", "多平台导入", "粘贴链接、短链、BV/av 号或通过系统分享直接导入")
-                        SaltInsetDivider(Modifier.padding(vertical = 2.dp))
-                        GuideStep("02", "音画与格式", "自由勾选条目，支持视频画质、原音/MP3 导出与动图格式切换")
-                        SaltInsetDivider(Modifier.padding(vertical = 2.dp))
-                        GuideStep("03", "高速下载与分享", "后台下载混流并自动写入音乐标签与封面，完成后一键分享")
+                        Text(
+                            text = "使用步骤",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AnimatedContent(
+                                targetState = guideExpanded,
+                                transitionSpec = {
+                                    val dir = if (targetState) 1 else -1
+                                    (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                                        slideInVertically(tween(160, easing = FastOutSlowInEasing)) { dir * it / 2 })
+                                        .togetherWith(
+                                            fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                                                slideOutVertically(tween(110, easing = FastOutSlowInEasing)) { -dir * it / 2 },
+                                        )
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "guideToggleLabel",
+                            ) { expanded ->
+                                Text(
+                                    text = if (expanded) "收起" else "展开",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = if (guideExpanded) "收起使用步骤" else "展开使用步骤",
+                                modifier = Modifier.size(16.dp).rotate(chevronRotation),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = guideExpanded,
+                        enter = HomeHeroExpand,
+                        exit = HomeHeroShrink,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            GuideStep("01", "多平台导入", "粘贴链接、短链、BV/av 号或通过系统分享直接导入")
+                            SaltInsetDivider(Modifier.padding(vertical = 1.dp))
+                            GuideStep("02", "音画与格式", "自由勾选条目，支持视频画质、原音/MP3 导出与动图格式切换")
+                            SaltInsetDivider(Modifier.padding(vertical = 1.dp))
+                            GuideStep("03", "高速下载与分享", "后台下载混流并自动写入音乐标签与封面，完成后一键分享")
+                        }
                     }
                 }
+            }
             }
         }
 
@@ -570,27 +759,112 @@ internal fun HomeScreen(
                             onNeteaseQualitySelect = onNeteaseQualitySelect,
                         )
 
-                        val estimateText = remember(media, selected, mode, mp3, bitrate, sizes, sizeLoading, audioCache.size, trackIds, neteaseQuality) {
-                            if (sizeLoading) {
-                                "正在估算选中内容的大小…"
-                            } else {
-                                val total = MediaSize.selectedLabel(media, selected) {
-                                    if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
-                                }
-                                "选中 ${selected.size} 项 · $total"
+                        val hasBiliVideo = remember(media, selected, mode) {
+                            !search.active && media.any { item ->
+                                item.cid > 0 && !item.usesBridge && item.netease == null && videoMode(item)
                             }
                         }
-                        Text(
-                            text = estimateText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        AnimatedVisibility(
+                            visible = hasBiliVideo,
+                            enter = HomeHeroExpand,
+                            exit = HomeHeroShrink,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HomeOptionToggleBox(
+                                    label = "附带 B 站弹幕",
+                                    checked = includeDanmaku,
+                                    onClick = {
+                                        haptics.perform(AppHapticKind.Toggle)
+                                        onIncludeDanmakuChange(!includeDanmaku)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HomeOptionToggleBox(
+                                    label = "原视频 BV 号",
+                                    checked = includeBvidIntro,
+                                    onClick = {
+                                        haptics.perform(AppHapticKind.Toggle)
+                                        onIncludeBvidIntroChange(!includeBvidIntro)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
 
+                        val estimateText = remember(media, selected, mode, mp3, bitrate, sizes, sizeLoading, audioCache.size, trackIds, neteaseQuality) {
+                            if (sizeLoading) {
+                                "正在估算大小…"
+                            } else {
+                                MediaSize.selectedLabel(media, selected) {
+                                    if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
+                                }
+                            }
+                        }
+                        val estimateAlpha by animateFloatAsState(
+                            targetValue = if (selected.isNotEmpty() || sizeLoading) 1f else 0.56f,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            label = "homeEstimateAlpha",
+                        )
+                        AnimatedContent(
+                            targetState = estimateText,
+                            modifier = Modifier.fillMaxWidth(),
+                            transitionSpec = {
+                                (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(tween(170, easing = FastOutSlowInEasing)) { it / 3 })
+                                    .togetherWith(
+                                        fadeOut(tween(115, easing = FastOutSlowInEasing)) +
+                                            slideOutVertically(tween(115, easing = FastOutSlowInEasing)) { -it / 3 },
+                                    )
+                                    .using(SizeTransform(clip = false))
+                            },
+                            contentAlignment = Alignment.Center,
+                            label = "homeEstimateText",
+                        ) { text ->
+                            Text(
+                                text = text,
+                                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = estimateAlpha },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                            )
+                        }
+
+                        val colors = MaterialTheme.colorScheme
+                        val downloadBtnContainer by animateColorAsState(
+                            targetValue = if (canDownload) colors.primary else colors.onSurface.copy(alpha = 0.12f),
+                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                            label = "homeDownloadBtnContainer",
+                        )
+                        val downloadBtnContent by animateColorAsState(
+                            targetValue = if (canDownload) colors.onPrimary else colors.onSurface.copy(alpha = 0.38f),
+                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                            label = "homeDownloadBtnContent",
+                        )
+                        val downloadBtnScale by animateFloatAsState(
+                            targetValue = if (canDownload) 1f else 0.985f,
+                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+                            label = "homeDownloadBtnScale",
+                        )
                         SaltButton(
                             enabled = canDownload,
                             onClick = onDownloadSelected,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = downloadBtnScale
+                                    scaleY = downloadBtnScale
+                                },
                             shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = downloadBtnContainer,
+                                contentColor = downloadBtnContent,
+                                disabledContainerColor = downloadBtnContainer,
+                                disabledContentColor = downloadBtnContent,
+                            ),
                             contentPadding = PaddingValues(vertical = 12.dp),
                         ) {
                             Icon(
@@ -599,7 +873,26 @@ internal fun HomeScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("下载选中内容 (${selected.size})", fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("下载选中内容 (", fontWeight = FontWeight.SemiBold)
+                                AnimatedContent(
+                                    targetState = selected.size,
+                                    transitionSpec = {
+                                        val dir = if (targetState >= initialState) 1 else -1
+                                        (slideInVertically(tween(170, easing = FastOutSlowInEasing)) { dir * it * 2 / 3 } +
+                                            fadeIn(tween(150, easing = FastOutSlowInEasing)))
+                                            .togetherWith(
+                                                slideOutVertically(tween(125, easing = FastOutSlowInEasing)) { -dir * it * 2 / 3 } +
+                                                    fadeOut(tween(110, easing = FastOutSlowInEasing)),
+                                            )
+                                            .using(SizeTransform(clip = false))
+                                    },
+                                    label = "homeDownloadBtnCount",
+                                ) { count ->
+                                    Text(count.toString(), fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(")", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -657,7 +950,7 @@ internal fun HomeScreen(
                                         .padding(8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    SaltStatusBadge(platformLabel, BadgeTone.Accent)
+                                    SaltPlatformBadge(platformLabel)
                                     SaltStatusBadge(kindLabel, BadgeTone.Neutral)
                                 }
                             }
@@ -666,7 +959,7 @@ internal fun HomeScreen(
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                SaltStatusBadge(platformLabel, BadgeTone.Accent)
+                                SaltPlatformBadge(platformLabel)
                                 SaltStatusBadge(kindLabel, BadgeTone.Neutral)
                             }
                         }
@@ -854,8 +1147,26 @@ internal fun HomeScreen(
                     modifier = Modifier.fillMaxWidth().animateItem(),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (loading) "加载中…" else if (search.active) "加载更多" else "加载更多视频")
+                    AnimatedContent(
+                        targetState = if (loading) "加载中…" else if (search.active) "加载更多" else "加载更多视频",
+                        transitionSpec = {
+                            fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(110, easing = FastOutSlowInEasing))
+                        },
+                        label = "homeLoadMoreLabel",
+                    ) { label ->
+                        Text(label)
+                    }
                 }
+            }
+        }
+        item(key = "home_footer", contentType = "footer") {
+            AnimatedVisibility(
+                visible = !search.active,
+                enter = fadeIn(tween(180, delayMillis = 60, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(65, easing = FastOutSlowInEasing)),
+            ) {
+                HomeCheersFooter()
             }
         }
     }
@@ -870,20 +1181,60 @@ internal fun HomeScreen(
         )
         HomeQuickAction(
             listState = listState,
-            enabled = isActive && quickFabEnabled && !search.active,
+            enabled = fabEnabledOnHome,
             position = quickFabPosition,
             step = quickStep,
-            loading = loading,
-            showQuickClose = showQuickClose,
+            showParsingVisual = showFabSpinnerVisual,
+            keepVisible = isQuickBusy || autoDownloadArmed,
+            autoDownloadArmed = autoDownloadArmed,
+            pulseTrigger = quickFabPulseTrigger,
+            secondaryMode = secondaryFabMode,
+            onCancelQueuedDownload = onCancelAutoDownload,
             onCloseResults = onCloseResults,
-            onClick = quickAction@{
-                if (loading) return@quickAction
-                when (quickStep) {
-                    HomeQuickFabStep.Paste -> onQuickPaste()
-                    HomeQuickFabStep.Parse -> onParse()
-                    HomeQuickFabStep.Download -> onDownloadSelected()
+            onClick = onQuickFabClick,
+        )
+        val showHomeScrollFab = isActive && sortedMedia.size >= 4 && awayFromTopOnHome
+        val homeScrollBottomOffset by animateDpAsState(
+            targetValue = when {
+                !fabEnabledOnHome -> 0.dp
+                secondaryFabMode != HomeSecondaryFabMode.None -> 120.dp
+                else -> 66.dp
+            },
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 440f),
+            label = "homeScrollFabOffset",
+        )
+        SaltScrollProgressFab(
+            visible = showHomeScrollFab,
+            position = quickFabPosition,
+            progress = homeScrollProgress,
+            scrubberStyle = scrubberStyle,
+            keepOpen = scrubberKeepOpen,
+            enableQuickScrub = sortedMedia.size >= 5,
+            indicatorForProgress = { p ->
+                if (sortedMedia.isEmpty()) null
+                else {
+                    val idx = ScrollScrubberMath.progressToDataIndex(p, sortedMedia.size)
+                    val target = sortedMedia[idx]
+                    ScrollScrubIndicator(
+                        primary = ScrollScrubberMath.formatTitleInitial(target.title),
+                        secondary = "${idx + 1} / ${sortedMedia.size}",
+                    )
                 }
             },
+            landmarksProvider = {
+                ScrollScrubberMath.sampleDialLandmarks(sortedMedia.size) { idx ->
+                    ScrollScrubberMath.formatTitleInitial(sortedMedia[idx].title) to "#${idx + 1}"
+                }
+            },
+            isListScrolling = listState.isScrollInProgress,
+            onScrollToTop = { homeScope.launch { smoothScrollToTop(listState) } },
+            onScrubToProgress = { p ->
+                if (sortedMedia.isNotEmpty()) {
+                    val dataIdx = ScrollScrubberMath.progressToDataIndex(p, sortedMedia.size)
+                    homeScope.launch { listState.scrollToItem(3 + dataIdx) }
+                }
+            },
+            bottomExtraOffset = homeScrollBottomOffset,
         )
     }
 }
@@ -943,18 +1294,29 @@ private fun HomeResultOptions(
     val showBitrate = mp3 && showAudioFormat
     if (!showModeMenu && primaryOption == null && neteaseVariants.isEmpty()) return
 
+    var lastPrimaryOption by remember { mutableStateOf(primaryOption) }
+    if (primaryOption != null) {
+        SideEffect { lastPrimaryOption = primaryOption }
+    }
+    val showPrimary = primaryOption != null
+    val primaryFraction by animateFloatAsState(
+        targetValue = if (showPrimary) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.90f, stiffness = 440f),
+        label = "homePrimaryOptionFraction",
+    )
+
     val modeMenu: @Composable (Modifier) -> Unit = { modifier ->
         ChoiceMenu("内容", listOf("按链接类型", "视频", "音频"), mode, modifier = modifier, active = isActive, choose = onModeChange)
     }
-    val primaryMenu: @Composable (Modifier) -> Unit = { modifier ->
+    val primaryMenu: @Composable (Modifier, HomePrimaryResultOption?) -> Unit = { modifier, displayOption ->
         AnimatedContent(
-            targetState = primaryOption,
+            targetState = displayOption,
             modifier = modifier,
             transitionSpec = { heroModeTransition() },
             contentKey = { it?.javaClass ?: Unit },
             label = "homePrimaryResultOption",
         ) { option ->
-            val active = isActive && option?.javaClass == primaryOption?.javaClass
+            val active = isActive && showPrimary && option?.javaClass == primaryOption?.javaClass
             when (option) {
                 is HomePrimaryResultOption.Quality -> HomeResultQualityMenu(
                     label = "画质",
@@ -972,19 +1334,50 @@ private fun HomeResultOptions(
 
     val useLargeText = LocalDensity.current.fontScale >= 1.30f
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val showPrimarySideBySide = showModeMenu && primaryOption != null && maxWidth >= 260.dp && !useLargeText
-        val hasPrimaryRow = showModeMenu || primaryOption != null
+        val containerWidth = maxWidth
+        val canSideBySide = showModeMenu && containerWidth >= 260.dp && !useLargeText
+        val hasPrimaryRow = showModeMenu || showPrimary
         Column {
-            if (showPrimarySideBySide) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    modeMenu(Modifier.weight(1f))
-                    primaryMenu(Modifier.weight(1f))
+            if (canSideBySide) {
+                val p = primaryFraction.coerceIn(0f, 1f)
+                val gap = 8.dp * p
+                val halfWidth = ((containerWidth - 8.dp) / 2f).coerceAtLeast(0.dp)
+                val rightWidth = halfWidth * p
+                val leftWidth = (containerWidth - rightWidth - gap).coerceAtLeast(0.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    modeMenu(Modifier.width(leftWidth))
+                    if (gap > 0.2.dp) Spacer(Modifier.width(gap))
+                    if (rightWidth > 0.5.dp && (primaryOption ?: lastPrimaryOption) != null) {
+                        val rightAlpha = (p * p * (3f - 2f * p)).coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .width(rightWidth)
+                                .clipToBounds()
+                                .graphicsLayer {
+                                    alpha = rightAlpha
+                                    val s = 0.92f + 0.08f * p
+                                    scaleX = s
+                                    scaleY = s
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                },
+                        ) {
+                            primaryMenu(Modifier.requiredWidth(halfWidth), primaryOption ?: lastPrimaryOption)
+                        }
+                    }
                 }
             } else {
                 if (showModeMenu) modeMenu(Modifier.fillMaxWidth())
-                if (primaryOption != null) {
-                    if (showModeMenu) Spacer(Modifier.height(8.dp))
-                    primaryMenu(Modifier.fillMaxWidth())
+                AnimatedVisibility(
+                    visible = showPrimary,
+                    enter = HomeHeroExpand,
+                    exit = HomeHeroShrink,
+                ) {
+                    Box(Modifier.padding(top = if (showModeMenu) 8.dp else 0.dp)) {
+                        primaryMenu(Modifier.fillMaxWidth(), primaryOption ?: lastPrimaryOption)
+                    }
                 }
             }
 
@@ -1059,8 +1452,12 @@ private fun HomeQuickAction(
     enabled: Boolean,
     position: String,
     step: HomeQuickFabStep,
-    loading: Boolean,
-    showQuickClose: Boolean,
+    showParsingVisual: Boolean,
+    keepVisible: Boolean,
+    autoDownloadArmed: Boolean,
+    pulseTrigger: Int,
+    secondaryMode: HomeSecondaryFabMode,
+    onCancelQueuedDownload: () -> Unit,
     onCloseResults: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1083,25 +1480,107 @@ private fun HomeQuickAction(
             }
     }
 
-    val visible = enabled && visibleWhileScrolling
+    val visible = enabled && (visibleWhileScrolling || keepVisible)
     SaltBottomFloatingAction(visible = visible, position = position) {
         Column(
             modifier = if (visible) Modifier else Modifier.clearAndSetSemantics { },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SaltQuickCloseFab(
-                visible = showQuickClose,
-                enabled = visible && !loading,
-                onClick = onCloseResults,
+            SaltHomeSecondaryFab(
+                mode = secondaryMode,
+                enabled = visible,
+                onCancelQueuedDownload = onCancelQueuedDownload,
+                onCloseResults = onCloseResults,
             )
             SaltQuickActionFab(
                 step = step,
-                loading = loading,
+                showParsingVisual = showParsingVisual,
+                autoDownloadArmed = autoDownloadArmed,
+                pulseTrigger = pulseTrigger,
                 onClick = onClick,
                 enabled = visible,
             )
         }
+    }
+}
+
+@Composable
+private fun HomeOptionToggleBox(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val salt = saltColors()
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> salt.subCard.copy(alpha = 0.65f)
+            checked -> colors.primary.copy(alpha = if (salt.isDark) 0.22f else 0.13f)
+            else -> salt.subCard
+        },
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "homeOptToggleBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> salt.subtleBorder.copy(alpha = 0.55f)
+            checked -> colors.primary.copy(alpha = 0.72f)
+            else -> salt.subtleBorder
+        },
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "homeOptToggleBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+            checked -> colors.primary
+            else -> colors.onSurfaceVariant
+        },
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "homeOptToggleFg",
+    )
+    SaltOutlinedButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 38.dp),
+        enabled = enabled,
+        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = containerColor,
+            disabledContentColor = contentColor,
+        ),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HomeCheersFooter() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = PageFooters.HOME_CHEERS_TEXT,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -1201,7 +1680,7 @@ private fun HomeHeroSubmitButton(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
         AnimatedContent(
-            targetState = state.loading,
+            targetState = state.showBusyVisual,
             transitionSpec = {
                 (fadeIn(tween(150)) + scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f)))
                     .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.90f, animationSpec = tween(100)))

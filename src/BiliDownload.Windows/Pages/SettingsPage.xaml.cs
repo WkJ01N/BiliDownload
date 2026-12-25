@@ -15,6 +15,8 @@ public sealed partial class SettingsPage : Page
     private CancellationTokenSource? biliValidation;
     private CancellationTokenSource? neteaseValidation;
     private CancellationTokenSource? danmakuCapabilityCheck;
+    private CancellationTokenSource? appUpdateCheck;
+    private AppUpdateCheckResult? lastAppUpdateResult;
     private string selectedAccent = "Pink";
     private string selectedTheme = "Default";
     private string selectedDensity = "Standard";
@@ -36,7 +38,7 @@ public sealed partial class SettingsPage : Page
         settingsPanels = [PanelGeneral, PanelAppearance, PanelAccounts, PanelStorage, PanelComponents];
         settingDescriptions = settingsPanels.Select(panel => FindSettingDescriptions(panel).ToArray()).ToArray();
         var settings = App.Services.Settings;
-        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.4"}";
+        VersionLabel.Text = $"BiliDownload  Windows {typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.5"}";
         NamingVariables.ItemsSource = FileNaming.Variables.Select(variable => new NamingVariable(variable switch
         {
             "name" => "默认名称",
@@ -82,6 +84,7 @@ public sealed partial class SettingsPage : Page
         ActualThemeChanged += (_, _) => RefreshTheme();
         Unloaded += (_, _) =>
         {
+            App.Services.Queue.RecycleBinChanged -= OnSettingsRecycleBinChanged;
             pageLifetime?.Cancel();
             pageLifetime?.Dispose();
             pageLifetime = null;
@@ -89,9 +92,12 @@ public sealed partial class SettingsPage : Page
             componentDownload?.Cancel();
             noticeCts?.Cancel();
             danmakuCapabilityCheck?.Cancel();
+            appUpdateCheck?.Cancel();
         };
         Loaded += async (_, _) =>
         {
+            App.Services.Queue.RecycleBinChanged += OnSettingsRecycleBinChanged;
+            RefreshRecycleBinSummary();
             pageLifetime = new();
             var token = pageLifetime.Token;
             AccountLoginButton.IsEnabled = true;
@@ -158,6 +164,119 @@ public sealed partial class SettingsPage : Page
     }
 
     private void CategorySegment_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCategoryTabs(animate: false);
+
+    private void OnSettingsRecycleBinChanged() => DispatcherQueue.TryEnqueue(RefreshRecycleBinSummary);
+
+    private void RefreshRecycleBinSummary()
+    {
+        if (RecycleBinSummaryText == null) return;
+        var count = App.Services.Queue.RecycleBinSnapshot().Count;
+        var policy = RecycleBinPolicy.AutoDeleteLabel(App.Services.Settings.RecycleBinAutoDeleteDays);
+        RecycleBinSummaryText.Text = count > 0 ? $"当前 {count} 条记录 · {policy}" : $"暂无记录 · {policy}";
+    }
+
+    private void OpenRecycleBin_Click(object sender, RoutedEventArgs e) => App.Main.OpenRecycleBin();
+
+    private async void CheckAppUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (appUpdateCheck != null) return;
+        var currentVersion = typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "0.5.5";
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(pageLifetime?.Token ?? CancellationToken.None);
+        appUpdateCheck = cts;
+        CheckAppUpdateButton.IsEnabled = false;
+        AppUpdateProgress.IsActive = true;
+        AppUpdateProgress.Visibility = Visibility.Visible;
+        AppUpdateStatusText.Text = "正在检查 GitHub 最新版本…";
+        OpenAppUpdateButton.Visibility = Visibility.Collapsed;
+        UiMotion.SetVisibilityAnimated(AppUpdateStatusRow, true, offsetY: -4, revealMs: 180, hideMs: 120);
+        try
+        {
+            var result = await AppUpdateChecker.CheckAsync(currentVersion, () => App.Services.Settings.EffectiveNetwork, cts.Token);
+            if (!IsActivePage(cts.Token)) return;
+            lastAppUpdateResult = result;
+            if (result.Status == AppUpdateStatus.UpdateAvailable)
+            {
+                AppUpdateStatusText.Text = $"发现新版本 v{result.Latest.Version}（当前 v{result.CurrentVersion}）";
+                OpenAppUpdateButton.Visibility = Visibility.Visible;
+                await ShowAppUpdateDialogAsync(result);
+            }
+            else
+            {
+                AppUpdateStatusText.Text = $"当前已是最新版本（v{result.CurrentVersion}）。";
+                OpenAppUpdateButton.Visibility = Visibility.Collapsed;
+                Show($"当前已是最新版本（v{result.CurrentVersion}）。", InfoBarSeverity.Success);
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!IsActivePage(cts.Token)) return;
+            var msg = ex is BiliException ? ex.Message : "检查更新失败，请检查网络或代理设置后重试。";
+            AppUpdateStatusText.Text = msg;
+            OpenAppUpdateButton.Visibility = Visibility.Collapsed;
+            Show(msg, InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            if (ReferenceEquals(appUpdateCheck, cts)) appUpdateCheck = null;
+            CheckAppUpdateButton.IsEnabled = true;
+            AppUpdateProgress.IsActive = false;
+            AppUpdateProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async void OpenAppUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (lastAppUpdateResult is { Status: AppUpdateStatus.UpdateAvailable } result)
+            await ShowAppUpdateDialogAsync(result);
+    }
+
+    private Task ShowAppUpdateDialogAsync(AppUpdateCheckResult result) =>
+        !IsLoaded || XamlRoot is not { } root ? Task.CompletedTask : ShowAppUpdateDialogAsync(root, result);
+
+    internal static async Task ShowAppUpdateDialogAsync(XamlRoot root, AppUpdateCheckResult result)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"当前版本 v{result.CurrentVersion} → 最新版本 v{result.Latest.Version}",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        var notesText = string.IsNullOrWhiteSpace(result.Latest.Notes)
+            ? "暂无更新说明，可前往 GitHub Release 页面查看详情。"
+            : result.Latest.Notes;
+        panel.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 280,
+            Content = new TextBlock
+            {
+                Text = notesText,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+            },
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = $"发现新版本 v{result.Latest.Version}",
+            Content = panel,
+            PrimaryButtonText = "前往下载",
+            SecondaryButtonText = result.Latest.DownloadUrl != result.Latest.ReleaseUrl ? "查看发布页" : "",
+            CloseButtonText = "稍后再说",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        var outcome = await DialogCoordinator.ShowAsync(dialog);
+        var url = outcome switch
+        {
+            ContentDialogResult.Primary => result.Latest.DownloadUrl,
+            ContentDialogResult.Secondary => result.Latest.ReleaseUrl,
+            _ => null,
+        };
+        if (url != null && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            await Windows.System.Launcher.LaunchUriAsync(uri);
+        }
+    }
 
     private void UpdateCategoryTabs(bool animate, bool updatePill = true)
     {
@@ -387,15 +506,18 @@ public sealed partial class SettingsPage : Page
         danmakuCapabilityCheck?.Cancel();
         SetSettingRowVisibility(BiliDanmakuComponentButton, false);
         var format = App.Services.Settings.BiliDanmaku;
+        var hasNativeGpu = WindowsGpuDanmakuBurner.IsAvailable;
         var hint = format switch
         {
-            BiliDanmakuFormat.EmbedMkv => "需要完整版 FFmpeg。保留原画质，可在支持 ASS 的播放器中开关弹幕。",
-            BiliDanmakuFormat.BurnMp4 => "需要完整版 FFmpeg。烧录需重新编码，耗时较长。",
+            BiliDanmakuFormat.EmbedMkv => "需要完整版 FFmpeg。无损封装 MKV 弹幕轨，可在 PotPlayer / MPV / VLC 中开关弹幕。",
+            BiliDanmakuFormat.BurnMp4 when hasNativeGpu =>
+                "使用 Windows 原生 D3D11 + Direct2D GPU 管线烧录弹幕（无需完整版 FFmpeg、支持彩色 Emoji、自动拉取全片分段弹幕），冷门编码自动回退 FFmpeg。",
+            BiliDanmakuFormat.BurnMp4 => "当前设备未检测到可用硬件管线，烧录需完整版 FFmpeg。",
             _ => "",
         };
         if (hint.Length > 0) BiliDanmakuHint.Text = hint;
         SetSettingRowVisibility(BiliDanmakuHint, hint.Length > 0);
-        if (hint.Length == 0) return;
+        if (hint.Length == 0 || (format == BiliDanmakuFormat.BurnMp4 && hasNativeGpu)) return;
 
         using var check = new CancellationTokenSource();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(check.Token);
@@ -415,6 +537,318 @@ public sealed partial class SettingsPage : Page
             SetSettingRowVisibility(BiliDanmakuComponentButton, true);
     }
 
+    private void SyncDanmakuStyleControls(DanmakuStyleSettings style)
+    {
+        if (DanmakuOpacitySlider == null) return;
+        var n = style.Normalize();
+        DanmakuOpacitySlider.Value = Math.Round(n.Opacity * 100);
+        DanmakuFontScaleSlider.Value = Math.Round(n.FontScale, 2);
+        DanmakuDurationSlider.Value = Math.Round(n.ScrollDurationSec, 1);
+        DanmakuOutlineSlider.Value = Math.Round(n.OutlineWidth, 1);
+        DanmakuWeightSlider.Value = n.MinWeight;
+        DanmakuBoldCheck.IsChecked = n.Bold;
+        DanmakuMergeDupCheck.IsChecked = n.MergeDuplicates;
+        DanmakuBvidIntroCheck.IsChecked = n.ShowSourceBvidIntro;
+        DanmakuAreaBox.SelectedValue = n.DisplayAreaRatio switch
+        {
+            <= 0.37f => "0.25",
+            <= 0.62f => "0.5",
+            <= 0.87f => "0.75",
+            _ => "1.0",
+        };
+        UpdateDanmakuStyleLabelsAndPreview(n);
+    }
+
+    private DanmakuStyleSettings ReadDanmakuStyleFromControls()
+    {
+        var area = DanmakuAreaBox.SelectedValue is string s && float.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out var a) ? a : 0.75f;
+        return new DanmakuStyleSettings(
+            Opacity: (float)(DanmakuOpacitySlider.Value / 100.0),
+            FontScale: (float)DanmakuFontScaleSlider.Value,
+            DisplayAreaRatio: area,
+            ScrollDurationSec: (float)DanmakuDurationSlider.Value,
+            OutlineWidth: (float)DanmakuOutlineSlider.Value,
+            Bold: DanmakuBoldCheck.IsChecked != false,
+            MergeDuplicates: DanmakuMergeDupCheck.IsChecked != false,
+            MinWeight: (int)Math.Round(DanmakuWeightSlider.Value),
+            ShowSourceBvidIntro: DanmakuBvidIntroCheck.IsChecked != false).Normalize();
+    }
+
+    private CancellationTokenSource? sliderAnimCts;
+
+    private void ApplySliderPrecisionSteps(bool precise)
+    {
+        if (DanmakuOpacitySlider == null) return;
+        DanmakuOpacitySlider.StepFrequency = precise ? 1.0 : 5.0;
+        DanmakuFontScaleSlider.StepFrequency = precise ? 0.01 : 0.05;
+        DanmakuDurationSlider.StepFrequency = precise ? 0.1 : 0.5;
+        DanmakuOutlineSlider.StepFrequency = precise ? 0.1 : 0.5;
+        DanmakuWeightSlider.StepFrequency = 1.0;
+    }
+
+    private void UpdateDanmakuStyleLabelsAndPreview(DanmakuStyleSettings n)
+    {
+        DanmakuOpacityValueBtn.Content = $"{(int)Math.Round(n.Opacity * 100)}%";
+        DanmakuFontScaleValueBtn.Content = $"{n.FontScale:0.00}x";
+        DanmakuDurationValueBtn.Content = $"{n.ScrollDurationSec:0.0} 秒";
+        DanmakuOutlineValueBtn.Content = $"{n.OutlineWidth:0.0} px";
+        DanmakuWeightValueBtn.Content = n.MinWeight <= 0 ? "关闭" : $"≥ {n.MinWeight}";
+        DanmakuStyleSummaryText.Text = $"不透明度 {(int)Math.Round(n.Opacity * 100)}%  字号 {n.FontScale:0.0}x  区域 {(int)Math.Round(n.DisplayAreaRatio * 100)}%";
+        RenderDanmakuPreview(n);
+    }
+
+    private void RenderDanmakuPreview(DanmakuStyleSettings style)
+    {
+        if (DanmakuPreviewCanvas == null) return;
+        DanmakuPreviewCanvas.Children.Clear();
+        const double cw = 330.0;
+        const double ch = 186.0;
+        if (style.DisplayAreaRatio < 0.99f)
+        {
+            var yLine = ch * style.DisplayAreaRatio;
+            DanmakuPreviewCanvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = 0, Y1 = yLine, X2 = cw, Y2 = yLine,
+                Stroke = ResolveThemeBrush("AccentFillColorDefaultBrush"),
+                StrokeThickness = 1.2,
+                StrokeDashArray = [4, 3],
+                Opacity = 0.55,
+            });
+        }
+        var samples = DanmakuLayoutEngine.SamplePreviewComments();
+        var previewSource = DanmakuLayoutEngine.WithSourceBvidIntro(samples, DanmakuLayoutEngine.SamplePreviewBvid, style);
+        var placed = DanmakuLayoutEngine.Layout(previewSource, 640, 360, style);
+        var basePlacedCount = placed.Count(p => p.Text != $"原视频：{DanmakuLayoutEngine.SamplePreviewBvid}");
+        if (DanmakuPreviewCountText != null)
+            DanmakuPreviewCountText.Text = $"实时预览 16:9  {basePlacedCount}/{samples.Count} 条";
+        const double scaleX = cw / 640.0;
+        const double scaleY = ch / 360.0;
+        var scale = Math.Min(scaleX, scaleY);
+        foreach (var item in placed)
+        {
+            var x = item.IsFixed
+                ? item.StartX * scaleX
+                : ((item.CurrentX(2600) + 640f) % 640f - item.WidthPx * 0.25f) * scaleX;
+            var y = item.TopY * scaleY;
+            var fs = Math.Max(9.0, item.FontPx * scale);
+            var a = (byte)Math.Clamp((int)Math.Round(item.Opacity * 255), 0, 255);
+            var textX = x;
+
+            if (item.IsHighLike)
+            {
+                var iconSize = fs * 0.92;
+                var iconPath = new Microsoft.UI.Xaml.Shapes.Path
+                {
+                    Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(
+                        typeof(Geometry),
+                        "M2,11 H6.4 V21 H2 Z M8.2,11.4 L12.2,4 Q13.2,2.2 14.9,3 Q16.1,3.8 15.4,6.2 L14.5,9.2 H19.6 Q22.1,9.2 21.7,11.8 L20.5,18.8 Q20.1,21.2 17.6,21.2 H9.4 Q8.2,21.2 8.2,19.8 Z"),
+                    Width = iconSize,
+                    Height = iconSize,
+                    Stretch = Stretch.Uniform,
+                    Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(a, 0xFF, 0xD1, 0x5C)),
+                    Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(a * 0.92), 0, 0, 0)),
+                    StrokeThickness = Math.Max(0.8, item.OutlinePx * scale * 0.8),
+                };
+                Canvas.SetLeft(iconPath, x);
+                Canvas.SetTop(iconPath, y + fs * 0.10);
+                DanmakuPreviewCanvas.Children.Add(iconPath);
+                textX = x + DanmakuLayoutEngine.HighLikeIconAdvancePx((float)fs);
+            }
+
+            Brush mainBrush;
+            if (item.IsVipGradual)
+            {
+                var grad = new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0.5),
+                    EndPoint = new Windows.Foundation.Point(1, 0.5),
+                };
+                grad.GradientStops.Add(new GradientStop { Offset = 0.0, Color = Windows.UI.Color.FromArgb(a, 0xFB, 0x72, 0x99) });
+                grad.GradientStops.Add(new GradientStop { Offset = 0.55, Color = Windows.UI.Color.FromArgb(a, 0xFF, 0x98, 0xB9) });
+                grad.GradientStops.Add(new GradientStop { Offset = 1.0, Color = Windows.UI.Color.FromArgb(a, 0xFF, 0xB8, 0x70) });
+                mainBrush = grad;
+            }
+            else
+            {
+                var r = (byte)((item.RgbColor >> 16) & 0xFF);
+                var g = (byte)((item.RgbColor >> 8) & 0xFF);
+                var b = (byte)(item.RgbColor & 0xFF);
+                mainBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(a, r, g, b));
+            }
+
+            var shadowBlock = new TextBlock
+            {
+                Text = item.Text,
+                FontSize = fs,
+                FontWeight = item.Bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(a * 0.9), 0, 0, 0)),
+            };
+            Canvas.SetLeft(shadowBlock, textX + Math.Max(1.0, item.OutlinePx * 0.6));
+            Canvas.SetTop(shadowBlock, y + Math.Max(1.0, item.OutlinePx * 0.6));
+            DanmakuPreviewCanvas.Children.Add(shadowBlock);
+
+            var mainBlock = new TextBlock
+            {
+                Text = item.Text,
+                FontSize = fs,
+                FontWeight = item.Bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
+                Foreground = mainBrush,
+            };
+            Canvas.SetLeft(mainBlock, textX);
+            Canvas.SetTop(mainBlock, y);
+            DanmakuPreviewCanvas.Children.Add(mainBlock);
+        }
+    }
+
+    private async Task AnimateDanmakuSlidersToAsync(DanmakuStyleSettings target)
+    {
+        sliderAnimCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        sliderAnimCts = cts;
+        var ct = cts.Token;
+
+        var startOp = DanmakuOpacitySlider.Value;
+        var startFs = DanmakuFontScaleSlider.Value;
+        var startDur = DanmakuDurationSlider.Value;
+        var startOut = DanmakuOutlineSlider.Value;
+        var startW = DanmakuWeightSlider.Value;
+
+        var endOp = Math.Round(target.Opacity * 100);
+        var endFs = Math.Round(target.FontScale, 2);
+        var endDur = Math.Round(target.ScrollDurationSec, 1);
+        var endOut = Math.Round(target.OutlineWidth, 1);
+        var endW = (double)target.MinWeight;
+
+        const int steps = 10;
+        try
+        {
+            for (var i = 1; i <= steps; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var p = i / (double)steps;
+                var ease = 1.0 - Math.Pow(1.0 - p, 3.0);
+                syncingControls = true;
+                try
+                {
+                    DanmakuOpacitySlider.Value = startOp + (endOp - startOp) * ease;
+                    DanmakuFontScaleSlider.Value = startFs + (endFs - startFs) * ease;
+                    DanmakuDurationSlider.Value = startDur + (endDur - startDur) * ease;
+                    DanmakuOutlineSlider.Value = startOut + (endOut - startOut) * ease;
+                    DanmakuWeightSlider.Value = startW + (endW - startW) * ease;
+                }
+                finally { syncingControls = false; }
+                if (i < steps) await Task.Delay(14, ct);
+            }
+            syncingControls = true;
+            try { SyncDanmakuStyleControls(target); }
+            finally { syncingControls = false; }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async void DanmakuValuePill_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        var current = App.Services.Settings.EffectiveDanmakuStyle;
+        var (title, min, max, cur, decimals, unit) = tag switch
+        {
+            "Opacity" => ("调整不透明度", 25.0, 100.0, Math.Round(current.Opacity * 100.0), 0, "%"),
+            "FontScale" => ("调整字号缩放", 0.60, 1.50, Math.Round(current.FontScale, 2), 2, "x"),
+            "Duration" => ("调整滚动时长", 4.5, 13.0, Math.Round(current.ScrollDurationSec, 1), 1, "秒"),
+            "Outline" => ("调整描边粗细", 0.5, 3.0, Math.Round(current.OutlineWidth, 1), 1, "px"),
+            "Weight" => ("调整智能权重过滤", 0.0, 10.0, (double)current.MinWeight, 0, ""),
+            _ => ("", 0.0, 0.0, 0.0, 0, ""),
+        };
+        if (string.IsNullOrEmpty(title)) return;
+
+        var format = decimals == 0 ? "0" : "0." + new string('0', decimals);
+        var suffix = string.IsNullOrEmpty(unit) ? "" : " " + unit;
+        var rangeText = $"范围：{min.ToString(format, System.Globalization.CultureInfo.InvariantCulture)} – {max.ToString(format, System.Globalization.CultureInfo.InvariantCulture)}{suffix}";
+        var box = new TextBox
+        {
+            Text = cur.ToString(format, System.Globalization.CultureInfo.InvariantCulture),
+            PlaceholderText = rangeText,
+        };
+        box.SelectAll();
+        var err = new TextBlock
+        {
+            Foreground = ResolveThemeBrush("SystemFillColorCriticalBrush"),
+            FontSize = 12,
+            Visibility = Visibility.Collapsed,
+        };
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(new TextBlock { Text = rangeText, Opacity = 0.75, FontSize = 12.5 });
+        panel.Children.Add(box);
+        panel.Children.Add(err);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            Content = panel,
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        double parsed = cur;
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (!double.TryParse(box.Text.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val) ||
+                !double.IsFinite(val) || val < min - 0.0005 || val > max + 0.0005)
+            {
+                err.Text = $"请输入 {rangeText} 内的有效数值";
+                err.Visibility = Visibility.Visible;
+                args.Cancel = true;
+                return;
+            }
+            parsed = Math.Clamp(Math.Round(val, decimals), min, max);
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var next = tag switch
+        {
+            "Opacity" => current with { Opacity = (float)(parsed / 100.0) },
+            "FontScale" => current with { FontScale = (float)parsed },
+            "Duration" => current with { ScrollDurationSec = (float)parsed },
+            "Outline" => current with { OutlineWidth = (float)parsed },
+            "Weight" => current with { MinWeight = (int)Math.Round(parsed) },
+            _ => current,
+        };
+        next = next.Normalize();
+        PersistInstant(s => s with { DanmakuStyle = next });
+        await AnimateDanmakuSlidersToAsync(next);
+    }
+
+    private void DanmakuStyleSlider_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var next = ReadDanmakuStyleFromControls();
+        UpdateDanmakuStyleLabelsAndPreview(next);
+        PersistInstant(s => s with { DanmakuStyle = next });
+    }
+
+    private void DanmakuStyleBox_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var next = ReadDanmakuStyleFromControls();
+        UpdateDanmakuStyleLabelsAndPreview(next);
+        PersistInstant(s => s with { DanmakuStyle = next });
+    }
+
+    private void DanmakuStyleCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var next = ReadDanmakuStyleFromControls();
+        UpdateDanmakuStyleLabelsAndPreview(next);
+        PersistInstant(s => s with { DanmakuStyle = next });
+    }
+
+    private async void ResetDanmakuStyle_Click(object sender, RoutedEventArgs e)
+    {
+        PersistInstant(s => s with { DanmakuStyle = DanmakuStyleSettings.Default }, "已恢复默认弹幕样式");
+        await AnimateDanmakuSlidersToAsync(DanmakuStyleSettings.Default);
+    }
+
     private void BiliDanmakuComponent_Click(object sender, RoutedEventArgs e) => SelectFullFfmpeg();
 
     private void ConcurrentDownloads_Changed(object sender, SelectionChangedEventArgs e)
@@ -426,6 +860,80 @@ public sealed partial class SettingsPage : Page
 
         syncingControls = true;
         ConcurrentDownloadsBox.SelectedIndex = App.Services.Settings.ConcurrentDownloads - 1;
+        syncingControls = false;
+    }
+
+    private void DownloadThreads_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls || DownloadThreadsBox.SelectedValue is not string tag) return;
+        if (int.TryParse(tag, out var raw))
+        {
+            var threads = AppSettings.NormalizeDownloadThreads(raw);
+            if (threads != App.Services.Settings.DownloadThreadsPerTask)
+                PersistInstant(settings => settings with { DownloadThreadsPerTask = threads });
+        }
+        syncingControls = true;
+        DownloadThreadsBox.SelectedValue = App.Services.Settings.DownloadThreadsPerTask.ToString();
+        syncingControls = false;
+    }
+
+    private void QuickScrubberStyle_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls || QuickScrubberStyleBox.SelectedValue is not string tag) return;
+        var normalized = AppSettings.NormalizeQuickScrubberStyle(tag);
+        if (normalized != App.Services.Settings.QuickScrubberStyle)
+            PersistInstant(settings => settings with { QuickScrubberStyle = normalized });
+        syncingControls = true;
+        QuickScrubberStyleBox.SelectedValue = App.Services.Settings.QuickScrubberStyle;
+        syncingControls = false;
+    }
+
+    private void QuickScrubberKeepOpen_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var keepOpen = QuickScrubberKeepOpenSwitch.IsOn;
+        if (keepOpen != App.Services.Settings.QuickScrubberKeepOpen)
+            PersistInstant(settings => settings with { QuickScrubberKeepOpen = keepOpen });
+        syncingControls = true;
+        QuickScrubberKeepOpenSwitch.IsOn = App.Services.Settings.QuickScrubberKeepOpen;
+        syncingControls = false;
+    }
+
+    private void PreciseSliderStep_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var precise = PreciseSliderStepSwitch.IsOn;
+        if (precise != App.Services.Settings.PreciseSliderStep)
+            PersistInstant(settings => settings with { PreciseSliderStep = precise });
+        syncingControls = true;
+        PreciseSliderStepSwitch.IsOn = App.Services.Settings.PreciseSliderStep;
+        ApplySliderPrecisionSteps(App.Services.Settings.PreciseSliderStep);
+        syncingControls = false;
+    }
+
+    private void PerformancePreset_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || syncingControls || PerformancePresetBox.SelectedValue is not string tag) return;
+        var preset = tag is "Low" or "High" ? tag : "Balanced";
+        var softBlur = preset != "Low";
+        PersistInstant(settings => settings with { PerformancePreset = preset, ScrubberSoftBlur = softBlur });
+        syncingControls = true;
+        PerformancePresetBox.SelectedValue = App.Services.Settings.PerformancePreset;
+        ScrubberSoftBlurSwitch.IsOn = App.Services.Settings.ScrubberSoftBlur;
+        syncingControls = false;
+    }
+
+    private void ScrubberSoftBlur_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        var softBlur = ScrubberSoftBlurSwitch.IsOn;
+        var nextPreset = softBlur
+            ? (App.Services.Settings.PerformancePreset == "Low" ? "Balanced" : App.Services.Settings.PerformancePreset)
+            : "Low";
+        PersistInstant(settings => settings with { ScrubberSoftBlur = softBlur, PerformancePreset = nextPreset });
+        syncingControls = true;
+        ScrubberSoftBlurSwitch.IsOn = App.Services.Settings.ScrubberSoftBlur;
+        PerformancePresetBox.SelectedValue = App.Services.Settings.PerformancePreset;
         syncingControls = false;
     }
 
@@ -466,6 +974,7 @@ public sealed partial class SettingsPage : Page
     {
         var activeRing = ResolveThemeBrush("TextFillColorPrimaryBrush");
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var isCustom = ThemeAccentHelper.IsCustomKey(selectedAccent);
 
         CheckPink.Visibility = selectedAccent == "Pink" ? Visibility.Visible : Visibility.Collapsed;
         CheckBlue.Visibility = selectedAccent == "Blue" ? Visibility.Visible : Visibility.Collapsed;
@@ -476,7 +985,29 @@ public sealed partial class SettingsPage : Page
         AccentBlue.BorderBrush = selectedAccent == "Blue" ? activeRing : transparent;
         AccentJade.BorderBrush = selectedAccent == "Jade" ? activeRing : transparent;
         AccentAmber.BorderBrush = selectedAccent == "Amber" ? activeRing : transparent;
-        AccentLabel.Text = ThemeAccentHelper.Resolve(selectedAccent).Label;
+        AccentCustom.BorderBrush = isCustom ? activeRing : transparent;
+        if (ThemeAccentHelper.ParseCustomRgb(selectedAccent) is { } customColor)
+        {
+            AccentCustom.Background = new SolidColorBrush(customColor);
+            CheckCustom.Glyph = "\uE70F";
+            CheckCustom.Foreground = new SolidColorBrush(ThemeAccentHelper.ContrastOnColor(customColor));
+        }
+        else
+        {
+            var rainbow = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(1, 1),
+            };
+            rainbow.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0xFB, 0x72, 0x99), Offset = 0.0 });
+            rainbow.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0xE7, 0x9A, 0x3A), Offset = 0.33 });
+            rainbow.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x29, 0xA3, 0x83), Offset = 0.66 });
+            rainbow.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x00, 0x90, 0xFF), Offset = 1.0 });
+            AccentCustom.Background = rainbow;
+            CheckCustom.Glyph = "\uE790";
+            CheckCustom.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+        }
+        AccentLabel.Text = ThemeAccentHelper.DisplayLabel(selectedAccent);
     }
 
     internal void RefreshTheme()
@@ -493,6 +1024,37 @@ public sealed partial class SettingsPage : Page
         if (sender is not Button btn || btn.Tag is not string key) return;
         selectedAccent = ThemeAccentHelper.Resolve(key).Key;
         UiMotion.AnimateScalePulse(btn);
+        App.Main.PreviewAccent(selectedAccent);
+        PersistInstant(s => s with { AccentColor = selectedAccent });
+    }
+
+    private async void AccentCustom_Click(object sender, RoutedEventArgs e)
+    {
+        if (XamlRoot is not { } root) return;
+        var initialColor = ThemeAccentHelper.ParseCustomRgb(selectedAccent)
+            ?? ThemeAccentHelper.Resolve(selectedAccent).Swatch;
+        var picker = new ColorPicker
+        {
+            Color = initialColor,
+            ColorSpectrumShape = ColorSpectrumShape.Box,
+            IsMoreButtonVisible = false,
+            IsColorSliderVisible = true,
+            IsColorChannelTextInputVisible = false,
+            IsHexInputVisible = true,
+            IsAlphaEnabled = false,
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "自定义主题色",
+            Content = picker,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+        selectedAccent = ThemeAccentHelper.FormatCustomKey(picker.Color);
+        UiMotion.AnimateScalePulse(AccentCustom);
         App.Main.PreviewAccent(selectedAccent);
         PersistInstant(s => s with { AccentColor = selectedAccent });
     }

@@ -43,5 +43,10 @@ object MediaSize {
         val size = duration * (video.toDouble() + audio) / 8
         return if(size > 0 && size < Long.MAX_VALUE) kotlin.math.ceil(size).toLong() else null
     }
-    fun format(bytes: Long?): String = if(bytes == null || bytes <= 0) "大小未知" else if(bytes >= 1073741824) String.format(Locale.getDefault(), "约 %.2f GiB", bytes / 1073741824.0) else String.format(Locale.getDefault(), "约 %.1f MiB", bytes / 1048576.0)
+    fun format(bytes: Long?): String = when {
+        bytes == null || bytes <= 0 -> "大小未知"
+        bytes >= 1073741824L -> String.format(Locale.getDefault(), "%.2f GiB", bytes / 1073741824.0)
+        bytes >= 1048576L -> String.format(Locale.getDefault(), "%.1f MiB", bytes / 1048576.0)
+        else -> String.format(Locale.getDefault(), "%.0f KiB", (bytes / 1024.0).coerceAtLeast(1.0))
+    }
 }

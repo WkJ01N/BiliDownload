@@ -1,7 +1,17 @@
 package io.github.bilidownload
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,11 +95,21 @@ internal fun SaltOptionDropdownButton(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
         label = "choiceArrow",
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) colors.primary.copy(alpha = 0.55f) else salt.subtleBorder,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "choiceBorder",
+    )
+    val arrowTint by animateColorAsState(
+        targetValue = if (expanded) colors.primary else colors.onSurfaceVariant,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "choiceArrowTint",
+    )
     SaltOutlinedButton(
         onClick = onClick,
         modifier = modifier.width(IntrinsicSize.Max).heightIn(min = 38.dp),
         enabled = enabled,
-        border = BorderStroke(1.dp, if (expanded) colors.primary.copy(alpha = 0.55f) else salt.subtleBorder),
+        border = BorderStroke(1.dp, borderColor),
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = salt.subCard, disabledContainerColor = salt.subCard),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
@@ -107,14 +127,28 @@ internal fun SaltOptionDropdownButton(
                 overflow = TextOverflow.Ellipsis,
             )
             if (value.isNotEmpty()) {
-                Text(
-                    text = value,
+                AnimatedContent(
+                    targetState = value,
                     modifier = Modifier.weight(1f, fill = false),
-                    style = typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    transitionSpec = {
+                        (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(170, easing = FastOutSlowInEasing)) { it / 3 })
+                            .togetherWith(
+                                fadeOut(tween(110, easing = FastOutSlowInEasing)) +
+                                    slideOutVertically(tween(110, easing = FastOutSlowInEasing)) { -it / 3 },
+                            )
+                            .using(SizeTransform(clip = false))
+                    },
+                    label = "choiceValueText",
+                ) { shown ->
+                    Text(
+                        text = shown,
+                        style = typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Spacer(Modifier.width(4.dp))
@@ -122,7 +156,7 @@ internal fun SaltOptionDropdownButton(
             painter = painterResource(R.drawable.ic_chevron_right),
             contentDescription = null,
             modifier = Modifier.size(14.dp).rotate(arrowRotation),
-            tint = if (expanded) colors.primary else colors.onSurfaceVariant,
+            tint = arrowTint,
         )
     }
 }

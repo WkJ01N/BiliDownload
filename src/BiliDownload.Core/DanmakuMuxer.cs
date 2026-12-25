@@ -4,9 +4,25 @@ using System.Text.RegularExpressions;
 
 namespace BiliDownload.Core;
 
+public delegate Task NativeGpuDanmakuBurnDelegate(
+    string inputMp4,
+    string outputMp4,
+    IReadOnlyList<DanmakuComment> comments,
+    DanmakuStyleSettings style,
+    Func<double?, bool, Task>? progress,
+    CancellationToken ct);
+
 internal interface IDanmakuMuxer
 {
+    bool HasNativeGpuBurn => false;
     Task CheckCapabilitiesAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct);
+    Task<bool> TryNativeBurnAsync(
+        string mergedMp4,
+        string outputMp4,
+        IReadOnlyList<DanmakuComment> comments,
+        DanmakuStyleSettings style,
+        Func<double?, bool, Task>? progress,
+        CancellationToken ct) => Task.FromResult(false);
     Task MuxAsync(string ffmpeg, BiliDanmakuFormat format, IReadOnlyList<string> videos, string? audio,
         ReadOnlyMemory<byte> ass, string work, string output, Func<double?, bool, Task>? progress, CancellationToken ct);
 }
@@ -19,27 +35,50 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
     private static readonly string[] Encoders = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", SoftwareEncoder];
     private readonly Func<string, string, CancellationToken, Task<string?>> readCapabilities;
     private readonly RunFfmpeg run;
+    private readonly Func<bool>? nativeGpuAvailable;
+    private readonly NativeGpuDanmakuBurnDelegate? nativeGpuBurn;
 
     internal delegate Task RunFfmpeg(string executable, IReadOnlyList<string> args, string work,
         Func<string, Task>? onOutput, Action<string>? onDiagnostic, CancellationToken ct);
 
-    public DanmakuMuxer() : this(AudioExporter.ReadCapabilitiesAsync, async (executable, args, work, onOutput, onDiagnostic, ct) =>
-    {
-        await MediaDownloader.RunWithDiagnosticsAsync(executable, args, ct,
-            workingDirectory: work, onOutputLine: onOutput, onDiagnosticLine: onDiagnostic);
-    }) { }
+    public DanmakuMuxer(Func<bool>? nativeGpuAvailable = null, NativeGpuDanmakuBurnDelegate? nativeGpuBurn = null)
+        : this(AudioExporter.ReadCapabilitiesAsync, async (executable, args, work, onOutput, onDiagnostic, ct) =>
+        {
+            await MediaDownloader.RunWithDiagnosticsAsync(executable, args, ct,
+                workingDirectory: work, onOutputLine: onOutput, onDiagnosticLine: onDiagnostic);
+        }, nativeGpuAvailable, nativeGpuBurn) { }
 
-    internal DanmakuMuxer(Func<string, string, CancellationToken, Task<string?>> readCapabilities, RunFfmpeg run)
+    internal DanmakuMuxer(Func<string, string, CancellationToken, Task<string?>> readCapabilities, RunFfmpeg run,
+        Func<bool>? nativeGpuAvailable = null, NativeGpuDanmakuBurnDelegate? nativeGpuBurn = null)
     {
         this.readCapabilities = readCapabilities;
         this.run = run;
+        this.nativeGpuAvailable = nativeGpuAvailable;
+        this.nativeGpuBurn = nativeGpuBurn;
     }
+
+    public bool HasNativeGpuBurn => nativeGpuBurn != null && (nativeGpuAvailable?.Invoke() ?? true);
 
     public static async Task<bool> SupportsAsync(string executable, BiliDanmakuFormat format, CancellationToken ct = default) =>
         (await GetEncodersAsync(executable, format, AudioExporter.ReadCapabilitiesAsync, ct)).Length > 0;
 
     public Task CheckCapabilitiesAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct) =>
-        RequireEncodersAsync(ffmpeg, format, ct);
+        format == BiliDanmakuFormat.BurnMp4 && HasNativeGpuBurn
+            ? Task.CompletedTask
+            : RequireEncodersAsync(ffmpeg, format, ct);
+
+    public async Task<bool> TryNativeBurnAsync(
+        string mergedMp4,
+        string outputMp4,
+        IReadOnlyList<DanmakuComment> comments,
+        DanmakuStyleSettings style,
+        Func<double?, bool, Task>? progress,
+        CancellationToken ct)
+    {
+        if (!HasNativeGpuBurn || nativeGpuBurn == null || comments.Count == 0) return false;
+        await nativeGpuBurn(mergedMp4, outputMp4, comments, style, progress, ct).ConfigureAwait(false);
+        return File.Exists(outputMp4) && new FileInfo(outputMp4).Length > 0;
+    }
 
     private async Task<string[]> RequireEncodersAsync(string ffmpeg, BiliDanmakuFormat format, CancellationToken ct)
     {

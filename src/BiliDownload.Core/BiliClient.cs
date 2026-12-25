@@ -94,12 +94,16 @@ public sealed partial class BiliClient : IMediaService, IDisposable
         {
             var kind = code == -101 ? BiliErrorKind.LoginRequired : code is -412 or -352 or -509 ? BiliErrorKind.RequestRestricted : BiliErrorKind.Unknown;
             if (kind == BiliErrorKind.LoginRequired) ApplySessionResponse(generation, SessionState.Expired);
+            var rawMessage = root.Str("message", "暂时无法获取内容");
             throw new BiliException(code switch
             {
                 -101 => AuthRecovery.Message(kind, SessionState),
-                -404 or 62002 => "视频不存在或已被删除。",
+                -404 => "无法获取内容：啥都木有（链接不正确或视频已下架）",
+                62002 => "视频不可见或已下架，请检查链接是否正确。",
+                62004 => "视频正在审核中，暂时无法获取。",
                 -412 or -352 or -509 => AuthRecovery.Message(kind, SessionState),
-                _ => $"B 站返回错误 {code}：{root.Str("message", "暂时无法获取内容") }"
+                _ when rawMessage.Contains("啥都木有", StringComparison.Ordinal) => "无法获取内容：啥都木有（链接不正确或视频已下架）",
+                _ => $"B 站返回错误 {code}：{rawMessage}"
             }, kind, apiCode: code);
         }
         if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object) return data.Clone();

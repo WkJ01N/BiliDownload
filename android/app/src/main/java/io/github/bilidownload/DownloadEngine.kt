@@ -138,7 +138,7 @@ class DownloadEngine(private val context: Application) {
             var lastMessage: String? = null
             fun update(state: String = "Downloading", progress: Float? = null, message: String) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (state == "Downloading" && progress != null && message == lastMessage && now - lastProgressEmitMs < 250L) {
+                if (state == "Downloading" && progress != null && message == lastMessage && now - lastProgressEmitMs < 160L) {
                     return
                 }
                 lastMessage = message
@@ -146,9 +146,9 @@ class DownloadEngine(private val context: Application) {
                 BiliApplication.store.updateProgress(id, entry.runGeneration, state, progress, message)?.let(notifications::offer)
             }
             var publication: Publication? = null
-            fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput) {
+            fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput, fileSizeBytes: Long? = null) {
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
-                val result = BiliApplication.store.complete(entry, uri.toString(), finalName, output)
+                val result = BiliApplication.store.complete(entry, uri.toString(), finalName, output, fileSizeBytes)
                 publication = result
                 notifications.offer(result.entry)
             }
@@ -172,35 +172,37 @@ class DownloadEngine(private val context: Application) {
                         File(directory,"post.md").apply { writeText(document.markdown(files),Charsets.UTF_8) }
                     } else {
                         if(name.endsWith(".gif")) BiliApplication.audio.requireGif()
-                        val (source,_) = BiliApplication.youtube.fetch(entry, directory, transfer) { update(progress=it*.95f,message="正在下载 X 附件") }
+                        val (source,_) = BiliApplication.youtube.fetch(entry, directory, transfer) { update(progress=it.coerceIn(0f, 1f),message="正在下载 X 附件") }
                         transfer.finish()
                         when {
                             selection != null -> File(directory,"audio"+selection.extension).also { exportAudio(listOf(source),it,selection,entry.item) }
-                            name.endsWith(".gif") -> File(directory,"animation.gif").also { update("Merging", .96f,"正在转换 GIF"); BiliApplication.audio.convertGif(source,it) }
+                            name.endsWith(".gif") -> File(directory,"animation.gif").also { update("Merging", .20f,"正在转换 GIF"); BiliApplication.audio.convertGif(source,it) }
                             else -> source
                         }
                     }
                     currentCoroutineContext().ensureActive()
-                    publisher.publish(file, name, entry.mime, entry.xDestination, x) { complete(it, name) }
+                    val xSize = file.length().takeIf { it > 0L }
+                    publisher.publish(file, name, entry.mime, entry.xDestination, x) { complete(it, name, fileSizeBytes = xSize) }
                     return@coroutineScope
                 }
                 val song = entry.item.netease
                 if(song != null) {
                     val download = BiliApplication.netease.fetchSong(entry, entry.quality, directory, transfer) { fraction, message ->
-                        update(progress = fraction * .92f, message = message)
+                        update(progress = fraction.coerceIn(0f, 1f), message = message)
                     }
                     currentCoroutineContext().ensureActive()
                     var file = download.audio
                     var extension = download.extension
                     var mime = EncryptedAudio.mime(download.extension)
                     if(selection != null && selection.needsProcessor) {
-                        update("Merging", .95f, "处理音频")
+                        update("Merging", .15f, "处理音频")
                         val output = File(directory, "merged" + selection.extension)
-                        exportAudio(listOf(file), output, selection, entry.item)
+                        exportAudio(listOf(file), output, selection, entry.item) { p, m -> update("Merging", p, m) }
                         file = output
                         extension = selection.extension
                         mime = selection.mime
                     } else {
+                        update("Merging", .35f, "写入音频标签")
                         tagDecodedCopy(file) { copy ->
                             AudioTags.write(
                                 copy,
@@ -218,10 +220,11 @@ class DownloadEngine(private val context: Application) {
                     } else null
                     if (embedLyrics && lyrics != null) file = withEmbeddedLyrics(file, directory, lyrics)
                     val sidecar = lyrics?.takeIf { saveLyrics }?.let { MediaSidecar(SidecarFormat.Lyrics, it) }
-                    update("Merging", .99f, "保存音频")
+                    update("Merging", .95f, "保存音频")
+                    val neteaseSize = file.length().takeIf { it > 0L }
                     publisher.publish(file, filename, mime, null, null, sidecars = listOfNotNull(sidecar),
                         collectionDirectory = entry.collectionDirectory) { uri ->
-                        complete(uri, filename, resolvedOutput)
+                        complete(uri, filename, resolvedOutput, fileSizeBytes = neteaseSize)
                     }
                     return@coroutineScope
                 }
@@ -229,22 +232,77 @@ class DownloadEngine(private val context: Application) {
                 if (entry.item.usesBridge) {
                     val platform = entry.item.externalPlatform?.label ?: "YouTube"
                     val tracks = BiliApplication.youtube.fetch(entry, directory, transfer) { fraction ->
-                        update(progress = fraction * .95f, message = if (selection != null) "正在下载音轨" else "正在下载 $platform 视频")
+                        update(progress = fraction.coerceIn(0f, 1f), message = if (selection != null) "正在下载音轨" else "正在下载 $platform 视频")
                     }
                     videos = listOf(tracks.first); audio = tracks.second
                 } else for (attempt in 0..2) {
                     try {
                         val plan = if(selection != null) BiliApplication.api.audioPlan(entry.item, selection) else BiliApplication.api.plan(entry.item, entry.quality)
                         val parts = plan.video + listOfNotNull(plan.audio)
-                        val files = mutableListOf<File>()
-                        var precedingBytes = 0L
-                        for ((index, part) in parts.withIndex()) {
-                            val file = File(directory, Links.safeName(part.key) + ".part")
-                            transferPart(part, file, transfer, plan.variant.estimatedBytes?.minus(precedingBytes), index == parts.lastIndex) { fraction ->
-                                update(progress = (index + fraction) / parts.size * .95f, message = "正在下载  ${plan.variant.label}")
+                        val files = Array(parts.size) { index -> File(directory, Links.safeName(parts[index].key) + ".part") }
+                        val partReceived = LongArray(parts.size)
+                        val partTotal = LongArray(parts.size)
+                        val partFraction = FloatArray(parts.size)
+                        val progressLock = Any()
+                        val threadsPerTask = settings.value.downloadThreadsPerTask.coerceIn(1, 6)
+
+                        val plannedDanmakuFormat = if (selection == null && entry.item.cid > 0 && !entry.item.usesBridge) {
+                            entry.danmakuFormatOverride?.let(BiliDanmakuFormat::fromSetting)
+                                ?: BiliDanmakuFormat.fromSetting(preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null))
+                        } else BiliDanmakuFormat.Off
+                        val downloadCap = if (plannedDanmakuFormat != BiliDanmakuFormat.Off) 0.96f else 1.0f
+
+                        fun reportComposite() {
+                            val combined = synchronized(progressLock) {
+                                var sumRecv = 0L
+                                var sumTotal = 0L
+                                var allKnown = true
+                                for (k in parts.indices) {
+                                    sumRecv += partReceived[k]
+                                    if (partTotal[k] > 0L) sumTotal += partTotal[k] else allKnown = false
+                                }
+                                when {
+                                    allKnown && sumTotal > 0L -> (sumRecv.toFloat() / sumTotal).coerceIn(0f, 1f)
+                                    plan.variant.estimatedBytes != null && plan.variant.estimatedBytes > 0L && sumRecv > 0L ->
+                                        (sumRecv.toFloat() / maxOf(plan.variant.estimatedBytes, sumRecv)).coerceIn(0f, 0.99f)
+                                    else -> (partFraction.sum() / parts.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
                             }
-                            precedingBytes += file.length()
-                            files += file
+                            update(progress = combined * downloadCap, message = "正在下载  ${plan.variant.label}")
+                        }
+
+                        suspend fun downloadOnePart(index: Int) {
+                            val part = parts[index]
+                            val file = files[index]
+                            val partThreads = if (index < plan.video.size) threadsPerTask else minOf(threadsPerTask, 2)
+                            transferPart(
+                                part = part,
+                                file = file,
+                                transfer = transfer,
+                                estimatedBytes = plan.variant.estimatedBytes,
+                                lastPart = parts.size == 1 || index == parts.lastIndex,
+                                maxSegments = partThreads,
+                                onBytes = { recv, tot ->
+                                    synchronized(progressLock) {
+                                        partReceived[index] = recv
+                                        if (tot != null && tot > 0L) partTotal[index] = tot
+                                    }
+                                },
+                            ) { fraction ->
+                                synchronized(progressLock) { partFraction[index] = fraction.coerceIn(0f, 1f) }
+                                reportComposite()
+                            }
+                        }
+
+                        if (plan.video.size == 1 && plan.audio != null) {
+                            coroutineScope {
+                                val vJob = async(Dispatchers.IO) { downloadOnePart(0) }
+                                val aJob = async(Dispatchers.IO) { downloadOnePart(1) }
+                                vJob.await()
+                                aJob.await()
+                            }
+                        } else {
+                            for (index in parts.indices) downloadOnePart(index)
                         }
                         videos = files.take(plan.video.size); audio = if(plan.audio != null) files.last() else null
                         break
@@ -265,24 +323,59 @@ class DownloadEngine(private val context: Application) {
                 else Links.safeName("${entry.item.title} P${entry.item.index} ${entry.item.partTitle}") + " [${entry.item.id.replace(':', '-')}-${id.take(6)}].mp4"
                 currentCoroutineContext().ensureActive()
                 if (selection == null) {
-                    val format = BiliDanmakuFormat.fromSetting(
-                        preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null)
-                    ).androidFormat
-                    val sidecars = videoSidecars(entry.item, format)
-                    finishVideo(videos, audio, directory, filename,
+                    val format = entry.danmakuFormatOverride?.let(BiliDanmakuFormat::fromSetting)
+                        ?: BiliDanmakuFormat.fromSetting(
+                            preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null),
+                        )
+                    val baseDanmakuStyle = DanmakuStyleSettings.load(preferences)
+                    val danmakuStyle = entry.danmakuShowBvidIntroOverride?.let {
+                        baseDanmakuStyle.copy(showSourceBvidIntro = it)
+                    } ?: baseDanmakuStyle
+                    val isBiliVideo = entry.item.cid > 0 && !entry.item.usesBridge
+                    val wantBvidIntroOnly = isBiliVideo && format == BiliDanmakuFormat.Off &&
+                        entry.danmakuShowBvidIntroOverride == true && entry.item.bvid.isNotBlank()
+                    val rawBurnComments = if (isBiliVideo && format == BiliDanmakuFormat.BurnMp4) {
+                        update("Downloading", 0.96f, "正在拉取全片 B 站弹幕…")
+                        optional { BiliApplication.api.getDanmakuComments(entry.item) }
+                    } else null
+                    val burnComments = when {
+                        !rawBurnComments.isNullOrEmpty() ->
+                            DanmakuLayoutEngine.withSourceBvidIntro(rawBurnComments, entry.item.bvid, danmakuStyle)
+                        wantBvidIntroOnly ->
+                            DanmakuLayoutEngine.withSourceBvidIntro(emptyList(), entry.item.bvid, danmakuStyle.copy(showSourceBvidIntro = true))
+                        else -> null
+                    }
+                    val sidecars = videoSidecars(
+                        item = entry.item,
+                        format = if (!burnComments.isNullOrEmpty()) BiliDanmakuFormat.Off else format,
+                        style = danmakuStyle,
+                    )
+                    update("Downloading", 1.0f, "下载完成")
+                    finishVideo(
+                        videos = videos,
+                        audio = audio,
+                        work = directory,
+                        filename = filename,
                         sidecars = sidecars,
                         collectionDirectory = entry.collectionDirectory,
                         embedDanmaku = format == BiliDanmakuFormat.EmbedMkv,
-                        onSaved = { uri, actualName -> complete(uri, actualName) }) { message -> update("Merging", .96f, message) }
+                        burnDanmakuComments = burnComments?.takeIf { it.isNotEmpty() },
+                        danmakuStyle = danmakuStyle,
+                        onSaved = { uri, actualName, sizeBytes -> complete(uri, actualName, fileSizeBytes = sizeBytes) },
+                        onBurnProgress = { frac ->
+                            update("Merging", 0.08f + frac.coerceIn(0f, 1f) * 0.88f, "正在 GPU 硬件烧录弹幕 (${(frac * 100f).toInt().coerceIn(0, 100)}%)")
+                        },
+                    ) { stageFrac, message -> update("Merging", stageFrac, message) }
                 } else {
                     val output = File(directory, "merged" + selection.extension)
                     exportAudio(videos, output, selection, entry.item) { progress, message ->
                         update("Merging", progress, message)
                     }
-                    update("Merging", .99f, "保存音频")
+                    update("Merging", .96f, "保存音频")
+                    val audioSize = output.length().takeIf { it > 0L }
                     timedAudioStage("save") {
                         publisher.publish(output, filename, selection.mime, null, null,
-                            collectionDirectory = entry.collectionDirectory) { complete(it, filename) }
+                            collectionDirectory = entry.collectionDirectory) { complete(it, filename, fileSizeBytes = audioSize) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -325,7 +418,11 @@ class DownloadEngine(private val context: Application) {
     private suspend fun optionalText(fetch: suspend () -> String?): String? =
         optional { withTimeoutOrNull(30_000) { fetch() } }?.takeIf { it.isNotBlank() }
 
-    private suspend fun videoSidecars(item: MediaItem, format: BiliDanmakuFormat): List<MediaSidecar> = coroutineScope {
+    private suspend fun videoSidecars(
+        item: MediaItem,
+        format: BiliDanmakuFormat,
+        style: DanmakuStyleSettings = DanmakuStyleSettings.DEFAULT,
+    ): List<MediaSidecar> = coroutineScope {
         val subtitles = if (preferences.getBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, false)) async {
             optionalText {
                 if (item.usesBridge) BiliApplication.youtube.getSubtitles(item)
@@ -333,7 +430,7 @@ class DownloadEngine(private val context: Application) {
             }?.let { MediaSidecar(SidecarFormat.Subtitles, it) }
         } else null
         val danmaku = if (format != BiliDanmakuFormat.Off && !item.usesBridge) async {
-            optional { withTimeoutOrNull(15_000) { BiliApplication.api.getDanmaku(item, format) } }
+            optional { withTimeoutOrNull(20_000) { BiliApplication.api.getDanmaku(item, format, style) } }
         } else null
         listOfNotNull(subtitles?.await(), danmaku?.await())
     }
@@ -398,11 +495,12 @@ class DownloadEngine(private val context: Application) {
         }
         ensureActive()
         if (youtubeOriginal) {
-            if (cover != null && !cover.isCompleted) status(.97f, "获取封面")
+            if (cover != null && !cover.isCompleted) status(.82f, "获取封面")
             val bytes = cover?.await()
-            status(.98f, "写入音频标签")
+            status(.90f, "写入音频标签")
             timedAudioStage("tags") { AudioTags.writePrepared(output, tags, bytes) }
         } else {
+            status(.88f, "写入音频标签")
             AudioTags.write(output, tags)
         }
     }
@@ -410,14 +508,18 @@ class DownloadEngine(private val context: Application) {
     internal suspend fun finishVideo(videos: List<File>, audio: File?, work: File, filename: String,
                                      sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
                                      embedDanmaku: Boolean = false,
-                                     onSaved: (Uri, String) -> Unit = { _, _ -> },
-                                     status: (String) -> Unit = {}): Uri {
+                                     burnDanmakuComments: List<DanmakuComment>? = null,
+                                     danmakuStyle: DanmakuStyleSettings = DanmakuStyleSettings.DEFAULT,
+                                     onSaved: (Uri, String, Long?) -> Unit = { _, _, _ -> },
+                                     onBurnProgress: (Float) -> Unit = {},
+                                     status: (Float, String) -> Unit = { _, _ -> }): Uri {
         val tree = publisher.selectedTree()
         val video = videos.singleOrNull()
+        val hasBurn = !burnDanmakuComments.isNullOrEmpty()
         val mp4 = if (audio == null && video != null && canSaveMp4Directly(video)) {
             video
         } else {
-            status("合并音视频")
+            status(if (hasBurn) 0.04f else 0.15f, "合并音视频")
             val staging = File(work, "merged.mp4")
             val streamCopied = if (video != null && audio != null) {
                 try {
@@ -428,14 +530,90 @@ class DownloadEngine(private val context: Application) {
             if (!streamCopied) muxMedia(videos, audio, MediaMuxer(staging.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
             staging
         }
-        val danmaku = if (embedDanmaku) sidecars.firstOrNull { it.format == SidecarFormat.DanmakuAss } else null
-        val mkv = danmaku?.let { muxDanmakuIfSupported(mp4, work, it, status) }
+        var burnedMp4: File? = null
+        var fallbackSidecars = sidecars
+        if (hasBurn) {
+            status(0.08f, "正在 GPU 硬件烧录弹幕…")
+            val burnedTarget = File(work, "burned-danmaku.mp4")
+            val ok = try {
+                AndroidGpuDanmakuBurner.burn(mp4, burnedTarget, burnDanmakuComments!!, danmakuStyle, onBurnProgress)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("BiliDownload", "Android GPU danmaku burn failed, falling back to ASS sidecar", e)
+                runCatching { burnedTarget.delete() }
+                false
+            }
+            if (ok) {
+                burnedMp4 = burnedTarget
+            } else {
+                val placed = DanmakuLayoutEngine.layout(burnDanmakuComments!!, 1280, 720, danmakuStyle)
+                if (placed.isNotEmpty()) {
+                    fallbackSidecars = sidecars + MediaSidecar(
+                        SidecarFormat.DanmakuAss,
+                        DanmakuLayoutEngine.toStyledAss(placed, 1280, 720, danmakuStyle),
+                    )
+                }
+            }
+        }
+        val danmaku = if (burnedMp4 == null && embedDanmaku) fallbackSidecars.firstOrNull { it.format == SidecarFormat.DanmakuAss } else null
+        val mkv = danmaku?.let { muxDanmakuIfSupported(mp4, work, it) { msg -> status(0.55f, msg) } }
         val name = videoContainerFilename(filename, if (mkv == null) ".mp4" else ".mkv")
         val mime = if (mkv == null) "video/mp4" else MKV_VIDEO_MIME
-        val publishedSidecars = if (mkv == null) sidecars else sidecars.filterNot { it.format == SidecarFormat.DanmakuAss }
-        status("保存视频")
-        return publisher.publish(mkv ?: mp4, name, mime, null, null, tree, publishedSidecars, collectionDirectory) { uri ->
-            onSaved(uri, name)
+        val publishedSidecars = if (mkv == null) fallbackSidecars else fallbackSidecars.filterNot { it.format == SidecarFormat.DanmakuAss }
+        val finalFile = burnedMp4 ?: mkv ?: mp4
+        val finalSize = finalFile.length().takeIf { it > 0L }
+        status(0.96f, "保存视频")
+        return publisher.publish(finalFile, name, mime, null, null, tree, publishedSidecars, collectionDirectory) { uri ->
+            onSaved(uri, name, finalSize)
+        }
+    }
+
+    /** Post-burn Bilibili danmaku onto an already-downloaded local MP4 file (producing `<name> [弹幕].mp4`). */
+    internal suspend fun postBurnDanmakuToCompleted(
+        entry: DownloadEntry,
+        showBvidIntroOverride: Boolean? = null,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Uri {
+        val srcUriStr = entry.uri ?: throw BiliException("本地视频文件不可用。")
+        val srcUri = Uri.parse(srcUriStr)
+        if (entry.item.cid <= 0) throw BiliException("该视频不是 B 站视频，无法拉取弹幕。")
+        val baseStyle = DanmakuStyleSettings.load(preferences)
+        val style = showBvidIntroOverride?.let { baseStyle.copy(showSourceBvidIntro = it) } ?: baseStyle
+        onProgress(0.05f, "正在拉取全片 B 站弹幕…")
+        val rawComments = BiliApplication.api.getDanmakuComments(entry.item).orEmpty()
+        val comments = DanmakuLayoutEngine.withSourceBvidIntro(rawComments, entry.item.bvid, style)
+        if (comments.isEmpty()) throw BiliException("未能获取到该视频的弹幕。")
+        val work = File(downloadCache, "postburn-${entry.id.take(8)}-${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            onProgress(0.12f, "正在读取本地视频…")
+            val inputCopy = File(work, "source.mp4")
+            withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(srcUri)?.use { input ->
+                    inputCopy.outputStream().use { out -> input.copyTo(out, 262_144) }
+                } ?: throw BiliException("无法读取本地视频文件，请确认文件未被移动或删除。")
+            }
+            val outputBurned = File(work, "burned.mp4")
+            AndroidGpuDanmakuBurner.burn(inputCopy, outputBurned, comments, style) { frac ->
+                onProgress(0.15f + frac * 0.80f, "正在 GPU 硬件烧录弹幕 (${(frac * 100f).toInt().coerceIn(0, 100)}%)")
+            }
+            onProgress(0.97f, "正在保存带弹幕视频…")
+            val baseName = (entry.finalFileName ?: entry.outputFileName ?: Links.safeName(entry.item.title))
+                .substringBeforeLast('.')
+            val targetName = "$baseName [弹幕].mp4"
+            return publisher.publish(
+                outputBurned,
+                targetName,
+                "video/mp4",
+                null,
+                null,
+                publisher.selectedTree(),
+                emptyList(),
+                entry.collectionDirectory,
+            )
+        } finally {
+            runCatching { work.deleteRecursively() }
         }
     }
 
@@ -456,12 +634,22 @@ class DownloadEngine(private val context: Application) {
         }
     }
 
-    private suspend fun transferPart(part: StreamPart, file: File, transfer: DownloadTransfer, estimatedBytes: Long?,
-                                     lastPart: Boolean, progress: (Float) -> Unit) {
+    private suspend fun transferPart(
+        part: StreamPart,
+        file: File,
+        transfer: DownloadTransfer,
+        estimatedBytes: Long?,
+        lastPart: Boolean,
+        maxSegments: Int = 1,
+        onBytes: (Long, Long?) -> Unit = { _, _ -> },
+        progress: (Float) -> Unit,
+    ) {
         val urls = prioritizeBiliMediaUrls(part.url, part.backups)
         var endpoint = biliMediaEndpoint(part.url)
         try {
             if (urls.isEmpty()) throw BiliMediaUrlException("没有可用的 HTTPS 媒体源。")
+            val totalUrls = urls.size
+            var urlIdx = 0
             transferBiliMediaCandidates(
                 urls = urls,
                 downloadedBytes = file::length,
@@ -475,11 +663,35 @@ class DownloadEngine(private val context: Application) {
                 },
                 shouldResume = { isBiliMediaInterruption(it) && canResumeBiliMedia(part.key, file) },
             ) { url ->
+                val hasMoreMirrors = urlIdx + 1 < totalUrls
+                urlIdx++
                 endpoint = biliMediaEndpoint(url)
+                val shouldTrySegmented = maxSegments > 1 && (
+                    (estimatedBytes ?: 0L) >= SegmentCoordinator.MIN_SEGMENTED_BYTES ||
+                        File(file.path + ".seg.json").isFile ||
+                        runCatching { java.net.URI(url).host?.endsWith(".bilivideo.com", ignoreCase = true) == true }.getOrDefault(false)
+                    )
+                if (shouldTrySegmented && transferBiliMediaSegmented(
+                        key = part.key,
+                        url = url,
+                        file = file,
+                        threads = maxSegments,
+                        transfer = transfer,
+                        estimatedBytes = estimatedBytes,
+                        lastPart = lastPart,
+                        hasAlternativeMirror = hasMoreMirrors,
+                        progress = progress,
+                        onBytes = onBytes,
+                        openConnection = { BiliApplication.api.connection(it.toString()) },
+                        onEndpoint = { endpoint = biliMediaEndpoint(it) },
+                    )
+                ) return@transferBiliMediaCandidates
                 transferBiliMediaUrl(
                     part.key, url, file, transfer, estimatedBytes, lastPart, progress,
                     openConnection = { BiliApplication.api.connection(it.toString()) },
                     onEndpoint = { endpoint = biliMediaEndpoint(it) },
+                    hasAlternativeMirror = hasMoreMirrors,
+                    onBytes = onBytes,
                 )
             }
         } catch (e: IOException) {

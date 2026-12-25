@@ -36,7 +36,7 @@ private fun BiliMediaCheckpoint.canResume(bytes: Long): Boolean =
     bytes > 0 && (total == null || bytes < total) && validator != null
 
 internal fun canResumeBiliMedia(key: String, file: File): Boolean =
-    loadCheckpoint(key, checkpointFile(file))?.canResume(file.length()) == true
+    hasSegmentedCheckpoint(key, file) || loadCheckpoint(key, checkpointFile(file))?.canResume(file.length()) == true
 
 internal suspend fun transferBiliMediaUrl(
     key: String,
@@ -48,6 +48,8 @@ internal suspend fun transferBiliMediaUrl(
     progress: (Float) -> Unit,
     openConnection: (URI) -> HttpURLConnection,
     onEndpoint: (URI) -> Unit = {},
+    hasAlternativeMirror: Boolean = false,
+    onBytes: (Long, Long?) -> Unit = { _, _ -> },
 ) {
     currentCoroutineContext().ensureActive()
     val metadata = checkpointFile(file)
@@ -122,9 +124,10 @@ internal suspend fun transferBiliMediaUrl(
         val taskBytes = if (lastPart && total != null) total else estimatedBytes?.takeIf { it > 0 && it >= (total ?: 0) }
         var count = offset
         var lastProgressMs = 0L
+        val stallDetector = SlowStallDetector()
         transfer.report(0, taskBytes?.minus(count)?.takeIf { it >= 0 })
         conn.inputStream.use { input ->
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(MEDIA_TRANSFER_BUFFER_BYTES)
             suspend fun readNext(): Int {
                 currentCoroutineContext().ensureActive()
                 return input.read(buffer, 0, transfer.readSize(buffer.size))
@@ -149,9 +152,19 @@ internal suspend fun transferBiliMediaUrl(
                     count += read
                     transfer.report(read.toLong(), taskBytes?.minus(count)?.takeIf { it >= 0 })
                     val now = System.currentTimeMillis()
-                    if (now - lastProgressMs > 700) {
+                    if (now - lastProgressMs >= 180L) {
                         lastProgressMs = now
+                        onBytes(count, total)
                         progress(if (total != null && total > 0) count.toFloat() / total else 0f)
+                    }
+                    if (stallDetector.recordAndCheckStalled(
+                            bytesDelta = read.toLong(),
+                            hasSpeedLimit = transfer.speedLimitKbPerSecond > 0,
+                            hasAlternativeMirror = hasAlternativeMirror,
+                        )
+                    ) {
+                        reportSlowBiliHost(uri)
+                        throw IOException("当前视频源节点持续过慢，正在切换备用镜像。")
                     }
                     read = readNext()
                 } while (read >= 0)
@@ -160,6 +173,7 @@ internal suspend fun transferBiliMediaUrl(
         if ((responseLength != null && count - offset != responseLength) || (total != null && count != total)) {
             throw EOFException("Incomplete media file")
         }
+        onBytes(count, total ?: count)
         progress(1f)
     }
 }

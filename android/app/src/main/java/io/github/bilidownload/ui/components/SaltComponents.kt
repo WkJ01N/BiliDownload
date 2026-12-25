@@ -6,13 +6,16 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationEndReason
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -60,11 +63,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,6 +118,10 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import io.github.bilidownload.AppHapticKind
+import io.github.bilidownload.HomeSecondaryFabMode
+import io.github.bilidownload.LocalAppHaptics
+import io.github.bilidownload.LocalVisualPerformance
 import io.github.bilidownload.R
 import io.github.bilidownload.radixFocusColor
 import io.github.bilidownload.saltColors
@@ -451,8 +462,12 @@ private fun SaltSurfaceButton(
     )
     val containerColor = if (enabled) colors.containerColor else colors.disabledContainerColor
     val contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
+    val haptics = LocalAppHaptics.current
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptics.perform(AppHapticKind.ButtonClick)
+            onClick()
+        },
         modifier = modifier
             .semantics { role = Role.Button }
             .then(press.modifier),
@@ -614,7 +629,7 @@ fun SaltButtonRow(
 ) {
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        if (maxWidth < 300.dp || fontScale >= 1.25f) {
+        if (maxWidth < 268.dp || fontScale >= 1.25f) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 first(Modifier.fillMaxWidth())
                 second(Modifier.fillMaxWidth())
@@ -651,8 +666,12 @@ fun SaltIconButton(
     )
     val containerColor = if (enabled) colors.containerColor else colors.disabledContainerColor
     val contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
+    val haptics = LocalAppHaptics.current
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptics.perform(AppHapticKind.ButtonClick)
+            onClick()
+        },
         modifier = modifier
             .semantics { role = Role.Button }
             .then(press.modifier),
@@ -686,14 +705,16 @@ internal enum class HomeQuickFabStep(@param:DrawableRes val iconRes: Int, val de
 @Composable
 internal fun SaltQuickActionFab(
     step: HomeQuickFabStep,
-    loading: Boolean,
+    showParsingVisual: Boolean,
+    autoDownloadArmed: Boolean = false,
+    pulseTrigger: Int = 0,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
-    val displayedStep = step.takeUnless { loading }
+    val displayedStep = step.takeUnless { showParsingVisual }
     val (targetBackground, targetForeground) = when (displayedStep) {
         HomeQuickFabStep.Paste -> salt.card to colors.primary
         HomeQuickFabStep.Parse -> colors.primary to colors.onPrimary
@@ -703,33 +724,45 @@ internal fun SaltQuickActionFab(
     val background by animateColorAsState(targetBackground, tween(220), label = "quickFabBackground")
     val foreground by animateColorAsState(targetForeground, tween(220), label = "quickFabForeground")
     val highlight by animateColorAsState(
-        targetValue = if (displayedStep == HomeQuickFabStep.Paste) colors.primary.copy(alpha = 0.38f)
-            else Color.White.copy(alpha = 0.32f),
+        targetValue = when {
+            displayedStep == null && autoDownloadArmed -> salt.warning.copy(alpha = 0.72f)
+            displayedStep == HomeQuickFabStep.Paste -> colors.primary.copy(alpha = 0.38f)
+            else -> Color.White.copy(alpha = 0.32f)
+        },
         animationSpec = tween(220),
         label = "quickFabHighlight",
     )
 
     val pulse = remember { Animatable(1f) }
     var previousStep by remember { mutableStateOf(displayedStep) }
-    LaunchedEffect(displayedStep) {
-        if (previousStep == displayedStep) return@LaunchedEffect
+    var previousPulseTrigger by remember { mutableIntStateOf(pulseTrigger) }
+    LaunchedEffect(displayedStep, pulseTrigger) {
+        val stepChanged = previousStep != displayedStep
+        val manualPulse = previousPulseTrigger != pulseTrigger
+        if (!stepChanged && !manualPulse) return@LaunchedEffect
         previousStep = displayedStep
+        previousPulseTrigger = pulseTrigger
         pulse.animateTo(1.10f, spring(dampingRatio = 0.78f, stiffness = 900f))
         pulse.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = 580f))
     }
 
     val interactionSource = remember { MutableInteractionSource() }
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalAppHaptics.current
+    val accessibilityLabel = when {
+        autoDownloadArmed -> "已预定，解析完成后自动下载"
+        displayedStep == null -> "解析中，再次点击预定解析后自动下载"
+        else -> displayedStep.description
+    }
     Surface(
         onClick = {
-            if (step != HomeQuickFabStep.Paste) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.perform(AppHapticKind.QuickFab)
             onClick()
         },
         modifier = modifier
             .size(56.dp)
             .semantics {
                 role = Role.Button
-                contentDescription = displayedStep?.description ?: "解析中"
+                contentDescription = accessibilityLabel
             }
             .graphicsLayer {
                 scaleX = pulse.value
@@ -737,17 +770,17 @@ internal fun SaltQuickActionFab(
             }
             .saltPressBounce(
                 interactionSource = interactionSource,
-                enabled = enabled && !loading,
+                enabled = enabled,
                 pressedScale = 0.86f,
                 pressedAlpha = 1f,
             ),
-        enabled = enabled && !loading,
+        enabled = enabled,
         shape = CircleShape,
         color = background,
         contentColor = foreground,
         shadowElevation = 7.dp,
         border = BorderStroke(
-            1.dp,
+            if (displayedStep == null && autoDownloadArmed) 1.5.dp else 1.dp,
             Brush.verticalGradient(listOf(highlight, highlight.copy(alpha = highlight.alpha * 0.28f))),
         ),
         interactionSource = interactionSource,
@@ -800,15 +833,24 @@ private val FloatingActionExit = scaleOut(
 ) + slideOutVertically { it / 2 } + fadeOut(tween(140))
 
 @Composable
-internal fun saltPagePadding(hasFloatingBar: Boolean = true, showScrollToTop: Boolean = false): PaddingValues {
+internal fun saltPagePadding(
+    hasFloatingBar: Boolean = true,
+    showScrollToTop: Boolean = false,
+    extraBottom: Dp = 0.dp,
+): PaddingValues {
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bar = if (hasFloatingBar) LocalFloatingBarHeight.current else 0.dp
-    return pageListPadding(navigationBottom, bar, showScrollToTop)
+    return pageListPadding(navigationBottom, bar, showScrollToTop, extraBottom)
 }
 
-internal fun pageListPadding(navigationBottom: Dp, barHeight: Dp, showScrollToTop: Boolean = false): PaddingValues {
+internal fun pageListPadding(
+    navigationBottom: Dp,
+    barHeight: Dp,
+    showScrollToTop: Boolean = false,
+    extraBottom: Dp = 0.dp,
+): PaddingValues {
     val action = if (showScrollToTop) ScrollToTopSize + FloatingActionGap else 0.dp
-    return PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navigationBottom + barHeight + action + 12.dp)
+    return PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navigationBottom + barHeight + action + extraBottom + 12.dp)
 }
 
 @Composable
@@ -850,14 +892,14 @@ private fun SaltSecondaryFab(
 ) {
     val salt = saltColors()
     val interactionSource = remember { MutableInteractionSource() }
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalAppHaptics.current
     val semanticsModifier = if (visible) Modifier.semantics {
         role = Role.Button
         contentDescription = label
     } else Modifier.clearAndSetSemantics { }
     Surface(
         onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.perform(AppHapticKind.QuickFab)
             onClick()
         },
         modifier = Modifier.size(size).then(semanticsModifier).saltPressBounce(
@@ -878,17 +920,72 @@ private fun SaltSecondaryFab(
 }
 
 @Composable
-internal fun SaltQuickCloseFab(visible: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun SaltHomeSecondaryFab(
+    mode: HomeSecondaryFabMode,
+    enabled: Boolean,
+    onCancelQueuedDownload: () -> Unit,
+    onCloseResults: () -> Unit,
+) {
+    val salt = saltColors()
+    val visible = mode != HomeSecondaryFabMode.None
+    var renderedMode by remember { mutableStateOf(HomeSecondaryFabMode.CloseResults) }
+    if (visible) {
+        SideEffect { renderedMode = mode }
+    }
+    val targetTint = when (renderedMode) {
+        HomeSecondaryFabMode.CancelQueuedDownload -> salt.warning
+        else -> salt.error
+    }
+    val tint by animateColorAsState(targetTint, tween(190, easing = FastOutSlowInEasing), label = "secondaryFabTint")
+    val label = when (renderedMode) {
+        HomeSecondaryFabMode.CancelQueuedDownload -> "取消预定下载"
+        else -> "关闭解析结果"
+    }
     AnimatedVisibility(visible = visible, enter = FloatingActionEnter, exit = FloatingActionExit) {
         SaltSecondaryFab(
             visible = visible,
             size = 44.dp,
-            label = "关闭解析结果",
-            iconColor = saltColors().error,
-            onClick = onClick,
-            enabled = enabled,
+            label = label,
+            iconColor = tint,
+            onClick = {
+                when (mode) {
+                    HomeSecondaryFabMode.CancelQueuedDownload -> onCancelQueuedDownload()
+                    HomeSecondaryFabMode.CloseResults -> onCloseResults()
+                    HomeSecondaryFabMode.None -> Unit
+                }
+            },
+            enabled = enabled && visible,
         ) {
-            Icon(painterResource(R.drawable.ic_clear), contentDescription = null, modifier = Modifier.size(20.dp))
+            AnimatedContent(
+                targetState = renderedMode,
+                contentAlignment = Alignment.Center,
+                transitionSpec = {
+                    (scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.72f) + fadeIn(tween(160))) togetherWith
+                        (scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.72f) + fadeOut(tween(120)))
+                },
+                label = "secondaryFabGlyph",
+            ) { current ->
+                val rotation by transition.animateFloat(
+                    transitionSpec = { tween(180, easing = FastOutSlowInEasing) },
+                    label = "secondaryFabGlyphRotation",
+                ) { phase ->
+                    when (phase) {
+                        EnterExitState.PreEnter -> -20f
+                        EnterExitState.Visible -> 0f
+                        EnterExitState.PostExit -> 12f
+                    }
+                }
+                val iconRes = if (current == HomeSecondaryFabMode.CancelQueuedDownload) {
+                    R.drawable.ic_download_off
+                } else {
+                    R.drawable.ic_clear
+                }
+                Icon(
+                    painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation },
+                )
+            }
         }
     }
 }
@@ -921,6 +1018,8 @@ fun SaltScrollToTopButton(
 fun SaltPageTitleHeader(
     title: String,
     modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selectedCount: Int? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
@@ -929,13 +1028,67 @@ fun SaltPageTitleHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.weight(1f).semantics { heading() },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        AnimatedContent(
+            targetState = selectionMode,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                val dir = if (targetState) 1 else -1
+                (slideInVertically(tween(210, easing = FastOutSlowInEasing)) { dir * it / 2 } +
+                    fadeIn(tween(190, easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { -dir * it / 2 } +
+                            fadeOut(tween(120, easing = FastOutSlowInEasing)),
+                    )
+                    .using(SizeTransform(clip = false))
+            },
+            label = "saltPageTitleHeader",
+        ) { isSelecting ->
+            if (isSelecting && selectedCount != null) {
+                var displayedCount by remember { mutableIntStateOf(selectedCount) }
+                if (selectionMode) {
+                    SideEffect { displayedCount = selectedCount }
+                }
+                val color = MaterialTheme.colorScheme.primary
+                val style = MaterialTheme.typography.headlineSmall
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.semantics(mergeDescendants = true) { heading() },
+                ) {
+                    Text(text = "已选 ", style = style, color = color, maxLines = 1)
+                    AnimatedContent(
+                        targetState = displayedCount,
+                        transitionSpec = {
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (slideInVertically(tween(170, easing = FastOutSlowInEasing)) { dir * it * 2 / 3 } +
+                                fadeIn(tween(150, easing = FastOutSlowInEasing)))
+                                .togetherWith(
+                                    slideOutVertically(tween(130, easing = FastOutSlowInEasing)) { -dir * it * 2 / 3 } +
+                                        fadeOut(tween(110, easing = FastOutSlowInEasing)),
+                                )
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "saltPageTitleCount",
+                    ) { count ->
+                        Text(
+                            text = count.toString(),
+                            style = style,
+                            color = color,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(text = " 项", style = style, color = color, maxLines = 1)
+                }
+            } else {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = if (isSelecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         trailing?.invoke(this)
     }
 }
@@ -1166,12 +1319,12 @@ fun SaltSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalAppHaptics.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .toggleable(value = checked, role = Role.Switch) { value ->
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.perform(AppHapticKind.Toggle)
                 onCheckedChange(value)
             }
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1221,6 +1374,216 @@ fun SaltStatusBadge(text: String, tone: BadgeTone = BadgeTone.Neutral) {
     }
 }
 
+@Immutable
+internal data class PlatformBrandColors(
+    val background: Color,
+    val foreground: Color,
+    val borderColor: Color? = null,
+    val gradientBorderColors: List<Color>? = null,
+)
+
+internal object PlatformBrandPalette {
+    val DouyinGradient = listOf(Color(0xFF25F4EE), Color(0xFFFE2C55))
+
+    fun shortLabel(label: String): String {
+        val key = label.trim().lowercase()
+        return when {
+            key.startsWith("bilibili") || key.contains("b 站") || key.contains("b站") -> "B站"
+            key.startsWith("yt music") || key.contains("youtube music") -> "YT音乐"
+            key.startsWith("youtube") -> "YT"
+            key.contains("网易云") || key.contains("netease") -> "网易云"
+            key.contains("soundcloud") -> "SC"
+            else -> label
+        }
+    }
+
+    fun resolve(label: String, isDark: Boolean, fallbackBg: Color, fallbackFg: Color): PlatformBrandColors {
+        val key = label.trim().lowercase()
+        return when {
+            key.startsWith("bilibili") || key.contains("b 站") || key.contains("b站") -> PlatformBrandColors(
+                background = Color(0xFFFB7299).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFFFF85A8) else Color(0xFFC73866),
+            )
+            key.startsWith("yt music") || key.contains("youtube music") -> PlatformBrandColors(
+                background = Color(0xFFE11D48).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFFFB7185) else Color(0xFFBE123C),
+            )
+            key.startsWith("youtube") -> PlatformBrandColors(
+                background = Color(0xFFFF0000).copy(alpha = if (isDark) 0.20f else 0.12f),
+                foreground = if (isDark) Color(0xFFFF5C5C) else Color(0xFFCC0000),
+            )
+            key == "x" || key.startsWith("x（") || key.startsWith("x(") || key.contains("twitter") -> PlatformBrandColors(
+                background = if (isDark) Color(0xFF0C0C0E) else Color(0xFF18181B),
+                foreground = if (isDark) Color(0xFFF4F4F5) else Color.White,
+                borderColor = if (isDark) Color.White.copy(alpha = 0.26f) else null,
+            )
+            key.contains("网易云") || key.contains("netease") -> PlatformBrandColors(
+                background = Color(0xFFE60026).copy(alpha = if (isDark) 0.22f else 0.12f),
+                foreground = if (isDark) Color(0xFFFF5263) else Color(0xFFC20C0C),
+            )
+            key.contains("soundcloud") -> PlatformBrandColors(
+                background = Color(0xFFFF5500).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFFFF7A33) else Color(0xFFD44500),
+            )
+            key.contains("抖音") || key.contains("douyin") -> PlatformBrandColors(
+                background = if (isDark) Color(0xFF12131C) else Color(0xFF161823),
+                foreground = Color.White,
+                gradientBorderColors = DouyinGradient,
+            )
+            key.contains("小红书") || key.contains("xiaohongshu") -> PlatformBrandColors(
+                background = Color(0xFFFF2442).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFFFF5C72) else Color(0xFFD91B36),
+            )
+            else -> PlatformBrandColors(background = fallbackBg, foreground = fallbackFg)
+        }
+    }
+}
+
+@Composable
+fun SaltPlatformBadge(
+    label: String,
+    compact: Boolean = false,
+    abbreviate: Boolean = compact,
+    modifier: Modifier = Modifier,
+) {
+    val salt = saltColors()
+    val shownLabel = remember(label, abbreviate) {
+        if (abbreviate) PlatformBrandPalette.shortLabel(label) else label
+    }
+    val brand = remember(label, salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+        PlatformBrandPalette.resolve(label, salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+    }
+    val shape = RoundedCornerShape(if (compact) 6.dp else 8.dp)
+    val borderMod = when {
+        brand.gradientBorderColors != null -> Modifier.border(
+            width = if (compact) 1.dp else 1.25.dp,
+            brush = Brush.horizontalGradient(brand.gradientBorderColors),
+            shape = shape,
+        )
+        brand.borderColor != null -> Modifier.border(
+            width = 1.dp,
+            color = brand.borderColor,
+            shape = shape,
+        )
+        else -> Modifier
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(brand.background)
+            .then(borderMod)
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 1.dp else 3.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = shownLabel,
+            transitionSpec = {
+                val shrinking = targetState.length < initialState.length
+                val enter = fadeIn(tween(180, delayMillis = 25, easing = FastOutSlowInEasing)) +
+                    scaleIn(tween(190, easing = FastOutSlowInEasing), initialScale = if (shrinking) 0.90f else 0.94f)
+                val exit = fadeOut(tween(115, easing = FastOutSlowInEasing)) +
+                    scaleOut(tween(120, easing = FastOutSlowInEasing), targetScale = if (shrinking) 0.94f else 0.90f)
+                (enter togetherWith exit).using(
+                    SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 0.88f, stiffness = 460f) },
+                )
+            },
+            contentAlignment = Alignment.Center,
+            label = "saltPlatformBadgeText",
+        ) { text ->
+            Text(
+                text = text,
+                style = if (compact) {
+                    MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                },
+                color = brand.foreground,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/**
+ * Dual-stage overlaid progress bar:
+ * - Stage 1 (Downloading / network): primary accent fill 0 -> 100%.
+ * - Stage 2 (Merging / GPU burn / transcode): Stage 1 bar stays full underneath in softened primary,
+ *   while Stage 2 sweeps 0 -> 100% on top in theme-matched secondaryStage color.
+ */
+@Composable
+fun SaltDualStageProgressBar(
+    progressProvider: () -> Float,
+    isSecondStage: Boolean,
+    height: Dp = 5.dp,
+    modifier: Modifier = Modifier,
+) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    val stageBlend by animateFloatAsState(
+        targetValue = if (isSecondStage) 1f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "dualProgressStageBlend",
+    )
+    val primary = colors.primary
+    val stage1BaseInStage2 = primary.copy(alpha = if (salt.isDark) 0.40f else 0.34f)
+    val secondary = salt.secondaryStage
+    val secondaryHighlight = lerp(secondary, Color.White, if (salt.isDark) 0.22f else 0.16f)
+    val trackBg = salt.subCard
+    val shape = RoundedCornerShape(height / 2)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@drawBehind
+                val radius = CornerRadius(h / 2f, h / 2f)
+                val p = progressProvider().coerceIn(0f, 1f)
+
+                drawRoundRect(color = trackBg, cornerRadius = radius)
+
+                if (stageBlend < 0.01f) {
+                    val fillW = (w * p).coerceIn(0f, w)
+                    if (fillW > 0.5f) {
+                        drawRoundRect(
+                            color = primary,
+                            size = Size(fillW, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                } else {
+                    // Stage 1 stays full 100% underneath in softened theme primary
+                    val baseColor = lerp(primary, stage1BaseInStage2, stageBlend)
+                    drawRoundRect(
+                        color = baseColor,
+                        size = Size(w, h),
+                        cornerRadius = radius,
+                    )
+                    // Stage 2 overlays smoothly on top from 0 -> 100%
+                    val overlayW = (w * p).coerceIn(0f, w)
+                    if (overlayW > 0.5f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(secondary, secondaryHighlight),
+                                startX = 0f,
+                                endX = overlayW.coerceAtLeast(1f),
+                            ),
+                            size = Size(overlayW, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+            },
+    )
+}
+
 @Composable
 fun SaltPlatformChip(
     name: String,
@@ -1230,6 +1593,9 @@ fun SaltPlatformChip(
 ) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
+    val brand = remember(name, salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+        PlatformBrandPalette.resolve(name, salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+    }
     val shape = RoundedCornerShape(20.dp)
     val chipModifier = if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
@@ -1240,24 +1606,29 @@ fun SaltPlatformChip(
         Modifier.clip(shape)
     }
     val bg by animateColorAsState(
-        targetValue = if (active) salt.accentSoftBg else salt.subCard,
+        targetValue = if (active) brand.background else salt.subCard,
         animationSpec = tween(160),
         label = "chipBg",
     )
     val border by animateColorAsState(
-        targetValue = if (active) colors.primary.copy(alpha = 0.35f) else salt.subtleBorder,
+        targetValue = if (active) (brand.borderColor ?: brand.foreground.copy(alpha = 0.28f)) else salt.subtleBorder,
         animationSpec = tween(160),
         label = "chipBorder",
     )
     val fg by animateColorAsState(
-        targetValue = if (active) salt.accentSoftFg else colors.onSurfaceVariant,
+        targetValue = if (active) brand.foreground else colors.onSurfaceVariant,
         animationSpec = tween(160),
         label = "chipFg",
     )
+    val borderMod = if (active && brand.gradientBorderColors != null) {
+        Modifier.border(1.25.dp, Brush.horizontalGradient(brand.gradientBorderColors), shape)
+    } else {
+        Modifier.border(1.dp, border, shape)
+    }
     Row(
         modifier = chipModifier
             .background(bg)
-            .border(1.dp, border, shape)
+            .then(borderMod)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1385,7 +1756,7 @@ fun SaltSegmentedControl(
     if (options.isEmpty()) return
     val count = options.size
     val selectedIndex = options.indexOfFirst { it.first == selectedValue }.coerceAtLeast(0)
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalAppHaptics.current
     val viewConfig = LocalViewConfiguration.current
     val colors = MaterialTheme.colorScheme
 
@@ -1540,7 +1911,7 @@ fun SaltSegmentedControl(
                                 val nearest = rawPos.roundToInt().coerceIn(0, count - 1)
                                 if (nearest != lastHapticSlot) {
                                     lastHapticSlot = nearest
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.perform(AppHapticKind.Segment)
                                 }
                             }
                         }
@@ -1552,7 +1923,7 @@ fun SaltSegmentedControl(
                             targetPos = finalIdx.toFloat()
                             if (finalIdx != latestSelectedIndex) {
                                 if (!dragging) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.perform(AppHapticKind.Segment)
                                 }
                                 latestOnSelect(latestOptions[finalIdx].first)
                             }
@@ -1751,6 +2122,7 @@ fun SaltAnimatedAlertBanner(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     autoDismissMs: Long? = null,
+    allowAutoDismissWithActions: Boolean = false,
     floating: Boolean = false,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -1761,10 +2133,13 @@ fun SaltAnimatedAlertBanner(
         displayError = isError
     }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    val shouldAutoDismiss = visible && message.isNotBlank() && autoDismissMs != null && autoDismissMs > 0L && actions == null && !isError
+    val shouldAutoDismiss = visible && message.isNotBlank() && autoDismissMs != null && autoDismissMs > 0L &&
+        (actions == null || allowAutoDismissWithActions) && !isError
     val countdown = remember { Animatable(1f) }
-    LaunchedEffect(visible, message, autoDismissMs, isError, actions != null) {
-        if (visible && message.isNotBlank() && autoDismissMs != null && autoDismissMs > 0L && actions == null && !isError) {
+    LaunchedEffect(visible, message, autoDismissMs, allowAutoDismissWithActions, isError, actions != null) {
+        if (visible && message.isNotBlank() && autoDismissMs != null && autoDismissMs > 0L &&
+            (actions == null || allowAutoDismissWithActions) && !isError
+        ) {
             countdown.snapTo(1f)
             val result = countdown.animateTo(0f, animationSpec = tween(autoDismissMs.toInt(), easing = LinearEasing))
             if (result.endReason == AnimationEndReason.Finished) {
@@ -2029,7 +2404,7 @@ fun SaltFloatingNavBar(
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
     val isDark = salt.isDark
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalAppHaptics.current
     val entries = remember {
         listOf(
             NavEntry("解析", R.drawable.ic_link),
@@ -2337,7 +2712,7 @@ fun SaltFloatingNavBar(
                                 // Pressing on a non-active tab glides the lens smoothly to the finger instead of teleporting
                                 targetPos = startTab.toFloat()
                                 if (startTab != latestCurrentPage) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.perform(AppHapticKind.NavSwitch)
                                 }
                                 var dragged = false
                                 var lastHovered = startTab
@@ -2370,7 +2745,7 @@ fun SaltFloatingNavBar(
                                                 .coerceIn(0, tabCount - 1)
                                             if (hovered != lastHovered) {
                                                 lastHovered = hovered
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                haptics.perform(AppHapticKind.NavSwitch)
                                             }
                                         }
                                     }
@@ -2390,7 +2765,7 @@ fun SaltFloatingNavBar(
                                             }
                                         } else {
                                             if (finalTarget == latestCurrentPage) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                haptics.perform(AppHapticKind.SubtleTick)
                                                 latestOnReselect(finalTarget)
                                             } else {
                                                 latestOnSelect(finalTarget)
@@ -2495,16 +2870,21 @@ fun SaltBatchActionBar(
     selectedCount: Int,
     allSelected: Boolean,
     onToggleSelectAll: () -> Unit,
-    onBatchShare: () -> Unit,
+    onPrimaryAction: () -> Unit,
     onBatchDelete: () -> Unit,
-    onExit: () -> Unit,
     modifier: Modifier = Modifier,
     selectAllEnabled: Boolean = true,
+    primaryLabel: String = "分享",
+    @DrawableRes primaryIconRes: Int = R.drawable.ic_share,
+    primaryAccent: Boolean = false,
+    primaryActionKey: Any = primaryLabel,
+    deleteLabel: String = "删除",
     backdropLayer: GraphicsLayer? = null,
     backdropCoords: LayoutCoordinates? = null,
     observeBackdrop: () -> Unit = {},
 ) {
     val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
     val isDark = salt.isDark
     val dockShape = remember { RoundedCornerShape(30.dp) }
     val dockBorderBrush = remember(isDark, salt.subtleBorder) {
@@ -2515,6 +2895,26 @@ fun SaltBatchActionBar(
             ),
         )
     }
+    val selectAllBg by animateColorAsState(
+        targetValue = if (allSelected) salt.accentSoftBg else salt.subCard,
+        animationSpec = tween(180),
+        label = "batchSelectAllBg",
+    )
+    val selectAllFg by animateColorAsState(
+        targetValue = if (allSelected) salt.accentSoftFg else colors.onSurface,
+        animationSpec = tween(180),
+        label = "batchSelectAllFg",
+    )
+    val primaryBg by animateColorAsState(
+        targetValue = if (primaryAccent) colors.primary else salt.subCard,
+        animationSpec = tween(200),
+        label = "batchPrimaryBg",
+    )
+    val primaryFg by animateColorAsState(
+        targetValue = if (primaryAccent) colors.onPrimary else colors.onSurface,
+        animationSpec = tween(200),
+        label = "batchPrimaryFg",
+    )
     Box(
         modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
@@ -2534,57 +2934,89 @@ fun SaltBatchActionBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SaltIconButton(onClick = onToggleSelectAll, enabled = selectAllEnabled, modifier = Modifier.size(38.dp)) {
+            SaltTonalButton(
+                onClick = onToggleSelectAll,
+                enabled = selectAllEnabled,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = selectAllBg,
+                    contentColor = selectAllFg,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.height(38.dp),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_select_all),
-                    contentDescription = if (allSelected) "取消全选" else "全选",
-                    modifier = Modifier.size(19.dp),
-                    tint = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
                 )
+                Spacer(Modifier.width(4.dp))
+                AnimatedContent(
+                    targetState = allSelected,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.94f)) togetherWith
+                            (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.94f))
+                    },
+                    label = "batchSelectAllLabel",
+                ) { selectedAll ->
+                    Text(
+                        text = if (selectedAll) "取消全选" else "全选",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
-            Text(
-                text = "已选 $selectedCount 项",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             SaltTonalButton(
                 enabled = selectedCount > 0,
-                onClick = onBatchShare,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp),
+                onClick = onPrimaryAction,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = primaryBg,
+                    contentColor = primaryFg,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f).height(38.dp),
             ) {
-                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("分享", style = MaterialTheme.typography.labelMedium)
+                AnimatedContent(
+                    targetState = Triple(primaryActionKey, primaryIconRes, primaryLabel),
+                    contentAlignment = Alignment.Center,
+                    transitionSpec = {
+                        (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                            scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.92f)) togetherWith
+                            (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                                scaleOut(tween(120, easing = FastOutSlowInEasing), targetScale = 0.92f))
+                    },
+                    label = "batchPrimaryAction",
+                ) { (_, iconRes, label) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                }
             }
             SaltTonalButton(
                 enabled = selectedCount > 0,
                 onClick = onBatchDelete,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = salt.errorBg,
                     contentColor = salt.error,
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.height(38.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_delete), contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("删除", style = MaterialTheme.typography.labelMedium)
-            }
-            SaltTextButton(
-                onClick = onExit,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp),
-            ) {
-                Text("完成", style = MaterialTheme.typography.labelMedium)
+                Text(deleteLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -2941,6 +3373,7 @@ fun SaltDropdownMenuItem(
 ) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
+    val haptics = LocalAppHaptics.current
     val highlightColor = if (salt.isDark) Color.White else Color.Black
     val interactionSource = remember { MutableInteractionSource() }
     val dispatch = LocalSaltDropdownDispatch.current
@@ -2976,6 +3409,7 @@ fun SaltDropdownMenuItem(
                 indication = null,
                 enabled = enabled,
                 onClick = {
+                    haptics.perform(AppHapticKind.SubtleTick)
                     if (dispatch != null) {
                         dispatch { if (latestEnabled) onClick() }
                     } else {
@@ -3013,6 +3447,740 @@ fun SaltDropdownMenuItem(
                 modifier = Modifier.size(16.dp),
                 tint = salt.accentSoftFg.copy(alpha = contentAlpha),
             )
+        }
+    }
+}
+
+internal fun snapSliderValue(
+    raw: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+): Float {
+    val clamped = raw.coerceIn(range.start, range.endInclusive)
+    if (step <= 0f || !step.isFinite()) return clamped
+    val stepsFromStart = ((clamped - range.start) / step).roundToInt()
+    val snapped = (range.start + stepsFromStart * step).coerceIn(range.start, range.endInclusive)
+    val scale = when {
+        step >= 1f -> 1f
+        step >= 0.1f -> 10f
+        step >= 0.01f -> 100f
+        else -> 1000f
+    }
+    return ((snapped * scale).roundToInt() / scale).coerceIn(range.start, range.endInclusive)
+}
+
+/**
+ * Smooth, zero-flash interruptible spring slider:
+ * - Tracks finger 1:1 continuously while dragging (no snapping jitter or flashing).
+ * - Smoothly springs to exact quantized detent on release, track tap, reset, or dialog input.
+ * - Fires throttled clock ticks on step crossings (Full) and edge bumps on bounds (Light & Full).
+ */
+@Composable
+internal fun SaltSmoothSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    step: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalAppHaptics.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val targetFraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    var isPressed by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    val visualFraction = remember { Animatable(targetFraction) }
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+
+    val latestRange by rememberUpdatedState(valueRange)
+    val latestStep by rememberUpdatedState(step)
+    val latestValue by rememberUpdatedState(value)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestEnabled by rememberUpdatedState(enabled)
+
+    LaunchedEffect(targetFraction, isDragging) {
+        if (!isDragging && abs(visualFraction.targetValue - targetFraction) > 0.0002f) {
+            visualFraction.animateTo(
+                targetValue = targetFraction,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 500f),
+            )
+        }
+    }
+
+    val thumbWidthDp by animateDpAsState(
+        targetValue = if (isPressed) 2.5.dp else 4.dp,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = 540f),
+        label = "m3SliderThumbWidth",
+    )
+    val thumbHeightDp by animateDpAsState(
+        targetValue = if (isPressed) 26.dp else 22.dp,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = 540f),
+        label = "m3SliderThumbHeight",
+    )
+    val trackHeight by animateDpAsState(
+        targetValue = if (isPressed) 10.dp else 8.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+        label = "m3SliderTrackHeight",
+    )
+    val thumbRadiusPx = with(density) { 10.dp.toPx() }
+    val activeColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.34f)
+    val inactiveColor = if (enabled) colors.secondaryContainer else colors.onSurface.copy(alpha = 0.12f)
+    val endStopDotColor = if (enabled) colors.primary.copy(alpha = 0.55f) else colors.onSurface.copy(alpha = 0.24f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .onSizeChanged { trackWidthPx = it.width.toFloat() }
+            .pointerInput(Unit) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestEnabled) return@awaitEachGesture
+
+                    val usableWidth = (trackWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+                    fun fractionForX(px: Float): Float =
+                        ((px - thumbRadiusPx) / usableWidth).coerceIn(0f, 1f)
+
+                    isPressed = true
+                    var dragging = false
+                    var canceled = false
+                    var lastEmitted = latestValue
+                    var settleJob: Job? = null
+
+                    fun emitFromFraction(frac: Float, fireTapHaptic: Boolean) {
+                        val range = latestRange
+                        val raw = range.start + frac * (range.endInclusive - range.start)
+                        val snapped = snapSliderValue(raw, range, latestStep)
+                        val changed = abs(snapped - lastEmitted) > 0.0001f
+                        if (changed) {
+                            lastEmitted = snapped
+                            latestOnValueChange(snapped)
+                            val atEdge = abs(snapped - range.start) < 0.0001f || abs(snapped - range.endInclusive) < 0.0001f
+                            haptics.perform(if (atEdge) AppHapticKind.Confirm else AppHapticKind.SliderTick)
+                        } else if (fireTapHaptic) {
+                            haptics.perform(AppHapticKind.SliderTick)
+                        }
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        if (change == null) {
+                            canceled = true
+                            break
+                        }
+                        if (!dragging && change.isConsumed) {
+                            canceled = true
+                            break
+                        }
+                        if (!change.pressed) {
+                            break
+                        }
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (!dragging && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                            canceled = true
+                            break
+                        }
+                        if (!dragging && abs(dx) >= touchSlop * 0.45f && abs(dx) >= abs(dy)) {
+                            dragging = true
+                            isDragging = true
+                            settleJob?.cancel()
+                        }
+                        if (dragging) {
+                            change.consume()
+                            val frac = fractionForX(change.position.x)
+                            scope.launch { visualFraction.snapTo(frac) }
+                            emitFromFraction(frac, fireTapHaptic = false)
+                        }
+                    }
+
+                    if (!canceled && !dragging) {
+                        val frac = fractionForX(down.position.x)
+                        emitFromFraction(frac, fireTapHaptic = true)
+                    }
+
+                    val range = latestRange
+                    val finalSpan = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
+                    val finalFrac = ((lastEmitted - range.start) / finalSpan).coerceIn(0f, 1f)
+                    isPressed = false
+                    isDragging = false
+                    settleJob = scope.launch {
+                        visualFraction.animateTo(
+                            targetValue = finalFrac,
+                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 540f),
+                        )
+                    }
+                }
+            }
+            .drawBehind {
+                val centerY = size.height / 2f
+                val trackStart = 4.dp.toPx()
+                val trackEnd = (size.width - 4.dp.toPx()).coerceAtLeast(trackStart + 1f)
+                val thumbMinX = thumbRadiusPx
+                val thumbMaxX = (size.width - thumbRadiusPx).coerceAtLeast(thumbMinX + 1f)
+                val frac = visualFraction.value.coerceIn(0f, 1f)
+                val thumbX = thumbMinX + (thumbMaxX - thumbMinX) * frac
+                val trackPx = trackHeight.toPx()
+                val trackTop = centerY - trackPx / 2f
+                val cornerR = CornerRadius(trackPx / 2f, trackPx / 2f)
+                val thumbW = thumbWidthDp.toPx()
+                val thumbH = thumbHeightDp.toPx()
+                val gapHalf = thumbW / 2f + 5.dp.toPx()
+
+                // Material 3 Expressive segmented active track (left of thumb gap)
+                val activeEnd = (thumbX - gapHalf).coerceAtLeast(trackStart)
+                if (activeEnd - trackStart > 1.5f) {
+                    drawRoundRect(
+                        color = activeColor,
+                        topLeft = Offset(trackStart, trackTop),
+                        size = Size(activeEnd - trackStart, trackPx),
+                        cornerRadius = cornerR,
+                    )
+                }
+
+                // Material 3 Expressive inactive track (right of thumb gap)
+                val inactiveStart = (thumbX + gapHalf).coerceAtMost(trackEnd)
+                if (trackEnd - inactiveStart > 1.5f) {
+                    drawRoundRect(
+                        color = inactiveColor,
+                        topLeft = Offset(inactiveStart, trackTop),
+                        size = Size(trackEnd - inactiveStart, trackPx),
+                        cornerRadius = cornerR,
+                    )
+                    // Subtle M3 stop dot at the right end of inactive track
+                    if (trackEnd - inactiveStart > 10.dp.toPx()) {
+                        drawCircle(
+                            color = endStopDotColor,
+                            radius = 1.8.dp.toPx(),
+                            center = Offset(trackEnd - trackPx / 2f, centerY),
+                        )
+                    }
+                }
+
+                // Material 3 vertical capsule handle
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
+                    size = Size(thumbW, thumbH),
+                    cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
+                )
+            },
+    )
+}
+
+internal fun computeSelectionHeaderCollapse(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    headerItemHeightPx: Int,
+    collapseRangePx: Float,
+): Float {
+    if (collapseRangePx <= 1f) return if (firstVisibleItemIndex > 0) 1f else 0f
+    val scrolledPx = when {
+        firstVisibleItemIndex <= 0 -> firstVisibleItemScrollOffset.coerceAtLeast(0).toFloat()
+        firstVisibleItemIndex == 1 && headerItemHeightPx > 0 ->
+            headerItemHeightPx.toFloat() + firstVisibleItemScrollOffset.coerceAtLeast(0).toFloat()
+        else -> collapseRangePx
+    }
+    return (scrolledPx / collapseRangePx).coerceIn(0f, 1f)
+}
+
+private fun selectionSmoothStep(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * Reusable soft feathered blur/mist backdrop matching the scrubber readout aesthetic.
+ * Respects [LocalVisualPerformance.current.scrubberSoftBlur]: when disabled, smoothly falls back
+ * to a lightweight translucent solid pill without any blur pass.
+ */
+@Composable
+internal fun SaltFeatheredBackdrop(
+    alphaProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    expandHorizontal: Dp = 28.dp,
+    expandVertical: Dp = 18.dp,
+    fallbackCornerRadius: Dp = 14.dp,
+    fallbackExpandHorizontal: Dp = 10.dp,
+    fallbackExpandVertical: Dp = 5.dp,
+) {
+    val salt = saltColors()
+    val softBlurEnabled = LocalVisualPerformance.current.scrubberSoftBlur
+    val mistCore = if (salt.isDark) Color(0xFF0E0F17) else salt.card
+    val coreAlpha = if (salt.isDark) 0.90f else 0.94f
+    val fallbackBg = if (salt.isDark) Color(0xEC161822) else salt.card.copy(alpha = 0.96f)
+    val fallbackBorder = salt.subtleBorder
+
+    if (!softBlurEnabled) {
+        Box(
+            modifier = modifier
+                .drawBehind {
+                    val a = alphaProvider().coerceIn(0f, 1f)
+                    if (a <= 0.004f) return@drawBehind
+                    val padH = fallbackExpandHorizontal.toPx()
+                    val padV = fallbackExpandVertical.toPx()
+                    val r = fallbackCornerRadius.toPx()
+                    drawRoundRect(
+                        color = fallbackBg.copy(alpha = fallbackBg.alpha * a),
+                        topLeft = Offset(-padH, -padV),
+                        size = Size(size.width + padH * 2f, size.height + padV * 2f),
+                        cornerRadius = CornerRadius(r, r),
+                    )
+                    drawRoundRect(
+                        color = fallbackBorder.copy(alpha = fallbackBorder.alpha * a),
+                        topLeft = Offset(-padH, -padV),
+                        size = Size(size.width + padH * 2f, size.height + padV * 2f),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                },
+        )
+        return
+    }
+
+    // True elliptical Gaussian-curve feathered mist drawn directly without offscreen bounding-box clip.
+    // Smoothly reaches alpha = 0 on ALL four sides regardless of aspect ratio or parent alpha animation.
+    Box(
+        modifier = modifier
+            .drawBehind {
+                val a = alphaProvider().coerceIn(0f, 1f)
+                if (a <= 0.004f) return@drawBehind
+                val padH = expandHorizontal.toPx()
+                val padV = expandVertical.toPx()
+                val rx = (size.width * 0.5f + padH).coerceAtLeast(1f)
+                val ry = (size.height * 0.5f + padV).coerceAtLeast(1f)
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                scale(scaleX = 1f, scaleY = ry / rx, pivot = Offset(cx, cy)) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to mistCore.copy(alpha = coreAlpha * a),
+                            0.28f to mistCore.copy(alpha = coreAlpha * 0.88f * a),
+                            0.52f to mistCore.copy(alpha = coreAlpha * 0.52f * a),
+                            0.74f to mistCore.copy(alpha = coreAlpha * 0.18f * a),
+                            0.90f to mistCore.copy(alpha = coreAlpha * 0.04f * a),
+                            1.00f to Color.Transparent,
+                            center = Offset(cx, cy),
+                            radius = rx,
+                        ),
+                        radius = rx,
+                        center = Offset(cx, cy),
+                    )
+                }
+            },
+    )
+}
+
+/**
+ * Floating top bar for multi-select mode on scrollable list pages (Completed & Recycle Bin).
+ * - At scroll top (`scrollCollapse == 0f`), aligns seamlessly pixel-for-pixel with the inline header.
+ * - As the user scrolls down (`scrollCollapse: 0f -> 1f`), "已选 n 项" stays pinned top-left with a
+ *   feathered soft-edge blur backdrop while Search + Filter + Cancel morph smoothly into two compact
+ *   buttons in the top-right corner (`[搜索/筛选]` + `[取消]`).
+ * - When entering/exiting multi-select mid-list (`scrollCollapse > 0.18f`), plays an elastic top
+ *   slide-in / slide-out animation synchronized with the bottom batch action bar.
+ */
+@Composable
+internal fun SaltSelectionFloatingTopBar(
+    selectionMode: Boolean,
+    selectedCount: Int,
+    scrollCollapse: Float,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    activeFilterCount: Int,
+    onOpenFilterSheet: () -> Unit,
+    onExitSelection: () -> Unit,
+    isListScrolling: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalAppHaptics.current
+    val density = LocalDensity.current
+
+    var mounted by remember { mutableStateOf(selectionMode) }
+    var displayedCount by remember { mutableIntStateOf(selectedCount) }
+    if (selectionMode) {
+        SideEffect { displayedCount = selectedCount }
+    }
+    var quickSearchExpanded by remember { mutableStateOf(false) }
+
+    val entryProgress = remember { Animatable(if (selectionMode) 1f else 0f) }
+    val inPlaceTitleProgress = remember { Animatable(if (selectionMode) 1f else 0f) }
+    var animateAsMidList by remember { mutableStateOf(false) }
+    val latestCollapse by rememberUpdatedState(scrollCollapse)
+
+    LaunchedEffect(selectionMode) {
+        if (selectionMode) {
+            val midList = latestCollapse >= 0.18f
+            animateAsMidList = midList
+            mounted = true
+            if (midList) {
+                inPlaceTitleProgress.snapTo(1f)
+                entryProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                )
+            } else {
+                entryProgress.snapTo(1f)
+                inPlaceTitleProgress.snapTo(0f)
+                inPlaceTitleProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(195, easing = FastOutSlowInEasing),
+                )
+            }
+        } else {
+            quickSearchExpanded = false
+            val midList = latestCollapse >= 0.18f
+            animateAsMidList = midList
+            if (midList) {
+                entryProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(175, easing = FastOutSlowInEasing),
+                )
+            } else {
+                inPlaceTitleProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(135, easing = FastOutSlowInEasing),
+                )
+            }
+            if (!selectionMode) mounted = false
+        }
+    }
+
+    // Auto-collapse the floating quick-search bar when the user scrolls the list or returns to the top.
+    LaunchedEffect(isListScrolling, scrollCollapse < 0.22f) {
+        if (quickSearchExpanded && (isListScrolling || scrollCollapse < 0.22f)) {
+            quickSearchExpanded = false
+        }
+    }
+
+    if (!mounted) return
+
+    val effectiveCollapse = scrollCollapse.coerceIn(0f, 1f)
+    val mistAlpha = selectionSmoothStep((effectiveCollapse - 0.08f) / 0.62f)
+    val searchBtnT = selectionSmoothStep((effectiveCollapse - 0.26f) / 0.64f)
+    val hasActiveQueryOrFilter = query.isNotBlank() || activeFilterCount > 0
+    val softBlurEnabled = LocalVisualPerformance.current.scrubberSoftBlur
+    val textShadowColor = if (salt.isDark) Color.Black.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.82f)
+    val primaryColor = colors.primary
+    val titleStyle = MaterialTheme.typography.headlineSmall
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 18.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: pinned "已选 n 项" with feathered soft-edge blur halo
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        val ep = entryProgress.value.coerceIn(0f, 1f)
+                        val tp = inPlaceTitleProgress.value.coerceIn(0f, 1f)
+                        val combinedAlpha = ep * tp
+                        alpha = combinedAlpha
+                        val scrollScale = 1f - 0.08f * mistAlpha
+                        val entryScale = if (animateAsMidList) 0.92f + 0.08f * ep else 1f
+                        val s = scrollScale * entryScale
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        translationY = if (animateAsMidList) {
+                            (1f - ep) * (-18.dp.toPx())
+                        } else {
+                            (1f - tp) * (10.dp.toPx())
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                SaltFeatheredBackdrop(
+                    alphaProvider = { mistAlpha },
+                    modifier = Modifier.matchParentSize(),
+                    expandHorizontal = 30.dp,
+                    expandVertical = 20.dp,
+                )
+                val dynamicShadow = if (softBlurEnabled && mistAlpha > 0.04f) {
+                    Shadow(
+                        color = textShadowColor.copy(alpha = textShadowColor.alpha * mistAlpha),
+                        offset = Offset(0f, 1.5f),
+                        blurRadius = 7f,
+                    )
+                } else {
+                    null
+                }
+                val styledTitle = if (dynamicShadow != null) titleStyle.copy(shadow = dynamicShadow) else titleStyle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.semantics(mergeDescendants = true) { heading() },
+                ) {
+                    Text(text = "已选 ", style = styledTitle, color = primaryColor, maxLines = 1)
+                    AnimatedContent(
+                        targetState = displayedCount,
+                        transitionSpec = {
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (slideInVertically(tween(170, easing = FastOutSlowInEasing)) { dir * it * 2 / 3 } +
+                                fadeIn(tween(150, easing = FastOutSlowInEasing)))
+                                .togetherWith(
+                                    slideOutVertically(tween(130, easing = FastOutSlowInEasing)) { -dir * it * 2 / 3 } +
+                                        fadeOut(tween(110, easing = FastOutSlowInEasing)),
+                                )
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "floatingSelectionTitleCount",
+                    ) { count ->
+                        Text(text = count.toString(), style = styledTitle, color = primaryColor, maxLines = 1)
+                    }
+                    Text(text = " 项", style = styledTitle, color = primaryColor, maxLines = 1)
+                }
+            }
+
+            // Middle: completely click-through empty gap so cards between left & right remain interactive
+            Spacer(Modifier.weight(1f))
+
+            // Right: two compact buttons ([搜索/筛选] morphs in on scroll + [取消] stays anchored)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer {
+                    val ep = entryProgress.value.coerceIn(0f, 1f)
+                    val staggered = if (animateAsMidList) {
+                        ((ep - 0.08f) / 0.92f).coerceIn(0f, 1f)
+                    } else {
+                        inPlaceTitleProgress.value.coerceIn(0f, 1f)
+                    }
+                    alpha = staggered
+                    val s = if (animateAsMidList) 0.88f + 0.12f * staggered else 0.94f + 0.06f * staggered
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(1f, 0.5f)
+                    translationY = if (animateAsMidList) (1f - staggered) * (-14.dp.toPx()) else 0f
+                },
+            ) {
+                val floatingBg = lerp(
+                    MaterialTheme.colorScheme.secondaryContainer,
+                    if (salt.isDark) Color(0xEB1D1F2C) else salt.card.copy(alpha = 0.94f),
+                    mistAlpha,
+                )
+                val floatingBorderColor = salt.subtleBorder.copy(alpha = mistAlpha * 0.90f)
+
+                // Button 1: compact merged [搜索/筛选] button (smoothly morphs in when scrolling down)
+                if (searchBtnT > 0.01f) {
+                    val searchActive = quickSearchExpanded || hasActiveQueryOrFilter
+                    val searchFill = if (searchActive) salt.accentSoftBg else floatingBg
+                    val searchTint = if (searchActive) salt.accentSoftFg else colors.onSurface
+                    val searchBorder = if (searchActive) colors.primary.copy(alpha = 0.55f) else floatingBorderColor
+                    val searchInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .graphicsLayer {
+                                alpha = searchBtnT
+                                val s = 0.74f + 0.26f * searchBtnT
+                                scaleX = s
+                                scaleY = s
+                                translationX = (1f - searchBtnT) * with(density) { 18.dp.toPx() }
+                                transformOrigin = TransformOrigin(1f, 0.5f)
+                            },
+                    ) {
+                        SaltFeatheredBackdrop(
+                            alphaProvider = { mistAlpha * searchBtnT * 0.85f },
+                            modifier = Modifier.matchParentSize(),
+                            expandHorizontal = 16.dp,
+                            expandVertical = 14.dp,
+                            fallbackCornerRadius = 11.dp,
+                            fallbackExpandHorizontal = 0.dp,
+                            fallbackExpandVertical = 0.dp,
+                        )
+                        Surface(
+                            onClick = {
+                                if (selectionMode && searchBtnT > 0.25f) {
+                                    haptics.perform(AppHapticKind.SubtleTick)
+                                    quickSearchExpanded = !quickSearchExpanded
+                                }
+                            },
+                            enabled = selectionMode && searchBtnT > 0.25f,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = if (quickSearchExpanded) "收起搜索与筛选" else "搜索与筛选"
+                                }
+                                .saltPressBounce(searchInteraction, pressedScale = 0.90f, pressedAlpha = 0.84f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = searchFill,
+                            contentColor = searchTint,
+                            border = BorderStroke(1.dp, searchBorder),
+                            interactionSource = searchInteraction,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = if (activeFilterCount > 0 || query.isNotBlank()) 9.dp else 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(if (quickSearchExpanded) R.drawable.ic_clear else R.drawable.ic_search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                if (activeFilterCount > 0) {
+                                    Text(
+                                        text = activeFilterCount.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                } else if (query.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.primary),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Button 2: [取消] button (stays anchored top-right, gains frosted floating coat on scroll)
+                val cancelInteraction = remember { MutableInteractionSource() }
+                Box {
+                    SaltFeatheredBackdrop(
+                        alphaProvider = { mistAlpha * 0.85f },
+                        modifier = Modifier.matchParentSize(),
+                        expandHorizontal = 16.dp,
+                        expandVertical = 14.dp,
+                        fallbackCornerRadius = 11.dp,
+                        fallbackExpandHorizontal = 0.dp,
+                        fallbackExpandVertical = 0.dp,
+                    )
+                    Surface(
+                        onClick = {
+                            if (selectionMode) {
+                                haptics.perform(AppHapticKind.SubtleTick)
+                                onExitSelection()
+                            }
+                        },
+                        enabled = selectionMode,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "取消"
+                            }
+                            .saltPressBounce(cancelInteraction, pressedScale = 0.90f, pressedAlpha = 0.84f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = floatingBg,
+                        contentColor = colors.onSecondaryContainer,
+                        border = BorderStroke(1.dp, floatingBorderColor),
+                        interactionSource = cancelInteraction,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_clear),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text("取消", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expandable in-place floating Search + Filter panel (Plan A: preserves scroll position)
+        AnimatedVisibility(
+            visible = quickSearchExpanded && selectionMode && effectiveCollapse >= 0.22f,
+            enter = expandVertically(
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 440f),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(170, easing = FastOutSlowInEasing)),
+            exit = shrinkVertically(
+                animationSpec = spring(dampingRatio = 0.96f, stiffness = 480f),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(120, easing = FastOutSlowInEasing)),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = if (salt.isDark) Color(0xF0181A24) else salt.card.copy(alpha = 0.97f),
+                border = BorderStroke(1.dp, salt.subtleBorder),
+                shadowElevation = 10.dp,
+            ) {
+                var fieldHeightPx by remember { mutableIntStateOf(0) }
+                val fieldHeight = if (fieldHeightPx == 0) 42.dp else with(density) { fieldHeightPx.toDp() }
+                val filterActive = activeFilterCount > 0
+                val filterInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SaltTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = "搜索标题、歌手或文件名",
+                        modifier = Modifier.weight(1f).onSizeChanged { fieldHeightPx = it.height },
+                        maxLines = 1,
+                        showClear = true,
+                        singleLine = true,
+                    )
+                    Surface(
+                        onClick = {
+                            haptics.perform(AppHapticKind.SubtleTick)
+                            onOpenFilterSheet()
+                        },
+                        modifier = Modifier
+                            .height(fieldHeight)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = if (filterActive) "筛选与排序，已启用 $activeFilterCount 项筛选条件" else "筛选与排序"
+                            }
+                            .saltPressBounce(filterInteraction, pressedScale = 0.93f, pressedAlpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (filterActive) salt.accentSoftBg else salt.subCard,
+                        contentColor = if (filterActive) salt.accentSoftFg else colors.onSurfaceVariant,
+                        border = BorderStroke(1.dp, if (filterActive) colors.primary else salt.subtleBorder),
+                        interactionSource = filterInteraction,
+                    ) {
+                        Row(
+                            modifier = Modifier.widthIn(min = 44.dp).padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_filter), contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (filterActive) {
+                                Text(
+                                    text = activeFilterCount.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.clearAndSetSemantics { },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -3,7 +3,9 @@ package io.github.bilidownload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -28,17 +30,119 @@ internal enum class BiliDanmakuFormat(val setting: String, val label: String) {
     Xml("xml", "外挂 XML 文件"),
     Ass("ass", "外挂 ASS 字幕文件"),
     EmbedMkv("embed_mkv", "内嵌弹幕（MKV，可开关）"),
-    BurnMp4("burn_mp4", "烧录弹幕（MP4，Windows）");
+    BurnMp4("burn_mp4", "烧录弹幕（MP4，硬件加速）");
 
-    val androidFormat: BiliDanmakuFormat get() = if (this == BurnMp4) EmbedMkv else this
+    val androidFormat: BiliDanmakuFormat get() = this
 
     companion object {
         fun fromSetting(value: String?): BiliDanmakuFormat = entries.firstOrNull { it.setting == value } ?: Off
     }
 }
 
-internal suspend fun BiliApi.getDanmaku(item: MediaItem, format: BiliDanmakuFormat): MediaSidecar? {
+internal suspend fun BiliApi.getDanmakuComments(item: MediaItem): List<DanmakuComment>? {
+    if (item.cid <= 0 || item.usesBridge || item.netease != null) return null
+    val segmented = tryFetchSegmentedDanmaku(item)
+    if (!segmented.isNullOrEmpty()) return segmented
+    val xmlSidecar = getDanmaku(item, BiliDanmakuFormat.Xml) ?: return null
+    return withContext(Dispatchers.Default) {
+        val coroutine = currentCoroutineContext()
+        BiliDanmaku.parseXmlComments(xmlSidecar.bytes) { coroutine.ensureActive() }
+    }
+}
+
+private suspend fun BiliApi.tryFetchSegmentedDanmaku(item: MediaItem): List<DanmakuComment>? =
+    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+        try {
+            var totalSegments = 1
+            val viewUrl = if (item.aid > 0) {
+                "https://api.bilibili.com/x/v2/dm/web/view?type=1&oid=${item.cid}&pid=${item.aid}"
+            } else {
+                "https://api.bilibili.com/x/v2/dm/web/view?type=1&oid=${item.cid}"
+            }
+            val viewBytes = fetchDanmakuBinary(viewUrl)
+            if (viewBytes != null && viewBytes.isNotEmpty()) {
+                val meta = DanmakuProtobuf.parseViewReply(viewBytes)
+                if (meta.state == 1) return@withTimeoutOrNull emptyList()
+                if (meta.totalSegments > 0) totalSegments = meta.totalSegments.coerceIn(1, 30)
+            }
+            val gate = kotlinx.coroutines.sync.Semaphore(4)
+            val segments = coroutineScope {
+                (1..totalSegments).map { segIdx ->
+                    async(Dispatchers.IO) {
+                        gate.acquire()
+                        try {
+                            val segUrl = if (item.aid > 0) {
+                                "https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${item.cid}&pid=${item.aid}&segment_index=$segIdx"
+                            } else {
+                                "https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${item.cid}&segment_index=$segIdx"
+                            }
+                            fetchDanmakuBinary(segUrl)?.let(DanmakuProtobuf::parseSegReply)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }.map { it.await() }
+            }
+            val combined = ArrayList<DanmakuComment>()
+            val seenIds = HashSet<Long>()
+            for (list in segments) {
+                if (list == null) continue
+                for (c in list) {
+                    if (c.id == 0L || seenIds.add(c.id)) combined += c
+                }
+            }
+            combined.takeIf { it.isNotEmpty() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+private suspend fun BiliApi.fetchDanmakuBinary(url: String): ByteArray? = withContext(Dispatchers.IO) {
+    val conn = connection(url).apply {
+        connectTimeout = 6_000
+        readTimeout = 8_000
+        setRequestProperty("Accept-Encoding", "gzip, deflate")
+    }
+    val coroutine = currentCoroutineContext()
+    val monitor = CoroutineScope(coroutine).launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+        try { awaitCancellation() } finally { conn.disconnect() }
+    }
+    try {
+        if (conn.responseCode != 200) return@withContext null
+        val raw = conn.inputStream.use { BiliDanmaku.readBounded(it) { coroutine.ensureActive() } }
+            ?: return@withContext null
+        BiliDanmaku.decode(raw, conn.contentEncoding) { coroutine.ensureActive() }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } finally {
+        monitor.cancel()
+        conn.disconnect()
+    }
+}
+
+internal suspend fun BiliApi.getDanmaku(
+    item: MediaItem,
+    format: BiliDanmakuFormat,
+    style: DanmakuStyleSettings = DanmakuStyleSettings.DEFAULT,
+    videoWidth: Int = 1280,
+    videoHeight: Int = 720,
+): MediaSidecar? {
     if (format == BiliDanmakuFormat.Off || item.cid <= 0 || item.usesBridge || item.netease != null) return null
+    if (format != BiliDanmakuFormat.Xml) {
+        val segmented = tryFetchSegmentedDanmaku(item)
+        if (!segmented.isNullOrEmpty()) {
+            val withIntro = DanmakuLayoutEngine.withSourceBvidIntro(segmented, item.bvid, style)
+            val ass = withContext(Dispatchers.Default) {
+                val placed = DanmakuLayoutEngine.layout(withIntro, videoWidth, videoHeight, style)
+                if (placed.isEmpty()) null else DanmakuLayoutEngine.toStyledAss(placed, videoWidth, videoHeight, style)
+            }
+            if (ass != null) return MediaSidecar(SidecarFormat.DanmakuAss, ass)
+        }
+    }
     val response = withContext(Dispatchers.IO) {
         val conn = connection("https://comment.bilibili.com/${item.cid}.xml", cookieOverride = "").apply {
             connectTimeout = 6_000
@@ -143,6 +247,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     }
 
     fun isXml(xml: ByteArray, check: () -> Unit = {}): Boolean = parse(xml, null, check)
+
+    fun parseXmlComments(xml: ByteArray, check: () -> Unit = {}): List<DanmakuComment>? {
+        val raw = ArrayList<Comment>()
+        if (!parse(xml, { if (raw.size < MAX_COMMENTS) raw += it }, check)) return null
+        var nextId = 1L
+        return raw.map { (fields, text) ->
+            val motion = when (fields.motion) {
+                Motion.Left -> DanmakuMotion.Scroll
+                Motion.Right -> DanmakuMotion.Reverse
+                Motion.Top -> DanmakuMotion.Top
+                Motion.Bottom -> DanmakuMotion.Bottom
+            }
+            DanmakuComment(nextId++, fields.start * 10, motion, fields.size, fields.rgb, text)
+        }
+    }
 
     fun toAss(xml: ByteArray, check: () -> Unit = {}): String? {
         val comments = ArrayList<Comment>()

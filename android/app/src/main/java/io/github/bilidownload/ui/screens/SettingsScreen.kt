@@ -21,6 +21,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,8 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -86,18 +91,24 @@ internal fun SettingsScreen(
     navLiquidDeform: Float,
     navDockPressScale: Float,
     navRealtimeBlur: Boolean,
+    visualPerformance: VisualPerformanceSettings = VisualPerformanceSettings.DEFAULT,
     expandRelated: Boolean,
     detectClipboard: Boolean,
     autoJumpQueueOnDownload: Boolean,
     autoJumpCompletedOnFinish: Boolean,
     quickFabEnabled: Boolean,
     quickFabPosition: String,
+    quickScrubberStyle: QuickScrubberStyle,
+    quickScrubberKeepOpen: Boolean,
+    preciseSliderStep: Boolean = false,
+    hapticFeedbackLevel: HapticFeedbackLevel = HapticFeedbackLevel.DEFAULT,
     xGrouped: Boolean,
     autoCollectionDirectory: Boolean,
     saveNeteaseLyrics: Boolean,
     embedNeteaseLyrics: Boolean,
     downloadVideoSubtitles: Boolean,
     biliDanmakuFormat: BiliDanmakuFormat,
+    danmakuStyle: DanmakuStyleSettings = DanmakuStyleSettings.DEFAULT,
     downloadPerformance: DownloadPerformanceSettings,
     networkSettings: NetworkSettings,
     directory: String?,
@@ -134,6 +145,7 @@ internal fun SettingsScreen(
     onNavLiquidDeformChange: (Float) -> Unit,
     onNavDockPressScaleChange: (Float) -> Unit,
     onNavRealtimeBlur: (Boolean) -> Unit,
+    onVisualPerformanceChange: (VisualPerformanceSettings) -> Unit = {},
     onResetNavAnim: () -> Unit,
     onExpandChange: (Boolean) -> Unit,
     onDetectChange: (Boolean) -> Unit,
@@ -141,13 +153,19 @@ internal fun SettingsScreen(
     onAutoJumpCompletedOnFinishChange: (Boolean) -> Unit,
     onQuickFabEnabledChange: (Boolean) -> Unit,
     onQuickFabPositionChange: (String) -> Unit,
+    onQuickScrubberStyleChange: (QuickScrubberStyle) -> Unit,
+    onQuickScrubberKeepOpenChange: (Boolean) -> Unit,
+    onPreciseSliderStepChange: (Boolean) -> Unit = {},
+    onHapticFeedbackLevelChange: (HapticFeedbackLevel) -> Unit = {},
     onXGroupedChange: (Boolean) -> Unit,
     onAutoCollectionDirectoryChange: (Boolean) -> Unit,
     onSaveNeteaseLyricsChange: (Boolean) -> Unit,
     onEmbedNeteaseLyricsChange: (Boolean) -> Unit,
     onDownloadVideoSubtitlesChange: (Boolean) -> Unit,
     onBiliDanmakuFormatChange: (BiliDanmakuFormat) -> Unit,
+    onDanmakuStyleChange: (DanmakuStyleSettings) -> Unit = {},
     onConcurrentDownloadsChange: (Int) -> Unit,
+    onDownloadThreadsChange: (Int) -> Unit,
     onTaskSpeedLimitChange: (Int) -> Unit,
     onSaveNetworkSettings: (NetworkSettings) -> Unit,
     transferringFiles: Boolean,
@@ -159,11 +177,18 @@ internal fun SettingsScreen(
     onSaveNaming: () -> Unit,
     onResetNaming: () -> Unit,
     onOpenGithub: () -> Unit,
+    appUpdateState: AppUpdateCheckState = AppUpdateCheckState.Idle,
+    onCheckAppUpdate: () -> Unit = {},
+    recycleBinCount: Int = 0,
+    recycleBinAutoDeleteDays: Int = RecycleBinPolicy.DISABLED_DAYS,
+    recycleBinContent: @Composable () -> Unit = {},
 ) {
     var showNamingVariables by rememberSaveable { mutableStateOf(false) }
     var namingPreviewSample by rememberSaveable { mutableStateOf("video") }
     var showPageAnimParams by rememberSaveable { mutableStateOf(false) }
     var showNavAnimParams by rememberSaveable { mutableStateOf(false) }
+    var showDanmakuStylePanel by rememberSaveable { mutableStateOf(false) }
+    var showCustomAccentDialog by rememberSaveable { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
     var neteaseMenuOpen by remember { mutableStateOf(false) }
@@ -186,14 +211,30 @@ internal fun SettingsScreen(
         }
     }
 
+    if (showCustomAccentDialog) {
+        CustomAccentColorDialog(
+            currentAccent = accent,
+            onDismiss = { showCustomAccentDialog = false },
+            onApply = { newKey ->
+                showCustomAccentDialog = false
+                onAccentChange(newKey)
+            },
+        )
+    }
+
     BackHandler(enabled = subPage != "Overview") {
-        onSubPageChange("Overview")
+        onSubPageChange(if (subPage == "Performance") "Appearance" else "Overview")
     }
 
     AnimatedContent(
         targetState = subPage,
         transitionSpec = {
-            val forward = targetState != "Overview"
+            fun pageDepth(p: String): Int = when (p) {
+                "Overview" -> 0
+                "Performance" -> 2
+                else -> 1
+            }
+            val forward = pageDepth(targetState) >= pageDepth(initialState)
             val enterMs = if (forward) subPageAnimDurationMs else SubPageAnimationSettings.backDurationMs(subPageAnimDurationMs)
             val exitMs = if (forward) (enterMs * 0.80f).roundToInt() else enterMs
             val dampingRange = SubPageAnimationSettings.DAMPING_RANGE
@@ -237,6 +278,7 @@ internal fun SettingsScreen(
     ) { page ->
         val pagePadding = saltPagePadding(hasFloatingBar = page == "Overview")
         when (page) {
+            "RecycleBin" -> recycleBinContent()
             "Accounts" -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = pagePadding,
@@ -466,7 +508,7 @@ internal fun SettingsScreen(
                 contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "appearance_header", contentType = "sub_header") { SettingsSubHeader("外观与交互动效", onBack = { onSubPageChange("Overview") }) }
+                item(key = "appearance_header", contentType = "sub_header") { SettingsSubHeader("外观与交互", onBack = { onSubPageChange("Overview") }) }
                 item(key = "appearance_theme", contentType = "card") {
                     SaltSectionTitle("主题与显示")
                     SaltCard {
@@ -476,14 +518,7 @@ internal fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 SaltLeadingIconBox(iconRes = R.drawable.ic_palette)
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("深浅模式", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "切换浅色、深色或跟随系统设置",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text("深浅模式", style = MaterialTheme.typography.titleMedium)
                             }
 
                             SaltSegmentedControl(
@@ -508,11 +543,20 @@ internal fun SettingsScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("主题强调色", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        text = AccentPreset.fromKey(accent).label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    AnimatedContent(
+                                        targetState = AccentPreset.displayLabel(accent),
+                                        transitionSpec = {
+                                            fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                                fadeOut(tween(110, easing = FastOutSlowInEasing))
+                                        },
+                                        label = "accentSubtitleLabel",
+                                    ) { shown ->
+                                        Text(
+                                            text = shown,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
 
@@ -523,6 +567,7 @@ internal fun SettingsScreen(
                             ) {
                                 listOf(AccentPreset.Pink, AccentPreset.Blue, AccentPreset.Jade, AccentPreset.Amber).forEach { preset ->
                                     val selected = accent == preset.key
+                                    val swatchHaptics = LocalAppHaptics.current
                                     val swatchInteraction = remember { MutableInteractionSource() }
                                     val swatchPressed by swatchInteraction.collectIsPressedAsState()
                                     val swatchScale by animateFloatAsState(
@@ -548,6 +593,7 @@ internal fun SettingsScreen(
                                                 else Modifier,
                                             )
                                             .clickable(interactionSource = swatchInteraction, indication = null) {
+                                                swatchHaptics.perform(AppHapticKind.Segment)
                                                 onAccentChange(preset.key)
                                             },
                                         contentAlignment = Alignment.Center,
@@ -561,23 +607,65 @@ internal fun SettingsScreen(
                                                 painter = painterResource(R.drawable.ic_check),
                                                 contentDescription = preset.label,
                                                 modifier = Modifier.size(16.dp),
-                                                tint = Color.White,
+                                                tint = CustomAccentGenerator.contrastOnColor(preset.swatchColor),
                                             )
                                         }
                                     }
                                 }
 
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    Spacer(Modifier.weight(1f))
-                                    val dynamicSelected = accent == AccentPreset.Dynamic.key
-                                    val chipInteraction = remember { MutableInteractionSource() }
-                                    FilterChip(
-                                        selected = dynamicSelected,
-                                        onClick = { onAccentChange(if (dynamicSelected) AccentPreset.Pink.key else AccentPreset.Dynamic.key) },
-                                        label = { Text("动态取色") },
-                                        shape = RoundedCornerShape(20.dp),
-                                        interactionSource = chipInteraction,
-                                        modifier = Modifier.saltPressBounce(chipInteraction, pressedScale = 0.93f, pressedAlpha = 0.85f),
+                                val customOrDynamicSelected = AccentPreset.isCustom(accent) || accent == AccentPreset.Dynamic.key
+                                val customRgb = AccentPreset.parseCustomRgb(accent)
+                                val customHaptics = LocalAppHaptics.current
+                                val customInteraction = remember { MutableInteractionSource() }
+                                val customPressed by customInteraction.collectIsPressedAsState()
+                                val customScale by animateFloatAsState(
+                                    targetValue = when {
+                                        customPressed -> 0.90f
+                                        customOrDynamicSelected -> 1.08f
+                                        else -> 1.0f
+                                    },
+                                    animationSpec = spring(dampingRatio = 0.60f, stiffness = 480f),
+                                    label = "swatchScale_Custom",
+                                )
+                                val rainbowBrush = remember {
+                                    Brush.sweepGradient(
+                                        listOf(
+                                            Color(0xFFFB7299),
+                                            Color(0xFFE79A3A),
+                                            Color(0xFF289668),
+                                            Color(0xFF2B7CE9),
+                                            Color(0xFF9C5BFF),
+                                            Color(0xFFFB7299),
+                                        ),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .graphicsLayer {
+                                            scaleX = customScale
+                                            scaleY = customScale
+                                        }
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (customRgb != null) Modifier.background(Color(0xFF000000 or customRgb.toLong()))
+                                            else Modifier.background(rainbowBrush),
+                                        )
+                                        .then(
+                                            if (customOrDynamicSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            else Modifier,
+                                        )
+                                        .clickable(interactionSource = customInteraction, indication = null) {
+                                            customHaptics.perform(AppHapticKind.SubtleTick)
+                                            showCustomAccentDialog = true
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(if (customOrDynamicSelected) R.drawable.ic_edit else R.drawable.ic_palette),
+                                        contentDescription = "自定义强调色",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = Color.White,
                                     )
                                 }
                             }
@@ -591,14 +679,7 @@ internal fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 SaltLeadingIconBox(iconRes = R.drawable.ic_density)
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("列表显示密度", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "调整下载队列与已完成卡片高度与信息密度",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text("列表显示密度", style = MaterialTheme.typography.titleMedium)
                             }
 
                             SaltSegmentedControl(
@@ -613,9 +694,20 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_info,
                             title = "显示设置主页说明",
-                            subtitle = "关闭后设置主页切换为极简单行样式",
+                            subtitle = "关闭后隐藏设置首页各项副标题",
                             checked = showSettingsDescriptions,
                             onCheckedChange = onShowSettingsDescriptionsChange,
+                        )
+
+                        SaltInsetDivider()
+
+                        SettingsOverviewEntry(
+                            iconRes = R.drawable.ic_settings,
+                            title = "性能与视觉",
+                            subtitle = "预设档位、实时模糊、柔化读数与封面画质",
+                            badgeText = visualPerformance.matchingPreset().label,
+                            badgeTone = BadgeTone.Accent,
+                            onClick = { onSubPageChange("Performance") },
                         )
                     }
                 }
@@ -641,7 +733,10 @@ internal fun SettingsScreen(
                                 valueLabel = "$pageAnimDurationMs ms",
                                 value = pageAnimDurationMs.toFloat(),
                                 valueRange = 200f..520f,
-                                onValueChange = { onPageAnimDurationChange(((it / 20f).roundToInt() * 20).coerceIn(200, 520)) },
+                                step = if (preciseSliderStep) 1f else 20f,
+                                inputUnit = "ms",
+                                inputDecimals = 0,
+                                onValueChange = { onPageAnimDurationChange(it.roundToInt().coerceIn(200, 520)) },
                             )
                             val hint = when {
                                 pageAnimDamping >= 0.96f -> "顺滑"
@@ -653,14 +748,19 @@ internal fun SettingsScreen(
                                 valueLabel = "${String.format(Locale.US, "%.2f", pageAnimDamping)} · $hint",
                                 value = pageAnimDamping,
                                 valueRange = 0.72f..1.00f,
-                                onValueChange = { onPageAnimDampingChange((it * 100f).roundToInt() / 100f) },
+                                step = if (preciseSliderStep) 0.01f else 0.02f,
+                                inputDecimals = 2,
+                                onValueChange = { onPageAnimDampingChange(((it * 100f).roundToInt() / 100f).coerceIn(0.72f, 1.00f)) },
                             )
                             SettingsParamSlider(
                                 label = "动效幅度",
                                 valueLabel = String.format(Locale.US, "%.1fx", pageAnimIntensity),
                                 value = pageAnimIntensity,
                                 valueRange = 0.5f..1.6f,
-                                onValueChange = { onPageAnimIntensityChange((it * 10f).roundToInt() / 10f) },
+                                step = 0.1f,
+                                inputUnit = "x",
+                                inputDecimals = 1,
+                                onValueChange = { onPageAnimIntensityChange(((it * 10f).roundToInt() / 10f).coerceIn(0.5f, 1.6f)) },
                             )
                         }
 
@@ -671,6 +771,7 @@ internal fun SettingsScreen(
                             durationMs = subPageAnimDurationMs,
                             damping = subPageAnimDamping,
                             intensity = subPageAnimIntensity,
+                            preciseSliderStep = preciseSliderStep,
                             onStyleChange = onSubPageAnimStyle,
                             onDurationChange = onSubPageAnimDurationMs,
                             onDampingChange = onSubPageAnimDamping,
@@ -679,17 +780,6 @@ internal fun SettingsScreen(
                         )
 
                         SaltInsetDivider()
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            SaltSwitchRow(
-                                iconRes = R.drawable.ic_palette,
-                                title = "悬浮栏实时模糊",
-                                subtitle = "关闭后改用渐变玻璃底色以降低 GPU 开销",
-                                checked = navRealtimeBlur,
-                                onCheckedChange = onNavRealtimeBlur,
-                            )
-                            SaltInsetDivider()
-                        }
 
                         val navChevronRotation by animateFloatAsState(
                             targetValue = if (showNavAnimParams) 90f else 0f,
@@ -733,32 +823,91 @@ internal fun SettingsScreen(
                                 valueLabel = "${String.format(Locale.US, "%.1f", navFollowSpeed)} · $followHint",
                                 value = navFollowSpeed,
                                 valueRange = 14f..34f,
-                                onValueChange = { onNavFollowSpeedChange(((it * 2f).roundToInt() / 2f).coerceIn(14f, 34f)) },
+                                step = if (preciseSliderStep) 0.1f else 0.5f,
+                                inputDecimals = 1,
+                                onValueChange = { onNavFollowSpeedChange(((it * 10f).roundToInt() / 10f).coerceIn(14f, 34f)) },
                             )
                             SettingsParamSlider(
                                 label = "Q 弹程度",
                                 valueLabel = "${(navBounciness * 100f).roundToInt()}%",
                                 value = navBounciness,
                                 valueRange = 0f..1f,
-                                onValueChange = { onNavBouncinessChange(((it * 50f).roundToInt() / 50f).coerceIn(0f, 1f)) },
+                                step = if (preciseSliderStep) 0.01f else 0.02f,
+                                inputUnit = "%",
+                                inputScale = 100f,
+                                inputDecimals = 0,
+                                onValueChange = { onNavBouncinessChange(((it * 100f).roundToInt() / 100f).coerceIn(0f, 1f)) },
                             )
                             SettingsParamSlider(
                                 label = "液态形变",
                                 valueLabel = String.format(Locale.US, "%.2fx", navLiquidDeform),
                                 value = navLiquidDeform,
                                 valueRange = 0.3f..2.0f,
-                                onValueChange = { onNavLiquidDeformChange(((it * 20f).roundToInt() / 20f).coerceIn(0.3f, 2.0f)) },
+                                step = if (preciseSliderStep) 0.01f else 0.05f,
+                                inputUnit = "x",
+                                inputDecimals = 2,
+                                onValueChange = { onNavLiquidDeformChange(((it * 100f).roundToInt() / 100f).coerceIn(0.3f, 2.0f)) },
                             )
                             SettingsParamSlider(
                                 label = "按下放大",
-                                valueLabel = if (navDockPressScale <= 1.001f) {
+                                valueLabel = if (navDockPressScale <= 1.0005f) {
                                     "关闭"
                                 } else {
                                     String.format(Locale.US, "+%.1f%%", (navDockPressScale - 1f) * 100f)
                                 },
                                 value = navDockPressScale,
                                 valueRange = 1.00f..1.08f,
-                                onValueChange = { onNavDockPressScaleChange(((it * 200f).roundToInt() / 200f).coerceIn(1.00f, 1.08f)) },
+                                step = if (preciseSliderStep) 0.001f else 0.005f,
+                                inputUnit = "%",
+                                inputScale = 100f,
+                                inputOffset = 1f,
+                                inputDecimals = 1,
+                                onValueChange = { onNavDockPressScaleChange(((it * 1000f).roundToInt() / 1000f).coerceIn(1.00f, 1.08f)) },
+                            )
+                        }
+
+                        SaltInsetDivider()
+
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_settings,
+                            title = "滑条精细调节",
+                            subtitle = "步进与显示精度一致，随时可点数字手输",
+                            checked = preciseSliderStep,
+                            onCheckedChange = onPreciseSliderStepChange,
+                        )
+
+                        SaltInsetDivider()
+
+                        val hapticsPreview = LocalAppHaptics.current
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("震动反馈", style = MaterialTheme.typography.titleMedium)
+                            AnimatedContent(
+                                targetState = hapticFeedbackLevel.description,
+                                transitionSpec = {
+                                    (fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(110, easing = FastOutSlowInEasing)))
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "hapticDescText",
+                            ) { desc ->
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            SaltSegmentedControl(
+                                options = HapticFeedbackLevel.entries.map { it.key to it.label },
+                                selectedValue = hapticFeedbackLevel.key,
+                                onSelect = { key ->
+                                    val next = HapticFeedbackLevel.fromPref(key)
+                                    onHapticFeedbackLevelChange(next)
+                                    hapticsPreview.previewLevel(next)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -770,7 +919,7 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_paste,
                             title = "解析页快捷悬浮按钮",
-                            subtitle = "一键依次执行粘贴剪贴板链接、解析与下载",
+                            subtitle = "一键粘贴、解析并下载",
                             checked = quickFabEnabled,
                             onCheckedChange = onQuickFabEnabledChange,
                         )
@@ -784,6 +933,168 @@ internal fun SettingsScreen(
                                 options = listOf("Left" to "左下角", "Center" to "居中", "Right" to "右下角"),
                                 selectedValue = quickFabPosition,
                                 onSelect = onQuickFabPositionChange,
+                            )
+                        }
+                        SaltInsetDivider()
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("长按回到顶部快速定位样式", style = MaterialTheme.typography.titleMedium)
+                            AnimatedContent(
+                                targetState = quickScrubberStyle.description,
+                                transitionSpec = {
+                                    (fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(110, easing = FastOutSlowInEasing)))
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "scrubberDescText",
+                            ) { desc ->
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            SaltSegmentedControl(
+                                options = QuickScrubberStyle.entries.map { it.key to it.label },
+                                selectedValue = quickScrubberStyle.key,
+                                onSelect = { onQuickScrubberStyleChange(QuickScrubberStyle.fromPref(it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        SaltInsetDivider()
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_settings,
+                            title = "长按松手后保持滑轨显示",
+                            subtitle = "松手保留滑轨，点触他处直接操作并收回",
+                            checked = quickScrubberKeepOpen,
+                            onCheckedChange = onQuickScrubberKeepOpenChange,
+                        )
+                    }
+                }
+            }
+
+            "Performance" -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = pagePadding,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "perf_header", contentType = "sub_header") {
+                    SettingsSubHeader("性能与视觉", onBack = { onSubPageChange("Appearance") })
+                }
+                item(key = "perf_preset", contentType = "card") {
+                    val matchedPreset = visualPerformance.matchingPreset()
+                    SaltSectionTitle("一键性能预设")
+                    SaltCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("视觉档位", style = MaterialTheme.typography.titleMedium)
+                                AnimatedContent(
+                                    targetState = matchedPreset,
+                                    transitionSpec = {
+                                        (fadeIn(tween(170)) + scaleIn(tween(170), initialScale = 0.90f)) togetherWith
+                                            (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.90f))
+                                    },
+                                    label = "perfPresetBadge",
+                                ) { preset ->
+                                    SaltStatusBadge(
+                                        text = preset.label,
+                                        tone = if (preset == PerformancePreset.Custom) BadgeTone.Neutral else BadgeTone.Accent,
+                                    )
+                                }
+                            }
+                            SaltSegmentedControl(
+                                options = listOf(
+                                    PerformancePreset.Low.key to PerformancePreset.Low.label,
+                                    PerformancePreset.Balanced.key to PerformancePreset.Balanced.label,
+                                    PerformancePreset.High.key to PerformancePreset.High.label,
+                                ),
+                                selectedValue = matchedPreset.key,
+                                onSelect = { key ->
+                                    val preset = when (key) {
+                                        PerformancePreset.Low.key -> PerformancePreset.Low
+                                        PerformancePreset.High.key -> PerformancePreset.High
+                                        else -> PerformancePreset.Balanced
+                                    }
+                                    onVisualPerformanceChange(VisualPerformanceSettings.forPreset(preset))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            AnimatedContent(
+                                targetState = matchedPreset.description,
+                                transitionSpec = {
+                                    (fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(110, easing = FastOutSlowInEasing)))
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "perfPresetDesc",
+                            ) { desc ->
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "perf_details", contentType = "card") {
+                    SaltSectionTitle("分项视觉开关")
+                    SaltCard {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            SaltSwitchRow(
+                                iconRes = R.drawable.ic_palette,
+                                title = "悬浮栏实时模糊",
+                                subtitle = "关闭改用渐变玻璃底色以降低 GPU 开销",
+                                checked = visualPerformance.navRealtimeBlur,
+                                onCheckedChange = { checked ->
+                                    onVisualPerformanceChange(visualPerformance.copy(navRealtimeBlur = checked))
+                                },
+                            )
+                            SaltInsetDivider()
+                        }
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_palette,
+                            title = "滑轨读数边缘柔化模糊",
+                            subtitle = "关闭改用纯色无模糊胶囊",
+                            checked = visualPerformance.scrubberSoftBlur,
+                            onCheckedChange = { checked ->
+                                onVisualPerformanceChange(visualPerformance.copy(scrubberSoftBlur = checked))
+                            },
+                        )
+                        SaltInsetDivider()
+                        SaltSwitchRow(
+                            iconRes = R.drawable.ic_refresh,
+                            title = "列表与卡片弹簧动效",
+                            subtitle = "长列表筛选或增删时的平滑重排动画",
+                            checked = visualPerformance.richListAnimations,
+                            onCheckedChange = { checked ->
+                                onVisualPerformanceChange(visualPerformance.copy(richListAnimations = checked))
+                            },
+                        )
+                        SaltInsetDivider()
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("封面解码画质", style = MaterialTheme.typography.titleMedium)
+                            SaltSegmentedControl(
+                                options = CoverQualityPreset.entries.map { it.key to it.label },
+                                selectedValue = visualPerformance.coverQuality.key,
+                                onSelect = { key ->
+                                    onVisualPerformanceChange(
+                                        visualPerformance.copy(coverQuality = CoverQualityPreset.fromKey(key)),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -810,7 +1121,12 @@ internal fun SettingsScreen(
             ) {
                 item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("下载与存储", onBack = { onSubPageChange("Overview") }) }
                 item(key = "download_performance", contentType = "card") {
-                    DownloadPerformanceControls(downloadPerformance, onConcurrentDownloadsChange, onTaskSpeedLimitChange)
+                    DownloadPerformanceControls(
+                        downloadPerformance,
+                        onConcurrentDownloadsChange,
+                        onDownloadThreadsChange,
+                        onTaskSpeedLimitChange,
+                    )
                 }
                 item(key = "download_storage", contentType = "card") {
                     SaltSectionTitle("存储位置")
@@ -856,7 +1172,6 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_download,
                             title = "开始下载后自动跳转到下载队列",
-                            subtitle = "加入下载队列后自动切换到下载页查看进度",
                             checked = autoJumpQueueOnDownload,
                             onCheckedChange = onAutoJumpQueueOnDownloadChange,
                         )
@@ -864,7 +1179,6 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_complete,
                             title = "下载完成后自动跳转到已完成",
-                            subtitle = "停留在下载页且任务全部完成后自动切换到已完成页",
                             checked = autoJumpCompletedOnFinish,
                             onCheckedChange = onAutoJumpCompletedOnFinishChange,
                         )
@@ -895,7 +1209,6 @@ internal fun SettingsScreen(
                                 }
                                 SaltDropdownMenu(expanded = danmakuMenuOpen, onDismissRequest = { danmakuMenuOpen = false }) {
                                     for (format in BiliDanmakuFormat.entries) {
-                                        if (format == BiliDanmakuFormat.BurnMp4 && format != biliDanmakuFormat) continue
                                         SaltDropdownMenuItem(
                                             text = format.label,
                                             selected = format == biliDanmakuFormat,
@@ -909,9 +1222,9 @@ internal fun SettingsScreen(
                             }
                             val danmakuHint = when {
                                 biliDanmakuFormat == BiliDanmakuFormat.BurnMp4 ->
-                                    "Android 暂不支持烧录，下载时改为 MKV 内嵌弹幕。若设备不支持内嵌，将另存 ASS。导出时保留 Windows 烧录设置。"
+                                    "使用 Android 原生 GPU 硬件管线直接烧录进 MP4，系统相册、微信和任意播放器打开都能看到清晰弹幕（支持彩色 Emoji，自动拉取全片分段弹幕）。"
                                 biliDanmakuFormat == BiliDanmakuFormat.EmbedMkv ->
-                                    "输出 MKV，可在支持 ASS 的播放器中开关弹幕。"
+                                    "无损封装 MKV 弹幕轨，可在 MPV / MX Player / VLC 等播放器中随时开关弹幕。"
                                 directory == null && biliDanmakuFormat != BiliDanmakuFormat.Off ->
                                     "含弹幕的视频默认与弹幕同存于 Download/BiliDownload"
                                 else -> null
@@ -935,6 +1248,127 @@ internal fun SettingsScreen(
                                 ) { hint ->
                                     Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                            }
+                        }
+                        SaltInsetDivider()
+                        SettingsParamExpander(
+                            title = "弹幕外观与过滤设置",
+                            expanded = showDanmakuStylePanel,
+                            onClick = { showDanmakuStylePanel = !showDanmakuStylePanel },
+                            summary = "不透明度 ${(danmakuStyle.opacity * 100f).roundToInt()}%  字号 ${String.format(Locale.US, "%.1fx", danmakuStyle.fontScale)}  区域 ${(danmakuStyle.displayAreaRatio * 100f).roundToInt()}%",
+                        )
+                        SettingsMotionParamPanel(
+                            expanded = showDanmakuStylePanel,
+                            onReset = { onDanmakuStyleChange(DanmakuStyleSettings.DEFAULT) },
+                        ) {
+                            val dmHaptics = LocalAppHaptics.current
+                            DanmakuStylePreviewCard(style = danmakuStyle)
+                            SettingsParamSlider(
+                                label = "弹幕不透明度",
+                                valueLabel = "${(danmakuStyle.opacity * 100f).roundToInt()}%",
+                                value = danmakuStyle.opacity,
+                                valueRange = 0.25f..1.0f,
+                                step = if (preciseSliderStep) 0.01f else 0.05f,
+                                inputUnit = "%",
+                                inputScale = 100f,
+                                inputDecimals = 0,
+                                onValueChange = { onDanmakuStyleChange(danmakuStyle.copy(opacity = ((it * 100f).roundToInt() / 100f).coerceIn(0.25f, 1.0f))) },
+                            )
+                            SettingsParamSlider(
+                                label = "字号缩放",
+                                valueLabel = String.format(Locale.US, "%.2fx", danmakuStyle.fontScale),
+                                value = danmakuStyle.fontScale,
+                                valueRange = 0.6f..1.5f,
+                                step = if (preciseSliderStep) 0.01f else 0.05f,
+                                inputUnit = "x",
+                                inputDecimals = 2,
+                                onValueChange = { onDanmakuStyleChange(danmakuStyle.copy(fontScale = ((it * 100f).roundToInt() / 100f).coerceIn(0.6f, 1.5f))) },
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("弹幕显示区域（避开底部字幕）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SaltSegmentedControl(
+                                    options = listOf("0.25" to "1/4 屏", "0.5" to "半屏", "0.75" to "3/4 屏", "1.0" to "全屏"),
+                                    selectedValue = when {
+                                        danmakuStyle.displayAreaRatio <= 0.37f -> "0.25"
+                                        danmakuStyle.displayAreaRatio <= 0.62f -> "0.5"
+                                        danmakuStyle.displayAreaRatio <= 0.87f -> "0.75"
+                                        else -> "1.0"
+                                    },
+                                    onSelect = { key ->
+                                        key.toFloatOrNull()?.let { ratio ->
+                                            onDanmakuStyleChange(danmakuStyle.copy(displayAreaRatio = ratio))
+                                        }
+                                    },
+                                )
+                            }
+                            SettingsParamSlider(
+                                label = "滚动时长（越小越快）",
+                                valueLabel = "${String.format(Locale.US, "%.1f", danmakuStyle.scrollDurationSec)} 秒",
+                                value = danmakuStyle.scrollDurationSec,
+                                valueRange = 4.5f..13.0f,
+                                step = if (preciseSliderStep) 0.1f else 0.5f,
+                                inputUnit = "秒",
+                                inputDecimals = 1,
+                                onValueChange = { onDanmakuStyleChange(danmakuStyle.copy(scrollDurationSec = ((it * 10f).roundToInt() / 10f).coerceIn(4.5f, 13.0f))) },
+                            )
+                            SettingsParamSlider(
+                                label = "描边粗细",
+                                valueLabel = String.format(Locale.US, "%.1f px", danmakuStyle.outlineWidth),
+                                value = danmakuStyle.outlineWidth,
+                                valueRange = 0.5f..3.0f,
+                                step = if (preciseSliderStep) 0.1f else 0.5f,
+                                inputUnit = "px",
+                                inputDecimals = 1,
+                                onValueChange = { onDanmakuStyleChange(danmakuStyle.copy(outlineWidth = ((it * 10f).roundToInt() / 10f).coerceIn(0.5f, 3.0f))) },
+                            )
+                            SettingsParamSlider(
+                                label = "智能权重过滤（0 关闭）",
+                                valueLabel = if (danmakuStyle.minWeight <= 0) "关闭" else "≥ ${danmakuStyle.minWeight}",
+                                value = danmakuStyle.minWeight.toFloat(),
+                                valueRange = 0f..10f,
+                                step = 1f,
+                                inputDecimals = 0,
+                                onValueChange = { onDanmakuStyleChange(danmakuStyle.copy(minWeight = it.roundToInt().coerceIn(0, 10))) },
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    dmHaptics.perform(AppHapticKind.Toggle)
+                                    onDanmakuStyleChange(danmakuStyle.copy(bold = !danmakuStyle.bold))
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("粗体弹幕文字", style = MaterialTheme.typography.bodyMedium)
+                                SaltSwitch(checked = danmakuStyle.bold)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    dmHaptics.perform(AppHapticKind.Toggle)
+                                    onDanmakuStyleChange(danmakuStyle.copy(mergeDuplicates = !danmakuStyle.mergeDuplicates))
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("合并短时刷屏重复弹幕", style = MaterialTheme.typography.bodyMedium)
+                                    Text("将相同内容自动合并为「哈哈哈 ×N」", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                SaltSwitch(checked = danmakuStyle.mergeDuplicates)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    dmHaptics.perform(AppHapticKind.Toggle)
+                                    onDanmakuStyleChange(danmakuStyle.copy(showSourceBvidIntro = !danmakuStyle.showSourceBvidIntro))
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "默认开启片头原视频 BV 号弹幕",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                SaltSwitch(checked = danmakuStyle.showSourceBvidIntro)
                             }
                         }
                     }
@@ -1011,7 +1445,16 @@ internal fun SettingsScreen(
                                     compact = true,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                                 ) {
-                                    Text(if (showNamingVariables) "收起命名变量" else "展开并插入命名变量")
+                                    AnimatedContent(
+                                        targetState = showNamingVariables,
+                                        transitionSpec = {
+                                            fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+                                                fadeOut(tween(110, easing = FastOutSlowInEasing))
+                                        },
+                                        label = "namingVarToggleText",
+                                    ) { expanded ->
+                                        Text(if (expanded) "收起命名变量" else "展开并插入命名变量")
+                                    }
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
                                         painter = painterResource(R.drawable.ic_chevron_right),
@@ -1109,7 +1552,6 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_play,
                             title = "展开 YouTube 播放列表",
-                            subtitle = "链接包含播放列表时展开列表供批量选择",
                             checked = expandRelated,
                             onCheckedChange = onExpandChange,
                         )
@@ -1117,7 +1559,6 @@ internal fun SettingsScreen(
                         SaltSwitchRow(
                             iconRes = R.drawable.ic_clipboard,
                             title = "切回应用时识别剪贴板",
-                            subtitle = "回到应用前台时自动提取剪贴板中的可下载链接",
                             checked = detectClipboard,
                             onCheckedChange = onDetectChange,
                         )
@@ -1140,6 +1581,53 @@ internal fun SettingsScreen(
                             iconRes = R.drawable.ic_info,
                             title = "BiliDownload",
                             subtitle = "Android ${BuildConfig.VERSION_NAME}",
+                            trailing = {
+                                val badge = when (appUpdateState) {
+                                    is AppUpdateCheckState.UpdateAvailable -> "v${appUpdateState.latest.version}" to BadgeTone.Accent
+                                    is AppUpdateCheckState.UpToDate -> "已是最新" to BadgeTone.Success
+                                    else -> null
+                                }
+                                SaltAnimatedAction(visible = badge != null) {
+                                    if (badge != null) SaltStatusBadge(badge.first, badge.second)
+                                }
+                            },
+                        )
+                        SaltInsetDivider()
+                        val checkingUpdate = appUpdateState is AppUpdateCheckState.Checking
+                        val updateSubtitle = when (appUpdateState) {
+                            is AppUpdateCheckState.Idle -> "检查 GitHub Releases 最新版本"
+                            is AppUpdateCheckState.Checking -> "正在检查更新…"
+                            is AppUpdateCheckState.UpToDate -> "当前已是最新版本（v${appUpdateState.currentVersion}）"
+                            is AppUpdateCheckState.UpdateAvailable -> "发现新版本 v${appUpdateState.latest.version} · 点击查看并下载"
+                            is AppUpdateCheckState.Failed -> appUpdateState.message
+                        }
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_refresh,
+                            title = "检查更新",
+                            subtitle = updateSubtitle,
+                            onClick = if (checkingUpdate) null else onCheckAppUpdate,
+                            trailing = {
+                                AnimatedContent(
+                                    targetState = checkingUpdate,
+                                    transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(110))) },
+                                    label = "aboutUpdateCheckTrailing",
+                                ) { busy ->
+                                    if (busy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_chevron_right),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
                         )
                         SaltInsetDivider()
                         SaltItemRow(
@@ -1214,8 +1702,8 @@ internal fun SettingsScreen(
 
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_palette,
-                            title = "外观与交互动效",
-                            subtitle = if (showSettingsDescriptions) "主题配色、密度、动效与悬浮按钮" else null,
+                            title = "外观与交互",
+                            subtitle = if (showSettingsDescriptions) "主题配色、密度、动效、震动与悬浮按钮" else null,
                             onClick = { onSubPageChange("Appearance") },
                         )
 
@@ -1235,6 +1723,19 @@ internal fun SettingsScreen(
                             title = "网络与代理",
                             subtitle = if (showSettingsDescriptions) "代理模式与网易云地区 IP" else null,
                             onClick = { onSubPageChange("Network") },
+                        )
+
+                        SaltInsetDivider()
+
+                        SettingsOverviewEntry(
+                            iconRes = R.drawable.ic_delete,
+                            title = "回收站",
+                            subtitle = if (showSettingsDescriptions) {
+                                "已删除的已完成记录 · ${RecycleBinPolicy.shortSummary(recycleBinAutoDeleteDays)}"
+                            } else null,
+                            badgeText = if (recycleBinCount > 0) "$recycleBinCount" else null,
+                            badgeTone = BadgeTone.Neutral,
+                            onClick = { onSubPageChange("RecycleBin") },
                         )
                     }
                 }
@@ -1464,6 +1965,7 @@ private fun ProxyMode.label(): String = when (this) {
 private fun DownloadPerformanceControls(
     settings: DownloadPerformanceSettings,
     onConcurrentDownloadsChange: (Int) -> Unit,
+    onDownloadThreadsChange: (Int) -> Unit,
     onTaskSpeedLimitChange: (Int) -> Unit,
 ) {
     var rateText by rememberSaveable { mutableStateOf(settings.taskSpeedLimitKbPerSecond.toString()) }
@@ -1481,6 +1983,21 @@ private fun DownloadPerformanceControls(
                 options = (1..4).map { it.toString() to it.toString() },
                 selectedValue = settings.concurrentDownloads.toString(),
                 onSelect = { onConcurrentDownloadsChange(it.toInt()) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            SaltInsetDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("单任务分片线程数", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "大文件多线程分片加速，默认 4 线程",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SaltSegmentedControl(
+                options = listOf("1" to "1 线程", "2" to "2 线程", "4" to "4 线程", "6" to "6 线程"),
+                selectedValue = settings.downloadThreadsPerTask.toString(),
+                onSelect = { onDownloadThreadsChange(it.toInt()) },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -1570,6 +2087,7 @@ private fun SubPageMotionSettings(
     durationMs: Int,
     damping: Float,
     intensity: Float,
+    preciseSliderStep: Boolean,
     onStyleChange: (String) -> Unit,
     onDurationChange: (Int) -> Unit,
     onDampingChange: (Float) -> Unit,
@@ -1602,6 +2120,9 @@ private fun SubPageMotionSettings(
             valueLabel = "$durationMs ms",
             value = durationMs.toFloat(),
             valueRange = durationRange.first.toFloat()..durationRange.last.toFloat(),
+            step = if (preciseSliderStep) 1f else SubPageAnimationSettings.DURATION_STEP_MS.toFloat(),
+            inputUnit = "ms",
+            inputDecimals = 0,
             onValueChange = { onDurationChange(SubPageAnimationSettings.normalizeDurationMs(it.roundToInt())) },
         )
         val dampingHint = when {
@@ -1614,6 +2135,8 @@ private fun SubPageMotionSettings(
             valueLabel = "${String.format(Locale.US, "%.2f", damping)} · $dampingHint",
             value = damping,
             valueRange = dampingRange,
+            step = if (preciseSliderStep) 0.01f else 0.02f,
+            inputDecimals = 2,
             onValueChange = { onDampingChange(SubPageAnimationSettings.normalizeDamping(it)) },
         )
         SettingsParamSlider(
@@ -1621,6 +2144,9 @@ private fun SubPageMotionSettings(
             valueLabel = String.format(Locale.US, "%.1fx", intensity),
             value = intensity,
             valueRange = intensityRange,
+            step = 0.1f,
+            inputUnit = "x",
+            inputDecimals = 1,
             onValueChange = { onIntensityChange(SubPageAnimationSettings.normalizeIntensity(it)) },
         )
     }
@@ -1634,8 +2160,8 @@ private fun SettingsMotionHeader(
     onSelect: (String) -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1645,6 +2171,97 @@ private fun SettingsMotionHeader(
             Text(title, style = MaterialTheme.typography.titleMedium)
         }
         SaltSegmentedControl(options = options, selectedValue = selectedValue, onSelect = onSelect)
+    }
+}
+
+@Composable
+private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
+    val accent = MaterialTheme.colorScheme.primary
+    val sampleComments = remember { DanmakuLayoutEngine.samplePreviewComments() }
+    val previewSource = remember(sampleComments, style.showSourceBvidIntro) {
+        DanmakuLayoutEngine.withSourceBvidIntro(sampleComments, DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID, style)
+    }
+    val placed = remember(style, previewSource) { DanmakuLayoutEngine.layout(previewSource, 640, 360, style) }
+    val strokePaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.STROKE
+            strokeJoin = android.graphics.Paint.Join.ROUND
+            strokeCap = android.graphics.Paint.Cap.ROUND
+        }
+    }
+    val fillPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val boldTypeface = remember { android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD) }
+    val normalTypeface = remember { android.graphics.Typeface.DEFAULT }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1A1E2E), Color(0xFF28223A), Color(0xFF141824)),
+                ),
+            )
+            .border(1.dp, saltColors().subtleBorder, RoundedCornerShape(14.dp)),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val scaleX = size.width / 640f
+            val scaleY = size.height / 360f
+            val scale = minOf(scaleX, scaleY)
+            // Subtle display-area limit line
+            if (style.displayAreaRatio < 0.99f) {
+                val limitY = size.height * style.displayAreaRatio
+                drawLine(
+                    color = accent.copy(alpha = 0.45f),
+                    start = androidx.compose.ui.geometry.Offset(0f, limitY),
+                    end = androidx.compose.ui.geometry.Offset(size.width, limitY),
+                    strokeWidth = 1.2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                )
+            }
+            val previewTimeMs = 2600
+            val scratchPath = android.graphics.Path()
+            val scratchMatrix = android.graphics.Matrix()
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                for (item in placed) {
+                    val x = if (item.isFixed) {
+                        item.startX * scaleX
+                    } else {
+                        ((item.currentX(previewTimeMs) + 640f) % 640f - item.widthPx * 0.25f) * scaleX
+                    }
+                    val y = item.topY * scaleY
+                    AndroidGpuDanmakuBurner.drawDanmakuItem(
+                        canvas = native,
+                        item = item,
+                        x = x,
+                        topY = y,
+                        fontPx = item.fontPx * scale,
+                        outlinePx = item.outlinePx * scale,
+                        strokePaint = strokePaint,
+                        fillPaint = fillPaint,
+                        boldTypeface = boldTypeface,
+                        normalTypeface = normalTypeface,
+                        scratchPath = scratchPath,
+                        scratchMatrix = scratchMatrix,
+                    )
+                }
+            }
+        }
+        val basePlacedCount = placed.count { it.text != "原视频：${DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID}" }
+        Text(
+            text = "实时预览 16:9  $basePlacedCount/${sampleComments.size} 条",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.62f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -1663,7 +2280,7 @@ private fun SettingsParamExpander(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1712,9 +2329,89 @@ private fun SettingsParamSlider(
     valueLabel: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
-    steps: Int = 0,
+    step: Float = 0f,
+    inputUnit: String = "",
+    inputScale: Float = 1f,
+    inputOffset: Float = 0f,
+    inputDecimals: Int = 0,
     onValueChange: (Float) -> Unit,
 ) {
+    val salt = saltColors()
+    val haptics = LocalAppHaptics.current
+    var dialogOpen by remember { mutableStateOf(false) }
+
+    fun formatDisplayNum(v: Float): String {
+        val disp = (v - inputOffset) * inputScale
+        return if (inputDecimals <= 0) {
+            disp.roundToInt().toString()
+        } else {
+            String.format(Locale.US, "%.${inputDecimals}f", disp)
+        }
+    }
+
+    if (dialogOpen) {
+        var draft by remember(value) { mutableStateOf(formatDisplayNum(value)) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        val minDisp = (valueRange.start - inputOffset) * inputScale
+        val maxDisp = (valueRange.endInclusive - inputOffset) * inputScale
+        val unitSuffix = if (inputUnit.isNotEmpty()) " $inputUnit" else ""
+        val rangeHint = "范围：${formatDisplayNum(valueRange.start)} – ${formatDisplayNum(valueRange.endInclusive)}$unitSuffix"
+
+        SaltDialog(
+            onDismissRequest = { dialogOpen = false },
+            title = { Text("调整 $label") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = rangeHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it in '0'..'9' || (inputDecimals > 0 && it == '.') }
+                            if (filtered.length <= 10) {
+                                draft = filtered
+                                errorText = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = errorText != null,
+                        suffix = if (inputUnit.isNotEmpty()) ({ Text(inputUnit) }) else null,
+                        supportingText = errorText?.let { err -> { Text(err) } },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (inputDecimals > 0) KeyboardType.Decimal else KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                SaltTextButton(onClick = {
+                    val parsed = draft.trim().toFloatOrNull()
+                    val eps = 0.0005f
+                    if (parsed == null || parsed < minDisp - eps || parsed > maxDisp + eps) {
+                        errorText = "请输入 $rangeHint 内的有效数值"
+                        haptics.perform(AppHapticKind.Reject)
+                    } else {
+                        val target = (parsed / inputScale + inputOffset).coerceIn(valueRange.start, valueRange.endInclusive)
+                        haptics.perform(AppHapticKind.Confirm)
+                        dismissWithAnimation {
+                            dialogOpen = false
+                            onValueChange(target)
+                        }
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                SaltTextButton(onClick = { dismissWithAnimation { dialogOpen = false } }) { Text("取消") }
+            },
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1722,18 +2419,232 @@ private fun SettingsParamSlider(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(label, style = MaterialTheme.typography.labelLarge)
-            Text(
-                text = valueLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(salt.accentSoftBg)
+                    .clickable(role = Role.Button) {
+                        haptics.perform(AppHapticKind.SubtleTick)
+                        dialogOpen = true
+                    }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = salt.accentSoftFg,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
-        Slider(
+        SaltSmoothSlider(
             value = value,
-            onValueChange = onValueChange,
             valueRange = valueRange,
-            steps = steps,
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            step = step,
+            onValueChange = onValueChange,
         )
     }
+}
+
+@Composable
+private fun CustomAccentColorDialog(
+    currentAccent: String,
+    onDismiss: () -> Unit,
+    onApply: (String) -> Unit,
+) {
+    val supportsDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val initialDynamic = supportsDynamic && currentAccent == AccentPreset.Dynamic.key
+    val initialRgb = AccentPreset.parseCustomRgb(currentAccent)
+        ?: when (AccentPreset.fromKey(currentAccent)) {
+            AccentPreset.Blue -> 0x0090FF
+            AccentPreset.Jade -> 0x29A383
+            AccentPreset.Amber -> 0xF5A623
+            else -> 0xFB7299
+        }
+    val initialHsl = remember(initialRgb) { CustomAccentGenerator.rgbToHsl(initialRgb) }
+    var useDynamic by remember { mutableStateOf(initialDynamic) }
+    var hue by remember { mutableFloatStateOf(initialHsl[0]) }
+    var sat by remember { mutableFloatStateOf(initialHsl[1].coerceIn(0.15f, 1.0f)) }
+    var light by remember { mutableFloatStateOf(initialHsl[2].coerceIn(0.25f, 0.72f)) }
+    val currentRgb = remember(hue, sat, light) { CustomAccentGenerator.hslToRgb(hue, sat, light) }
+    var hexText by remember { mutableStateOf(String.format(Locale.US, "%06X", initialRgb)) }
+    var hexError by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalAppHaptics.current
+
+    fun syncHexFromSliders(h: Float, s: Float, l: Float) {
+        val rgb = CustomAccentGenerator.hslToRgb(h, s, l)
+        hexText = String.format(Locale.US, "%06X", rgb)
+        hexError = null
+    }
+
+    SaltDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义主题色") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (supportsDynamic) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptics.perform(AppHapticKind.Toggle)
+                                useDynamic = !useDynamic
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("动态取色", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "跟随系统壁纸 Material You 配色",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SaltSwitch(checked = useDynamic)
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = !useDynamic,
+                    enter = expandVertically(
+                        animationSpec = spring(dampingRatio = 1.0f, stiffness = 420f),
+                        expandFrom = Alignment.Top,
+                    ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                    exit = shrinkVertically(
+                        animationSpec = spring(dampingRatio = 1.0f, stiffness = 460f),
+                        shrinkTowards = Alignment.Top,
+                    ) + fadeOut(tween(120, easing = FastOutSlowInEasing)),
+                ) {
+                    val previewColor = Color(0xFF000000 or currentRgb.toLong())
+                    val onPreview = CustomAccentGenerator.contrastOnColor(previewColor)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (supportsDynamic) 10.dp else 0.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(previewColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "#${String.format(Locale.US, "%06X", currentRgb)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = onPreview,
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("色相", style = MaterialTheme.typography.labelMedium)
+                                Text("${hue.roundToInt()}°", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            SaltSmoothSlider(
+                                value = hue,
+                                valueRange = 0f..360f,
+                                step = 1f,
+                                onValueChange = { next ->
+                                    hue = next.coerceIn(0f, 360f)
+                                    syncHexFromSliders(hue, sat, light)
+                                },
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("饱和度", style = MaterialTheme.typography.labelMedium)
+                                Text("${(sat * 100f).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            SaltSmoothSlider(
+                                value = sat,
+                                valueRange = 0.15f..1.0f,
+                                step = 0.01f,
+                                onValueChange = { next ->
+                                    sat = next.coerceIn(0.15f, 1.0f)
+                                    syncHexFromSliders(hue, sat, light)
+                                },
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("亮度", style = MaterialTheme.typography.labelMedium)
+                                Text("${(light * 100f).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            SaltSmoothSlider(
+                                value = light,
+                                valueRange = 0.25f..0.72f,
+                                step = 0.01f,
+                                onValueChange = { next ->
+                                    light = next.coerceIn(0.25f, 0.72f)
+                                    syncHexFromSliders(hue, sat, light)
+                                },
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = hexText,
+                            onValueChange = { raw ->
+                                val clean = raw.uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }.take(6)
+                                hexText = clean
+                                if (clean.length == 6) {
+                                    val parsed = clean.toIntOrNull(16)
+                                    if (parsed != null) {
+                                        val hsl = CustomAccentGenerator.rgbToHsl(parsed)
+                                        hue = hsl[0]
+                                        sat = hsl[1].coerceIn(0.15f, 1.0f)
+                                        light = hsl[2].coerceIn(0.25f, 0.72f)
+                                        hexError = null
+                                    } else {
+                                        hexError = "请输入 6 位十六进制色值"
+                                    }
+                                } else {
+                                    hexError = null
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            prefix = { Text("#") },
+                            label = { Text("HEX 色值") },
+                            singleLine = true,
+                            isError = hexError != null,
+                            supportingText = hexError?.let { err -> { Text(err) } },
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            SaltTextButton(onClick = {
+                if (useDynamic) {
+                    haptics.perform(AppHapticKind.Confirm)
+                    dismissWithAnimation { onApply(AccentPreset.Dynamic.key) }
+                } else {
+                    val parsed = hexText.takeIf { it.length == 6 }?.toIntOrNull(16) ?: currentRgb
+                    haptics.perform(AppHapticKind.Confirm)
+                    dismissWithAnimation { onApply(AccentPreset.formatCustomKey(parsed)) }
+                }
+            }) { Text("应用") }
+        },
+        dismissButton = {
+            SaltTextButton(onClick = { dismissWithAnimation(onDismiss) }) { Text("取消") }
+        },
+    )
 }

@@ -44,26 +44,40 @@ public sealed class MediaDownloader : IDisposable
     }
 
     public async Task DownloadPartAsync(StreamPart part, string file, Action<double> progress, CancellationToken ct,
-        DownloadTransfer? transfer = null, long? estimatedBytes = null, bool moreParts = false)
+        DownloadTransfer? transfer = null, long? estimatedBytes = null, bool moreParts = false,
+        int maxSegments = 1, Action<long, long?>? onBytes = null)
     {
         ct.ThrowIfCancellationRequested();
         MediaTransferException? last = null;
-        foreach (var url in BiliMediaCdn.Prioritize(part.Url, part.Backups))
+        var candidates = BiliMediaCdn.Prioritize(part.Url, part.Backups);
+        for (var idx = 0; idx < candidates.Count; idx++)
         {
+            var url = candidates[idx];
+            var hasMoreMirrors = idx + 1 < candidates.Count;
             for (var retry = 0; ; retry++)
             {
                 ct.ThrowIfCancellationRequested();
                 var wroteBytes = false;
                 try
                 {
+                    var shouldTrySegmented = maxSegments > 1 && (
+                        estimatedBytes is >= SegmentCoordinator.MinSegmentedBytes ||
+                        File.Exists(file + ".seg.json") ||
+                        url.IdnHost.EndsWith(".bilivideo.com", StringComparison.OrdinalIgnoreCase));
+                    if (shouldTrySegmented && await SegmentedDownloader.TryDownloadAsync(
+                            http, part.Key, url, file, maxSegments, headerTimeout, readTimeout, hasMoreMirrors,
+                            progress, onBytes, transfer, estimatedBytes, moreParts, () => wroteBytes = true, ct))
+                        return;
+
                     await TransferAsync(part.Key, url, file, progress, ct, transfer, estimatedBytes, moreParts,
-                        () => wroteBytes = true);
+                        () => wroteBytes = true, hasMoreMirrors, onBytes);
                     return;
                 }
                 catch (MediaTransferException ex)
                 {
                     ct.ThrowIfCancellationRequested();
                     last = ex;
+                    if (BiliMediaCdn.IsSlowHost(url.IdnHost.TrimEnd('.').ToLowerInvariant()) && hasMoreMirrors) break;
                     if (!wroteBytes || retry >= MaxResumeRetries) break;
                     await Task.Delay(TimeSpan.FromMilliseconds(250 << retry), ct);
                 }
@@ -74,7 +88,8 @@ public sealed class MediaDownloader : IDisposable
     }
 
     private async Task TransferAsync(string key, Uri uri, string file, Action<double> progress, CancellationToken ct,
-        DownloadTransfer? transfer, long? estimatedBytes, bool moreParts, Action markWrite)
+        DownloadTransfer? transfer, long? estimatedBytes, bool moreParts, Action markWrite,
+        bool hasAlternativeMirror = false, Action<long, long?>? onBytes = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         var metadata = file + ".json";
@@ -142,7 +157,7 @@ public sealed class MediaDownloader : IDisposable
         }
 
         var next = new Checkpoint(key, etag, lastModified, total);
-        var buffer = new byte[65536];
+        var buffer = new byte[64 * 1024];
         const string stalled = "视频源数据读取超时，请检查网络后重试。";
         await using var source = await ReceiveAsync(token => new ValueTask<Stream>(response.Content.ReadAsStreamAsync(token)),
             deadline, readTimeout, stalled, ct);
@@ -157,9 +172,10 @@ public sealed class MediaDownloader : IDisposable
         // Preserve the prior checkpoint until the replacement response delivers a valid first block.
         if (offset == 0) File.Delete(metadata);
         await using var output = new FileStream(file, offset == 0 ? FileMode.Create : FileMode.Append,
-            FileAccess.Write, FileShare.Read, bufferSize: 1, useAsync: true);
+            FileAccess.Write, FileShare.Read, bufferSize: 65536, useAsync: true);
         var received = offset;
         var save = offset == 0 || next != checkpoint;
+        var stallDetector = new SlowStallDetector();
         do
         {
             if (responseLength is { } length && count > length - (received - offset))
@@ -180,7 +196,13 @@ public sealed class MediaDownloader : IDisposable
                 await SaveCheckpointAsync(metadata, next, ct);
                 save = false;
             }
+            onBytes?.Invoke(received, total);
             progress(total is > 0 ? (double)received / total.Value : 0);
+            if (stallDetector.RecordAndCheckStalled(count, transfer?.SpeedLimitKbPerSecond > 0, hasAlternativeMirror))
+            {
+                BiliMediaCdn.ReportSlowHost(uri);
+                throw new MediaTransferException("当前视频源节点持续过慢，正在切换备用镜像。");
+            }
             count = await ReadNextAsync();
         } while (count > 0);
         if (responseLength.HasValue && received - offset != responseLength.Value)
@@ -192,6 +214,7 @@ public sealed class MediaDownloader : IDisposable
         if (total.HasValue && received != total.Value)
             throw new MediaTransferException(EarlyEnd);
         ct.ThrowIfCancellationRequested();
+        onBytes?.Invoke(received, total ?? received);
         progress(1);
     }
 

@@ -48,6 +48,56 @@ public sealed partial class QueueFilterDialog : UserControl
         };
     }
 
+    internal static async Task<RecycleBinFilterCriteria?> ShowRecycleBinAsync(XamlRoot root, RecycleBinFilterCriteria current)
+    {
+        var view = new QueueFilterDialog { completed = true };
+        view.State.Header = "本地文件状态";
+        view.LoadRecycleBinChoices(current);
+        var dialog = new ContentDialog
+        {
+            Title = "筛选与排序",
+            Content = view,
+            XamlRoot = root,
+            PrimaryButtonText = "应用",
+            SecondaryButtonText = "重置筛选",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        dialog.SecondaryButtonClick += (_, args) =>
+        {
+            args.Cancel = true;
+            view.LoadRecycleBinChoices(new());
+        };
+        if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return null;
+        return new RecycleBinFilterCriteria
+        {
+            Platforms = new HashSet<QueuePlatform>(view.platforms),
+            SeparateYouTubeMusic = true,
+            Query = current.Query,
+            MediaType = Read<QueueMediaType>(view.Media),
+            FileState = Read<QueueFileStateFilter>(view.State),
+            SortOrder = Read<RecycleBinSortOrder>(view.Sort)
+        };
+    }
+
+    private void LoadRecycleBinChoices(RecycleBinFilterCriteria current)
+    {
+        platforms.Clear();
+        if (!current.Platforms.Contains(QueuePlatform.All)) platforms.UnionWith(current.Platforms);
+        RefreshPlatformChips();
+
+        Load(Media, current.MediaType, new(QueueMediaType.All, "全部"), new(QueueMediaType.Video, "视频"),
+            new(QueueMediaType.Audio, "音频"), new(QueueMediaType.Image, "图片"), new(QueueMediaType.Document, "正文"));
+        Load(State, current.FileState, new(QueueFileStateFilter.All, "全部"),
+            new(QueueFileStateFilter.Available, "文件存在"), new(QueueFileStateFilter.Missing, "文件缺失"));
+        Load(Sort, current.SortOrder,
+            new(RecycleBinSortOrder.DeletedNewest, "最近删除"),
+            new(RecycleBinSortOrder.DeletedOldest, "最早删除"),
+            new(RecycleBinSortOrder.SizeDesc, "文件从大到小"),
+            new(RecycleBinSortOrder.SizeAsc, "文件从小到大"),
+            new(RecycleBinSortOrder.TitleAsc, "标题 A-Z"));
+    }
+
     private static T Read<T>(ComboBox selector) where T : struct, Enum =>
         selector.SelectedItem is ComboBoxItem { Tag: T value } ? value : default;
 
@@ -73,8 +123,19 @@ public sealed partial class QueueFilterDialog : UserControl
         else
             Load(State, current.TaskState, new(QueueTaskStateFilter.All, "全部"), new(QueueTaskStateFilter.Active, "进行中"),
                 new(QueueTaskStateFilter.Paused, "已暂停"), new(QueueTaskStateFilter.Failed, "失败"), new(QueueTaskStateFilter.Canceled, "已取消"));
-        Load(Sort, current.SortOrder, new(QueueSortOrder.Newest, "最新优先"), new(QueueSortOrder.Oldest, "最早优先"),
-            new(QueueSortOrder.TitleAsc, "标题 A-Z"), new(QueueSortOrder.ProgressDesc, "进度优先"));
+        if (completed)
+            Load(Sort, current.SortOrder,
+                new(QueueSortOrder.Newest, "最新优先"),
+                new(QueueSortOrder.Oldest, "最早优先"),
+                new(QueueSortOrder.SizeDesc, "文件从大到小"),
+                new(QueueSortOrder.SizeAsc, "文件从小到大"),
+                new(QueueSortOrder.TitleAsc, "标题 A-Z"));
+        else
+            Load(Sort, current.SortOrder,
+                new(QueueSortOrder.Newest, "最新优先"),
+                new(QueueSortOrder.Oldest, "最早优先"),
+                new(QueueSortOrder.TitleAsc, "标题 A-Z"),
+                new(QueueSortOrder.ProgressDesc, "进度优先"));
     }
 
     private void Platform_Click(object sender, RoutedEventArgs e)

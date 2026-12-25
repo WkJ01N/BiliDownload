@@ -59,6 +59,13 @@ internal object PortableBackup {
     private const val countError = "待下载清单与已完成清单各最多 1000 条链接。"
     private val themes = setOf("Default", "Light", "Dark")
     private val accents = setOf("Pink", "Blue", "Jade", "Amber", "Dynamic")
+    private fun isValidAccent(value: String): Boolean =
+        value in accents || AccentPreset.parseCustomRgb(value) != null
+    private fun normalizeAccent(value: String): String = when {
+        value in accents -> value
+        AccentPreset.parseCustomRgb(value) != null -> AccentPreset.formatCustomKey(AccentPreset.parseCustomRgb(value)!!)
+        else -> "Pink"
+    }
     private val densities = setOf("Compact", "Standard", "Comfortable")
 
     fun readText(input: InputStream): List<String> {
@@ -100,7 +107,7 @@ internal object PortableBackup {
         }
         return PortableBackupData(settings.copy(
             theme = settings.theme.takeIf(themes::contains) ?: "Default",
-            accentColor = settings.accentColor.takeIf(accents::contains) ?: "Pink",
+            accentColor = normalizeAccent(settings.accentColor),
             listDensity = settings.listDensity.takeIf(densities::contains) ?: "Standard",
             fileNameTemplate = settings.fileNameTemplate.takeIf(::validTemplate) ?: FileNaming.DEFAULT,
             network = settings.network.takeIf { it.proxyAddress.length <= 512 } ?: NetworkSettings.validate(
@@ -188,7 +195,7 @@ internal object PortableBackup {
             )
         } else null
         val theme = settings.string("theme").also { require(it in themes) { formatError } }
-        val accent = settings.string("accentColor").also { require(it in accents) { formatError } }
+        val accent = settings.string("accentColor").also { require(isValidAccent(it)) { formatError } }
         val density = settings.string("listDensity").also { require(it in densities) { formatError } }
         val template = settings.string("fileNameTemplate").also { require(validTemplate(it)) { formatError } }
         val network = settings.objectField("network").requireFields("mode", "proxyAddress", "neteaseRealIp")

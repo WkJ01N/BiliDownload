@@ -46,7 +46,7 @@ public sealed partial class HomePage
 
         var input = LinkInput.Text;
         CheckQuickAction("下载选中内容");
-        CheckQuickClose(false);
+        CheckQuickClose(true);
         LinkInput.Text = "";
         CheckQuickAction("粘贴剪贴板链接");
         LinkInput.Text = "https://www.bilibili.com/video/BV1MU411S7iJ";
@@ -229,7 +229,7 @@ public sealed partial class HomePage
         Results.UpdateLayout();
         GetHomeScrollViewer()?.ChangeView(null, 0, null, disableAnimation: true);
         await Task.Yield();
-        CheckQuickClose(false);
+        CheckQuickClose(true);
         try
         {
             await RunQuickActionAsync(QuickAction.Download);
@@ -253,10 +253,10 @@ public sealed partial class HomePage
             {
                 LinkInput.Text = otherSource;
                 await ParseAsync(false);
-                CheckQuickClose(false);
+                CheckQuickClose(true);
                 LinkInput.Text = source;
                 await ParseAsync(false);
-                CheckQuickClose(false);
+                CheckQuickClose(true);
             }
             finally
             {

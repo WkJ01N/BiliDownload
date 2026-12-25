@@ -20,7 +20,7 @@
           <Image Source="ms-appx:///Assets/AppIcon.png" Width="20" Height="20" Stretch="UniformToFill"/>
           <TextBlock Text="BiliDownload" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
           <Border x:Name="VersionBadge" Style="{StaticResource SaltAccentPillBadgeStyle}" Padding="7,1.5" VerticalAlignment="Center">
-            <TextBlock x:Name="VersionBadgeText" Text="0.5.4" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+            <TextBlock x:Name="VersionBadgeText" Text="0.5.5" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
           </Border>
         </StackPanel>
       </Grid>
@@ -65,6 +65,18 @@
 
     <StackPanel Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Top"
                 MaxWidth="460" Margin="16,12,16,0" Spacing="8">
+      <Grid x:Name="UpdateNoticeHost" Visibility="Collapsed">
+        <InfoBar x:Name="UpdateNotice" IsOpen="False" Severity="Informational" CornerRadius="12"
+                 Closing="UpdateNotice_Closing">
+          <InfoBar.ActionButton>
+            <Button x:Name="ViewUpdateButton" Content="查看更新"
+                    Style="{StaticResource SaltCompactButtonStyle}" Click="ViewUpdate_Click"/>
+          </InfoBar.ActionButton>
+        </InfoBar>
+        <Border x:Name="UpdateNoticeProgress" Height="3" CornerRadius="0,0,12,12"
+                HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
+                IsHitTestVisible="False" Visibility="Collapsed"/>
+      </Grid>
       <Grid x:Name="ClipboardNoticeHost" Visibility="Collapsed">
         <InfoBar x:Name="ClipboardNotice" IsOpen="False" Severity="Informational" CornerRadius="12"
                  Closing="GlobalNotice_Closing">

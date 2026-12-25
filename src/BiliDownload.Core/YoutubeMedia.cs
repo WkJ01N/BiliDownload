@@ -410,6 +410,8 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
     }
     public Task<byte[]?> GetDanmakuAsync(MediaItem item, BiliDanmakuFormat format, CancellationToken ct = default) =>
         bili.GetDanmakuAsync(item, format, ct);
+    public Task<IReadOnlyList<DanmakuComment>?> GetDanmakuCommentsAsync(MediaItem item, CancellationToken ct = default) =>
+        bili.GetDanmakuCommentsAsync(item, ct);
 
     async Task<NeteaseDownload> INeteaseService.FetchSongAsync(MediaItem item, int quality, string workDirectory,
         Action<double>? progress, CancellationToken ct) =>
