@@ -295,6 +295,115 @@ public sealed class BiliDanmakuTests
         Assert.Equal("Custom:#33AACC", applied.AccentColor);
     }
 
+    [Fact]
+    public void DanmakuBurnBitrateTracksMeasuredSourceWithoutBloating()
+    {
+        var measured = DanmakuBurnBitrate.MeasureSourceVideoBitrateBps(
+            fileSizeBytes: 144_600_000L,
+            durationUs: 600_000_000L,
+            containerVideoBitrateBps: 0,
+            containerAudioBitrateBps: 0,
+            hasAudio: true);
+        Assert.InRange(measured, 1_750_000L, 1_850_000L);
+
+        var targetAvc = DanmakuBurnBitrate.ComputeTargetBitrate(1920, 1080, 30, measured, "avc");
+        Assert.InRange(targetAvc, 1_800_000u, 2_100_000u);
+
+        var targetHevc = DanmakuBurnBitrate.ComputeTargetBitrate(1920, 1080, 60, 3_200_000L, "hevc");
+        Assert.InRange(targetHevc, 3_500_000u, 4_200_000u);
+
+        var targetStatic = DanmakuBurnBitrate.ComputeTargetBitrate(1920, 1080, 30, 350_000L, "avc");
+        Assert.InRange(targetStatic, 1_000_000u, 1_500_000u);
+
+        var targetFallback = DanmakuBurnBitrate.ComputeTargetBitrate(1920, 1080, 30, 0, null);
+        Assert.InRange(targetFallback, 3_000_000u, 4_000_000u);
+    }
+
+    [Fact]
+    public void DanmakuDefaultsFontScalePreviewAndDualVideoFileSummaryWork()
+    {
+        Assert.Equal(1.0f, DanmakuStyleSettings.Default.Opacity, 3);
+        Assert.Equal(0.9f, DanmakuStyleSettings.Default.FontScale, 3);
+
+        var samples = DanmakuLayoutEngine.SamplePreviewComments();
+        var px06 = DanmakuLayoutEngine.Layout(samples, 1920, 1080, new DanmakuStyleSettings(FontScale: 0.6f))[0].FontPx;
+        var px09 = DanmakuLayoutEngine.Layout(samples, 1920, 1080, new DanmakuStyleSettings(FontScale: 0.9f))[0].FontPx;
+        var px15 = DanmakuLayoutEngine.Layout(samples, 1920, 1080, new DanmakuStyleSettings(FontScale: 1.5f))[0].FontPx;
+        Assert.True(px06 < px09 && px09 < px15);
+
+        var root = Directory.CreateTempSubdirectory("bili-dual-file-");
+        try
+        {
+            var orig = Path.Combine(root.FullName, "video.mp4");
+            var dm = Path.Combine(root.FullName, "video [弹幕].mp4");
+            File.WriteAllBytes(orig, new byte[4096]);
+            File.WriteAllBytes(dm, new byte[5120]);
+            var item = new MediaItem("v1", "测试", "", "", MediaKind.Video, 60, "BV1xx411c7mD", 1, 1, 1, "");
+            var task = new DownloadTaskData(Guid.NewGuid(), item, 80, root.FullName, DownloadState.Completed, FilePath: orig, FileSizeBytes: 4096);
+
+            var insp = CompletedFile.InspectTaskFiles(task);
+            Assert.Equal(dm, insp.DanmakuPath);
+            Assert.Equal(9216L, insp.TotalDisplaySizeBytes);
+
+            var bothSummary = CompletedFile.SummarizeDeletable([task]);
+            Assert.True(bothSummary.NeedsVariantChoice);
+            Assert.Equal(2, bothSummary.CountFor(DeleteVideoFileScope.Both));
+            Assert.Equal(1, bothSummary.CountFor(DeleteVideoFileScope.OriginalOnly));
+            Assert.Equal(1, bothSummary.CountFor(DeleteVideoFileScope.DanmakuOnly));
+
+            File.Delete(dm);
+            var singleSummary = CompletedFile.SummarizeDeletable([task]);
+            Assert.False(singleSummary.NeedsVariantChoice);
+            Assert.Equal(1, singleSummary.CountFor(DeleteVideoFileScope.Both));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteCompletedFilesOnlyKeepsRecordAndPromotesSurvivingDanmakuVideo()
+    {
+        var root = Directory.CreateTempSubdirectory("bili-keep-record-");
+        try
+        {
+            var store = new TaskStore(Path.Combine(root.FullName, "data"));
+            var orig = Path.Combine(root.FullName, "demo.mp4");
+            var dm = Path.Combine(root.FullName, "demo [弹幕].mp4");
+            await File.WriteAllBytesAsync(orig, new byte[2048]);
+            await File.WriteAllBytesAsync(dm, new byte[3072]);
+
+            var item = new MediaItem("v2", "演示", "", "", MediaKind.Video, 60, "BV1xx411c7mD", 1, 1, 1, "");
+            var seeded = new DownloadTaskData(
+                Guid.NewGuid(), item, 80, root.FullName, DownloadState.Completed,
+                FilePath: orig, FinalFileName: "demo.mp4", FileSizeBytes: 2048,
+                DanmakuFilePath: dm, DanmakuFileSizeBytes: 3072);
+            await store.SaveAsync(seeded);
+
+            await using var queue = new DownloadQueue(
+                new BiliClient(), store, Path.Combine(root.FullName, "cache"), () => "");
+            var res = await queue.DeleteCompletedFilesOnlyAsync([seeded], DeleteVideoFileScope.OriginalOnly);
+            Assert.Equal(1, res.Removed);
+            Assert.Equal(0, res.FileFailures);
+            Assert.False(File.Exists(orig));
+            Assert.True(File.Exists(dm));
+
+            var kept = Assert.Single(queue.Snapshot());
+            Assert.Equal(seeded.Id, kept.Id);
+            Assert.Equal(dm, kept.FilePath);
+            Assert.Equal("demo [弹幕].mp4", kept.FinalFileName);
+            Assert.Equal(3072L, kept.FileSizeBytes);
+            Assert.Null(kept.DanmakuFilePath);
+            Assert.Null(kept.DanmakuFileSizeBytes);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(true);
+        }
+    }
+
     private static MemoryStream Xml(string source) => new(Encoding.UTF8.GetBytes(source));
 
     private sealed class DanmakuHandler(byte[] body) : HttpMessageHandler

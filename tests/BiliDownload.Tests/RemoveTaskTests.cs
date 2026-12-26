@@ -78,7 +78,7 @@ public class RemoveTaskTests {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try {
             var store = new TaskStore(dir);
-            await using var queue = new DownloadQueue(new BlockedMedia(),store,Path.Combine(dir,"cache"),()=>"missing-ffmpeg");
+            await using var queue = new DownloadQueue(new BlockedMedia(), store, Path.Combine(dir, "cache"), () => "missing-ffmpeg", null, null, new DanmakuMuxer(), checkFfmpeg: (_, _) => Task.CompletedTask);
             var item = new MediaItem("video:1","title","part","",MediaKind.Video,1,"",1,0,1,"");
             for(var n=0;n<6;n++) { await queue.AddAsync([item with { Id = "video:"+n }],80,dir); }
             var ids = queue.Snapshot().Select(t=>t.Id).ToArray();
@@ -94,7 +94,7 @@ public class RemoveTaskTests {
             var store = new TaskStore(Path.Combine(dir, "data"));
             var item = new MediaItem("video:99", "title", "part", "", MediaKind.Video, 1, "BV1xx411c7mD", 99, 0, 2, "");
             await store.SaveAsync(new(Guid.NewGuid(), item, 80, dir, DownloadState.Completed));
-            await using var queue = new DownloadQueue(new BlockedMedia(), store, Path.Combine(dir, "cache"), () => "missing-ffmpeg");
+            await using var queue = new DownloadQueue(new BlockedMedia(), store, Path.Combine(dir, "cache"), () => "missing-ffmpeg", null, null, new DanmakuMuxer(), checkFfmpeg: (_, _) => Task.CompletedTask);
             await queue.AddAsync([item], 80, dir, allowCompletedDuplicate: false);
             Assert.Single(queue.Snapshot());
             await queue.AddAsync([item], 80, dir, allowCompletedDuplicate: true);

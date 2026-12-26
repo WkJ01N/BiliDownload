@@ -42,6 +42,8 @@ import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
 /**
  * Pure Android native GPU hardware danmaku burner:
@@ -155,22 +157,59 @@ internal object AndroidGpuDanmakuBurner {
                         .coerceIn(15, 120)
                 else -> 30
             }
-            val targetBitrate = computeTargetBitrate(displayWidth, displayHeight, frameRate, srcVideoFmt)
+            val containerVideoBitrate = if (srcVideoFmt.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                runCatching { srcVideoFmt.getInteger(MediaFormat.KEY_BIT_RATE) }.getOrDefault(0)
+            } else 0
+            val containerAudioBitrate = if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                runCatching { audioFormat.getInteger(MediaFormat.KEY_BIT_RATE) }.getOrDefault(0)
+            } else 0
+            val measuredSourceVideoBitrate = measureSourceVideoBitrateBps(
+                fileSizeBytes = inputMp4.length(),
+                durationUs = durationUs,
+                containerVideoBitrateBps = containerVideoBitrate,
+                containerAudioBitrateBps = containerAudioBitrate,
+                hasAudio = audioTrackIndex >= 0,
+            )
+            val targetBitrate = computeTargetBitrate(
+                width = displayWidth,
+                height = displayHeight,
+                fps = frameRate,
+                sourceVideoBitrateBps = measuredSourceVideoBitrate,
+                sourceMime = srcVideoMime,
+            )
 
             // Pre-layout all danmaku in exact display coordinates
             val placed = DanmakuLayoutEngine.layout(comments, displayWidth, displayHeight, style)
             if (placed.isEmpty()) throw BiliException("没有可渲染的弹幕内容。")
 
-            // Setup hardware H.264 encoder
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, displayWidth, displayHeight).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            // Setup hardware H.264 encoder (prefer High Profile + VBR + 3s GOP for crisp danmaku at compact size)
+            fun buildEncFormat(preferHighProfile: Boolean): MediaFormat =
+                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, displayWidth, displayHeight).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    if (preferHighProfile) {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                        val level = if (displayWidth.toLong() * displayHeight.toLong() > 1920L * 1080L) {
+                            MediaCodecInfo.CodecProfileLevel.AVCLevel52
+                        } else {
+                            MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                        }
+                        setInteger(MediaFormat.KEY_LEVEL, level)
+                    }
+                }
+            var enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             encoder = enc
-            enc.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                enc.configure(buildEncFormat(preferHighProfile = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Exception) {
+                runCatching { enc.release() }
+                enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                encoder = enc
+                enc.configure(buildEncFormat(preferHighProfile = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
             val encSurface = enc.createInputSurface()
             encoderInputSurface = encSurface
             enc.start()
@@ -584,13 +623,53 @@ internal object AndroidGpuDanmakuBurner {
         }
     }
 
-    private fun computeTargetBitrate(width: Int, height: Int, fps: Int, srcFormat: MediaFormat): Int {
-        val pixelsPerSec = width.toLong() * height.toLong() * fps.toLong()
-        val heuristic = (pixelsPerSec * 0.13).toLong().coerceIn(2_500_000L, 28_000_000L).toInt()
-        val source = if (srcFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
-            runCatching { srcFormat.getInteger(MediaFormat.KEY_BIT_RATE) }.getOrDefault(0)
-        } else 0
-        return if (source in 1_500_000..32_000_000) max(source, heuristic) else heuristic
+    internal fun measureSourceVideoBitrateBps(
+        fileSizeBytes: Long,
+        durationUs: Long,
+        containerVideoBitrateBps: Int,
+        containerAudioBitrateBps: Int,
+        hasAudio: Boolean,
+    ): Long {
+        if (containerVideoBitrateBps in 200_000..40_000_000) {
+            return containerVideoBitrateBps.toLong()
+        }
+        if (fileSizeBytes <= 0L || durationUs <= 250_000L) return 0L
+        val totalBps = ((fileSizeBytes.toDouble() * 8_000_000.0) / durationUs.toDouble()).roundToLong()
+        val audioBps = when {
+            !hasAudio -> 0L
+            containerAudioBitrateBps in 32_000..1_000_000 -> containerAudioBitrateBps.toLong()
+            else -> 128_000L
+        }
+        return (totalBps - audioBps).coerceAtLeast(0L)
+    }
+
+    internal fun computeTargetBitrate(
+        width: Int,
+        height: Int,
+        fps: Int,
+        sourceVideoBitrateBps: Long,
+        sourceMime: String? = null,
+    ): Int {
+        val safeW = width.coerceAtLeast(16).toDouble()
+        val safeH = height.coerceAtLeast(16).toDouble()
+        val safeFps = fps.coerceIn(15, 120).toDouble()
+        // Sublinear FPS scaling: 60fps needs ~1.41x of 30fps, not 2.0x.
+        val fpsScale = sqrt(safeFps / 30.0)
+        val refBps = (safeW * safeH * 30.0 * fpsScale * 0.055).roundToLong()
+        val minBps = (refBps * 0.35).roundToLong().coerceIn(500_000L, 3_500_000L)
+        val maxBps = (refBps * 2.20).roundToLong().coerceIn(3_000_000L, 22_000_000L)
+        if (sourceVideoBitrateBps <= 0L) {
+            return refBps.coerceIn(minBps, maxBps).toInt()
+        }
+        val mime = sourceMime?.lowercase().orEmpty()
+        val codecFactor = when {
+            mime.contains("hevc") || mime.contains("h265") -> 1.18
+            mime.contains("av01") || mime.contains("av1") || mime.contains("vp9") -> 1.22
+            else -> 1.05
+        }
+        return (sourceVideoBitrateBps.toDouble() * codecFactor).roundToLong()
+            .coerceIn(minBps, maxBps)
+            .toInt()
     }
 
     private class EglState private constructor(

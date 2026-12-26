@@ -145,7 +145,7 @@ class HomeQuickPipelineTest {
     }
 
     @Test fun footersHonorHomeCheersDistinctCyclingAndContainNoMiddleDot() {
-        assertEquals("哔哩哔哩 ( ゜- ゜)つロ 干杯~", PageFooters.HOME_CHEERS_TEXT)
+        assertEquals("哔哩哔哩(  °-  °)つロ干杯~", PageFooters.HOME_CHEERS_TEXT)
         assertFalse(PageFooters.HOME_CHEERS_TEXT.contains('·'))
 
         val rng = Random(7)

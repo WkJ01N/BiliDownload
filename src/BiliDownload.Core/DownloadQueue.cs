@@ -433,7 +433,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     public async Task<CompletedRemovalResult> ClearCompletedDetailedAsync(
         IEnumerable<DownloadTaskData> expected,
         bool deleteFiles = false,
-        bool moveToRecycleBin = true)
+        bool moveToRecycleBin = true,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
     {
         using var command = EnterCommand();
         var confirmed = expected.DistinctBy(task => task.Id).ToDictionary(task => task.Id);
@@ -466,13 +467,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 var deletedPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                 foreach (var task in eligible)
                 {
-                    if (string.IsNullOrWhiteSpace(task.FilePath)) continue;
-                    string fullPath;
-                    try { fullPath = Path.GetFullPath(task.FilePath); }
-                    catch (Exception) { fileFailures++; continue; }
-                    if (!deletedPaths.Add(fullPath)) continue;
-                    try { DeleteOutput(task); }
-                    catch (BiliException) { fileFailures++; }
+                    fileFailures += DeleteOutputsForTask(task, deleteScope, deletedPaths, checkRecycleBin: false);
                 }
             }
             return (eligible.Length, fileFailures, moveToRecycleBin, eligible.Select(task => task.Id).ToArray());
@@ -1264,10 +1259,21 @@ public sealed class DownloadQueue : IAsyncDisposable
     public Task RemoveAsync(Guid id) => RemoveAsync(id, false);
     public Task RemoveAsync(Guid id, bool deleteFile) => RemoveTaskAsync(id, deleteFile, null, moveToRecycleBin: false);
 
-    public Task<bool> RemoveCompletedAsync(DownloadTaskData expected, bool deleteFile, bool moveToRecycleBin = true) =>
-        expected.State == DownloadState.Completed ? RemoveTaskAsync(expected.Id, deleteFile, expected, moveToRecycleBin) : Task.FromResult(false);
+    public Task<bool> RemoveCompletedAsync(
+        DownloadTaskData expected,
+        bool deleteFile,
+        bool moveToRecycleBin = true,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both) =>
+        expected.State == DownloadState.Completed
+            ? RemoveTaskAsync(expected.Id, deleteFile, expected, moveToRecycleBin, deleteScope)
+            : Task.FromResult(false);
 
-    private async Task<bool> RemoveTaskAsync(Guid id, bool deleteFile, DownloadTaskData? expectedCompleted, bool moveToRecycleBin)
+    private async Task<bool> RemoveTaskAsync(
+        Guid id,
+        bool deleteFile,
+        DownloadTaskData? expectedCompleted,
+        bool moveToRecycleBin,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
     {
         using var command = EnterCommand();
         BiliException? error = null;
@@ -1295,7 +1301,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             if (deleteFile && removed.State == DownloadState.Completed)
             {
                 // Keep the shared-path check and deletion ordered with new publications.
-                try { DeleteOutput(removed); }
+                try { DeleteOutput(removed, deleteScope); }
                 catch (BiliException ex) { error = ex; }
             }
             return (true, recycle, running);
@@ -1351,7 +1357,10 @@ public sealed class DownloadQueue : IAsyncDisposable
         return count;
     }
 
-    public async Task<CompletedRemovalResult> DeleteFromRecycleBinAsync(IEnumerable<Guid> ids, bool deleteFiles = false)
+    public async Task<CompletedRemovalResult> DeleteFromRecycleBinAsync(
+        IEnumerable<Guid> ids,
+        bool deleteFiles = false,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
     {
         var targets = ids.Distinct().ToArray();
         if (targets.Length == 0) return default;
@@ -1365,14 +1374,16 @@ public sealed class DownloadQueue : IAsyncDisposable
             await store.DeleteFromRecycleBinAsync(found.Select(item => item.Task.Id).ToArray()).ConfigureAwait(false);
             lock (sync)
                 foreach (var item in found) recycleBin.Remove(item.Task.Id);
-            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(found) : 0;
+            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(found, deleteScope) : 0;
             return new CompletedRemovalResult(found.Length, fileFailures);
         }).ConfigureAwait(false);
         if (result.Removed > 0) NotifyRecycleBinChanged();
         return result;
     }
 
-    public async Task<CompletedRemovalResult> ClearRecycleBinAsync(bool deleteFiles = false)
+    public async Task<CompletedRemovalResult> ClearRecycleBinAsync(
+        bool deleteFiles = false,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
     {
         using var command = EnterCommand();
         var result = await CommitAsync<CompletedRemovalResult>(async () =>
@@ -1382,7 +1393,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             if (all.Length == 0) return default(CompletedRemovalResult);
             await store.ClearRecycleBinAsync().ConfigureAwait(false);
             lock (sync) recycleBin.Clear();
-            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(all) : 0;
+            var fileFailures = deleteFiles ? DeleteRecycledOutputFiles(all, deleteScope) : 0;
             return new CompletedRemovalResult(all.Length, fileFailures);
         }).ConfigureAwait(false);
         if (result.Removed > 0) NotifyRecycleBinChanged();
@@ -1411,57 +1422,239 @@ public sealed class DownloadQueue : IAsyncDisposable
         return removed;
     }
 
-    private int DeleteRecycledOutputFiles(IReadOnlyList<RecycledTaskData> items)
+    private int DeleteRecycledOutputFiles(IReadOnlyList<RecycledTaskData> items, DeleteVideoFileScope deleteScope)
     {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var deletedPaths = new HashSet<string>(comparer);
         var failures = 0;
         foreach (var item in items)
         {
-            if (string.IsNullOrWhiteSpace(item.Task.FilePath)) continue;
-            string fullPath;
-            try { fullPath = Path.GetFullPath(item.Task.FilePath); }
-            catch (Exception) { failures++; continue; }
-            if (!deletedPaths.Add(fullPath)) continue;
+            failures += DeleteOutputsForTask(item.Task, deleteScope, deletedPaths, checkRecycleBin: true);
+        }
+        return failures;
+    }
+
+    private int DeleteOutputsForTask(
+        DownloadTaskData task,
+        DeleteVideoFileScope deleteScope,
+        HashSet<string> deletedPaths,
+        bool checkRecycleBin)
+    {
+        var failures = 0;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var wantOriginal = deleteScope != DeleteVideoFileScope.DanmakuOnly;
+        var wantDanmaku = deleteScope != DeleteVideoFileScope.OriginalOnly;
+
+        if (wantOriginal && !string.IsNullOrWhiteSpace(task.FilePath))
+        {
             try
             {
-                // Do not delete files still referenced by completed tasks or remaining recycle bin entries.
-                if (CaptureTasks().Any(other => other.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(other.FilePath)
-                    && string.Equals(Path.GetFullPath(other.FilePath), fullPath, comparison)))
-                    throw new BiliException("其他已完成记录仍在使用该文件。");
-                lock (sync)
+                var fullPath = Path.GetFullPath(task.FilePath);
+                if (deletedPaths.Add(fullPath))
                 {
-                    if (recycleBin.Values.Any(other => !string.IsNullOrWhiteSpace(other.Task.FilePath)
-                        && string.Equals(Path.GetFullPath(other.Task.FilePath), fullPath, comparison)))
-                        throw new BiliException("回收站内其他记录仍在使用该文件。");
+                    EnsureFileNotReferenced(fullPath, comparison, checkRecycleBin);
+                    CompletedFile.Delete(fullPath, task.FileIdentity);
                 }
-                CompletedFile.Delete(fullPath, item.Task.FileIdentity);
             }
             catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 failures++;
             }
         }
+        if (wantDanmaku)
+        {
+            var dmPath = CompletedFile.ResolveDanmakuPath(task);
+            if (!string.IsNullOrWhiteSpace(dmPath))
+            {
+                try
+                {
+                    var fullDmPath = Path.GetFullPath(dmPath);
+                    if (deletedPaths.Add(fullDmPath))
+                    {
+                        EnsureFileNotReferenced(fullDmPath, comparison, checkRecycleBin);
+                        CompletedFile.Delete(fullDmPath, expected: null);
+                    }
+                }
+                catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    failures++;
+                }
+            }
+        }
         return failures;
     }
 
-    private void DeleteOutput(DownloadTaskData removed)
+    private void EnsureFileNotReferenced(string fullPath, StringComparison comparison, bool checkRecycleBin, Guid? ignoreTaskId = null)
     {
-        if (string.IsNullOrWhiteSpace(removed.FilePath)) return;
-        try
+        if (CaptureTasks().Any(other => other.Id != ignoreTaskId && other.State == DownloadState.Completed && (
+            (!string.IsNullOrWhiteSpace(other.FilePath) && string.Equals(Path.GetFullPath(other.FilePath), fullPath, comparison)) ||
+            (!string.IsNullOrWhiteSpace(other.DanmakuFilePath) && string.Equals(Path.GetFullPath(other.DanmakuFilePath), fullPath, comparison)))))
+            throw new BiliException("其他已完成记录仍在使用该文件，已仅移除记录并保留本地文件。");
+        if (checkRecycleBin)
         {
-            var path = Path.GetFullPath(removed.FilePath);
+            lock (sync)
+            {
+                if (recycleBin.Values.Any(other =>
+                    (!string.IsNullOrWhiteSpace(other.Task.FilePath) && string.Equals(Path.GetFullPath(other.Task.FilePath), fullPath, comparison)) ||
+                    (!string.IsNullOrWhiteSpace(other.Task.DanmakuFilePath) && string.Equals(Path.GetFullPath(other.Task.DanmakuFilePath), fullPath, comparison))))
+                    throw new BiliException("回收站内其他记录仍在使用该文件。");
+            }
+        }
+    }
+
+    public async Task<CompletedRemovalResult> DeleteCompletedFilesOnlyAsync(
+        IEnumerable<DownloadTaskData> expected,
+        DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
+    {
+        using var command = EnterCommand();
+        var confirmed = expected.DistinctBy(task => task.Id).ToDictionary(task => task.Id);
+        if (confirmed.Count == 0) return default;
+        var result = await CommitAsync<CompletedRemovalResult>(async () =>
+        {
+            var eligible = CaptureTasks().Where(task =>
+                task.State == DownloadState.Completed &&
+                confirmed.TryGetValue(task.Id, out var previous) &&
+                SameCompletedRecord(task, previous)).ToArray();
+            if (eligible.Length == 0) return default;
+
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (CaptureTasks().Any(other => other.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(other.FilePath)
-                && string.Equals(Path.GetFullPath(other.FilePath), path, comparison)))
-                throw new BiliException("其他已完成记录仍在使用该文件，已仅移除记录并保留本地文件。");
-            CompletedFile.Delete(path, removed.FileIdentity);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var deletedPaths = new HashSet<string>(comparer);
+            var deletedFiles = 0;
+            var failures = 0;
+            var updates = new List<DownloadTaskData>();
+
+            foreach (var task in eligible)
+            {
+                var dmPath = CompletedFile.ResolveDanmakuPath(task);
+                var hasDistinctDm = !string.IsNullOrWhiteSpace(dmPath)
+                    && !string.Equals(dmPath, task.FilePath, comparison)
+                    && File.Exists(dmPath);
+                var wantOrig = deleteScope != DeleteVideoFileScope.DanmakuOnly && !string.IsNullOrWhiteSpace(task.FilePath);
+                var wantDm = deleteScope != DeleteVideoFileScope.OriginalOnly && hasDistinctDm;
+
+                var deletedOrig = false;
+                var deletedDm = false;
+
+                if (wantOrig)
+                {
+                    try
+                    {
+                        var fullPath = Path.GetFullPath(task.FilePath!);
+                        if (deletedPaths.Add(fullPath))
+                        {
+                            EnsureFileNotReferenced(fullPath, comparison, checkRecycleBin: true, ignoreTaskId: task.Id);
+                            CompletedFile.Delete(fullPath, task.FileIdentity);
+                            deletedFiles++;
+                        }
+                        deletedOrig = true;
+                    }
+                    catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        failures++;
+                    }
+                }
+
+                if (wantDm)
+                {
+                    try
+                    {
+                        var fullDm = Path.GetFullPath(dmPath!);
+                        if (deletedPaths.Add(fullDm))
+                        {
+                            EnsureFileNotReferenced(fullDm, comparison, checkRecycleBin: true, ignoreTaskId: task.Id);
+                            CompletedFile.Delete(fullDm, expected: null);
+                            deletedFiles++;
+                        }
+                        deletedDm = true;
+                    }
+                    catch (Exception ex) when (ex is BiliException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        failures++;
+                    }
+                }
+
+                DownloadTaskData updated = task;
+                if (deletedOrig && !deletedDm && hasDistinctDm)
+                {
+                    var dmLen = new FileInfo(dmPath!).Length;
+                    updated = task with
+                    {
+                        FilePath = dmPath,
+                        FinalFileName = Path.GetFileName(dmPath),
+                        FileSizeBytes = dmLen > 0 ? dmLen : task.DanmakuFileSizeBytes,
+                        FileIdentity = FileIdentity.Capture(dmPath!),
+                        DanmakuFilePath = null,
+                        DanmakuFileSizeBytes = null,
+                    };
+                }
+                else if (deletedDm)
+                {
+                    updated = task with
+                    {
+                        DanmakuFilePath = null,
+                        DanmakuFileSizeBytes = null,
+                    };
+                }
+                if (updated != task) updates.Add(updated);
+            }
+
+            foreach (var updated in updates)
+                await store.SaveAsync(updated).ConfigureAwait(false);
+            if (updates.Count > 0)
+            {
+                lock (sync)
+                {
+                    foreach (var updated in updates)
+                    {
+                        if (tasks.TryGetValue(updated.Id, out var ctx) && ctx.Data.State == DownloadState.Completed)
+                            ctx.Data = updated;
+                    }
+                }
+            }
+            return new CompletedRemovalResult(deletedFiles, failures);
+        }).ConfigureAwait(false);
+        if (result.Removed > 0) NotifyChanged();
+        return result;
+    }
+
+    private void DeleteOutput(DownloadTaskData removed, DeleteVideoFileScope deleteScope = DeleteVideoFileScope.Both)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        BiliException? firstError = null;
+        if (deleteScope != DeleteVideoFileScope.DanmakuOnly && !string.IsNullOrWhiteSpace(removed.FilePath))
         {
-            throw new BiliException("任务记录已移除，但本地文件正在使用或无权删除。");
+            try
+            {
+                var path = Path.GetFullPath(removed.FilePath);
+                EnsureFileNotReferenced(path, comparison, checkRecycleBin: false);
+                CompletedFile.Delete(path, removed.FileIdentity);
+            }
+            catch (BiliException ex) { firstError ??= ex; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                firstError ??= new BiliException("任务记录已移除，但本地文件正在使用或无权删除。");
+            }
         }
+        if (deleteScope != DeleteVideoFileScope.OriginalOnly)
+        {
+            var dmPath = CompletedFile.ResolveDanmakuPath(removed);
+            if (!string.IsNullOrWhiteSpace(dmPath))
+            {
+                try
+                {
+                    var fullDm = Path.GetFullPath(dmPath);
+                    EnsureFileNotReferenced(fullDm, comparison, checkRecycleBin: false);
+                    CompletedFile.Delete(fullDm, expected: null);
+                }
+                catch (BiliException ex) { firstError ??= ex; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    firstError ??= new BiliException("任务记录已移除，但带弹幕视频正在使用或无权删除。");
+                }
+            }
+        }
+        if (firstError != null) throw firstError;
     }
 
     public async Task BackfillFileSizesAsync(IReadOnlyDictionary<Guid, long> sizes)
@@ -1502,7 +1695,12 @@ public sealed class DownloadQueue : IAsyncDisposable
             try { Directory.Delete(directory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    public async Task<string> PostBurnDanmakuAsync(Guid completedTaskId, Func<double, string, Task>? onProgress = null, CancellationToken ct = default, bool? showBvidIntroOverride = null)
+    public async Task<string> PostBurnDanmakuAsync(
+        Guid completedTaskId,
+        Func<double, string, Task>? onProgress = null,
+        CancellationToken ct = default,
+        bool? showBvidIntroOverride = null,
+        bool overwriteOriginal = false)
     {
         DownloadTaskData task;
         lock (sync)
@@ -1530,10 +1728,19 @@ public sealed class DownloadQueue : IAsyncDisposable
             throw new BiliException("未能获取到该视频的弹幕。");
         var dir = Path.GetDirectoryName(task.FilePath) ?? task.Directory;
         var stem = Path.GetFileNameWithoutExtension(task.FilePath);
-        var candidate = Path.Combine(dir, $"{stem} [弹幕].mp4");
-        var suffix = 2;
-        while (File.Exists(candidate))
-            candidate = Path.Combine(dir, $"{stem} [弹幕] ({suffix++}).mp4");
+        string targetPath;
+        if (overwriteOriginal)
+        {
+            targetPath = task.FilePath;
+        }
+        else
+        {
+            var candidate = Path.Combine(dir, $"{stem} [弹幕].mp4");
+            var suffix = 2;
+            while (File.Exists(candidate))
+                candidate = Path.Combine(dir, $"{stem} [弹幕] ({suffix++}).mp4");
+            targetPath = candidate;
+        }
 
         var work = Path.Combine(cache, $"postburn-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -1543,7 +1750,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             Func<double?, bool, Task> burnProgress = async (frac, hw) =>
             {
                 if (onProgress == null) return;
-                var p = frac is { } v ? 0.10 + Math.Clamp(v, 0, 1) * 0.88 : 0.10;
+                var p = frac is { } v ? 0.10 + Math.Clamp(v, 0, 1) * 0.86 : 0.10;
                 var msg = hw
                     ? $"正在 GPU 硬件烧录弹幕 ({(int)Math.Round(p * 100)}%)…"
                     : $"正在烧录弹幕 ({(int)Math.Round(p * 100)}%)…";
@@ -1572,9 +1779,45 @@ public sealed class DownloadQueue : IAsyncDisposable
                 await danmakuMuxer.MuxAsync(executable, BiliDanmakuFormat.BurnMp4, [task.FilePath], null, assBytes, work, staging, burnProgress, ct).ConfigureAwait(false);
             }
 
-            File.Move(staging, candidate, overwrite: false);
-            if (onProgress != null) await onProgress(1.0, "弹幕视频合成完成").ConfigureAwait(false);
-            return candidate;
+            if (onProgress != null) await onProgress(0.97, overwriteOriginal ? "正在覆盖原视频…" : "正在保存带弹幕视频…").ConfigureAwait(false);
+            if (overwriteOriginal)
+            {
+                var siblingTmp = Path.Combine(dir, $".{stem}.danmaku-{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    File.Move(staging, siblingTmp, overwrite: true);
+                    File.Move(siblingTmp, targetPath, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(siblingTmp)) File.Delete(siblingTmp); } catch { }
+                    throw;
+                }
+            }
+            else
+            {
+                File.Move(staging, targetPath, overwrite: false);
+            }
+
+            var newSize = new FileInfo(targetPath).Length;
+            var newIdentity = overwriteOriginal ? FileIdentity.Capture(targetPath) : task.FileIdentity;
+            var updated = overwriteOriginal
+                ? task with { FileSizeBytes = newSize > 0 ? newSize : task.FileSizeBytes, FileIdentity = newIdentity }
+                : task with { DanmakuFilePath = targetPath, DanmakuFileSizeBytes = newSize > 0 ? newSize : null };
+            await CommitAsync(async () =>
+            {
+                await store.SaveAsync(updated).ConfigureAwait(false);
+                lock (sync)
+                {
+                    if (tasks.TryGetValue(completedTaskId, out var ctx) && ctx.Data.State == DownloadState.Completed)
+                        ctx.Data = updated;
+                }
+                return true;
+            }).ConfigureAwait(false);
+            NotifyChanged();
+
+            if (onProgress != null) await onProgress(1.0, overwriteOriginal ? "已覆盖原视频" : "弹幕视频合成完成").ConfigureAwait(false);
+            return targetPath;
         }
         finally
         {

@@ -17,8 +17,8 @@ public sealed record DanmakuComment(
     bool IsVipGradual = false);
 
 public sealed record DanmakuStyleSettings(
-    float Opacity = 0.82f,
-    float FontScale = 1.0f,
+    float Opacity = 1.0f,
+    float FontScale = 0.9f,
     float DisplayAreaRatio = 0.75f,
     float ScrollDurationSec = 8.0f,
     float OutlineWidth = 1.5f,
@@ -354,7 +354,8 @@ public static class DanmakuLayoutEngine
 
         // Scale typography smoothly to real video dimensions (handles 480p, 1080p, 4K, and 9:16 portrait!).
         var shortEdge = Math.Min(width, height);
-        var baseFontPx = Math.Clamp(shortEdge * 0.044f * style.FontScale, 16f, 112f);
+        var minBaseFont = Math.Max(10f, shortEdge * 0.02f);
+        var baseFontPx = Math.Clamp(shortEdge * 0.044f * style.FontScale, minBaseFont, 112f);
         var lineHeight = baseFontPx * 1.28f;
         var topMargin = Math.Max(10f, height * 0.02f);
         var bottomMargin = Math.Max(14f, height * 0.03f);
@@ -383,7 +384,7 @@ public static class DanmakuLayoutEngine
             }
 
             var sizeRatio = Math.Clamp(comment.FontSize / 25f, 0.72f, 1.44f);
-            var fontPx = Math.Clamp(baseFontPx * sizeRatio, 14f, 128f);
+            var fontPx = Math.Clamp(baseFontPx * sizeRatio, 9f, 128f);
             var textWidthPx = EstimateTextWidthPx(comment.Text, fontPx) + (comment.IsHighLike ? HighLikeIconAdvancePx(fontPx) : 0f);
 
             if (comment.Motion is DanmakuMotion.Top or DanmakuMotion.Bottom)
@@ -625,4 +626,55 @@ public static class DanmakuLayoutEngine
         new(11, 2100, DanmakuMotion.Scroll, 25, 0xD0D4DC, "打卡打卡打卡", Weight: 0),
         new(12, 2250, DanmakuMotion.Scroll, 25, 0xD0D4DC, "路过水一条弹幕", Weight: 0),
     ];
+}
+
+public static class DanmakuBurnBitrate
+{
+    public static long MeasureSourceVideoBitrateBps(
+        long fileSizeBytes,
+        long durationUs,
+        long containerVideoBitrateBps,
+        long containerAudioBitrateBps,
+        bool hasAudio)
+    {
+        if (containerVideoBitrateBps is >= 200_000 and <= 40_000_000)
+            return containerVideoBitrateBps;
+        if (fileSizeBytes <= 0 || durationUs <= 250_000)
+            return 0;
+        var totalBps = (long)Math.Round((fileSizeBytes * 8_000_000.0) / durationUs);
+        var audioBps = !hasAudio
+            ? 0L
+            : containerAudioBitrateBps is >= 32_000 and <= 1_000_000
+                ? containerAudioBitrateBps
+                : 128_000L;
+        return Math.Max(0L, totalBps - audioBps);
+    }
+
+    public static uint ComputeTargetBitrate(
+        uint width,
+        uint height,
+        double fps,
+        long sourceVideoBitrateBps,
+        string? sourceCodec = null)
+    {
+        var safeW = Math.Max(16u, width);
+        var safeH = Math.Max(16u, height);
+        var safeFps = Math.Clamp(fps, 15.0, 120.0);
+        // Sublinear FPS scaling: 60fps needs ~1.41x of 30fps, not 2.0x.
+        var fpsScale = Math.Sqrt(safeFps / 30.0);
+        var refBps = (long)Math.Round(safeW * (double)safeH * 30.0 * fpsScale * 0.055);
+        var minBps = Math.Clamp((long)Math.Round(refBps * 0.35), 500_000L, 3_500_000L);
+        var maxBps = Math.Clamp((long)Math.Round(refBps * 2.20), 3_000_000L, 22_000_000L);
+        if (sourceVideoBitrateBps <= 0)
+            return (uint)Math.Clamp(refBps, minBps, maxBps);
+
+        var codec = (sourceCodec ?? "").ToLowerInvariant();
+        var codecFactor = codec.Contains("hevc") || codec.Contains("h265")
+            ? 1.18
+            : codec.Contains("av01") || codec.Contains("av1") || codec.Contains("vp9")
+                ? 1.22
+                : 1.05;
+        var target = (long)Math.Round(sourceVideoBitrateBps * codecFactor);
+        return (uint)Math.Clamp(target, minBps, maxBps);
+    }
 }

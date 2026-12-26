@@ -23,6 +23,115 @@ internal const val MissingCompletedFileLabel = "文件已移动或删除"
 internal const val DeletedCompletedFileBadge = "已删除"
 internal enum class CompletedFileState { Available, Missing, Unknown }
 
+internal enum class DeleteVideoFileScope(val label: String) {
+    Both("全部删除"),
+    OriginalOnly("仅删原视频"),
+    DanmakuOnly("仅删弹幕版"),
+}
+
+internal data class EntryVideoFileSummary(
+    val originalUri: String?,
+    val danmakuUri: String?,
+    val originalSizeBytes: Long?,
+    val danmakuSizeBytes: Long?,
+) {
+    val hasOriginal: Boolean get() = !originalUri.isNullOrBlank()
+    val hasDanmaku: Boolean get() = !danmakuUri.isNullOrBlank()
+    val hasBoth: Boolean get() = hasOriginal && hasDanmaku
+}
+
+internal object CompletedVideoFiles {
+    fun summarizeDeletable(
+        entries: List<DownloadEntry>,
+        states: Map<out String?, CompletedFileState>,
+        sizes: Map<out String?, Long?>,
+        requireExplicitAvailable: Boolean = false,
+    ): List<Pair<DownloadEntry, EntryVideoFileSummary>> {
+        fun isDeletable(uri: String?): Boolean {
+            if (uri.isNullOrBlank()) return false
+            val st = states[uri]
+            return if (requireExplicitAvailable) st == CompletedFileState.Available else st != CompletedFileState.Missing
+        }
+        return entries.map { entry ->
+            val origUri = entry.uri?.takeIf(::isDeletable)
+            val dmUri = entry.danmakuVideoUri?.takeIf { it != entry.uri && isDeletable(it) }
+            val origSize = if (origUri != null) (sizes[origUri] ?: entry.fileSizeBytes)?.takeIf { it > 0L } else null
+            val dmSize = if (dmUri != null) (sizes[dmUri] ?: entry.danmakuVideoFileSizeBytes)?.takeIf { it > 0L } else null
+            entry to EntryVideoFileSummary(origUri, dmUri, origSize, dmSize)
+        }
+    }
+
+    fun needsVariantChoice(summaries: List<Pair<DownloadEntry, EntryVideoFileSummary>>): Boolean =
+        summaries.any { it.second.hasOriginal } && summaries.any { it.second.hasDanmaku }
+
+    fun resolveUrisToDelete(
+        summaries: List<Pair<DownloadEntry, EntryVideoFileSummary>>,
+        scope: DeleteVideoFileScope,
+    ): Map<String, List<String>> = buildMap {
+        val useScope = if (needsVariantChoice(summaries)) scope else DeleteVideoFileScope.Both
+        for ((entry, summary) in summaries) {
+            val uris = buildList {
+                if (useScope != DeleteVideoFileScope.DanmakuOnly && summary.hasOriginal) add(summary.originalUri!!)
+                if (useScope != DeleteVideoFileScope.OriginalOnly && summary.hasDanmaku) add(summary.danmakuUri!!)
+            }
+            if (uris.isNotEmpty()) put(entry.id, uris)
+        }
+    }
+
+    fun totalDisplaySizeBytes(
+        entry: DownloadEntry,
+        states: Map<out String?, CompletedFileState>,
+        sizes: Map<out String?, Long?>,
+    ): Long? {
+        val origAvailable = !entry.uri.isNullOrBlank() && states[entry.uri] != CompletedFileState.Missing
+        val hasDistinctDm = !entry.danmakuVideoUri.isNullOrBlank() && entry.danmakuVideoUri != entry.uri
+        val dmAvailable = hasDistinctDm && states[entry.danmakuVideoUri] != CompletedFileState.Missing
+        val origSize = (sizes[entry.uri] ?: entry.fileSizeBytes)?.takeIf { it > 0L }
+        val dmSize = if (hasDistinctDm) (sizes[entry.danmakuVideoUri] ?: entry.danmakuVideoFileSizeBytes)?.takeIf { it > 0L } else null
+        return when {
+            origAvailable && dmAvailable -> ((origSize ?: 0L) + (dmSize ?: 0L)).takeIf { it > 0L }
+            origAvailable -> origSize
+            dmAvailable -> dmSize
+            else -> ((origSize ?: 0L) + (dmSize ?: 0L)).takeIf { it > 0L }
+        }
+    }
+
+    fun applyKeptEntryFileDeletion(
+        entry: DownloadEntry,
+        deletedOriginal: Boolean,
+        deletedDanmaku: Boolean,
+    ): DownloadEntry {
+        val hasDistinctDm = !entry.danmakuVideoUri.isNullOrBlank() && entry.danmakuVideoUri != entry.uri
+        return when {
+            deletedOriginal && !deletedDanmaku && hasDistinctDm -> {
+                val baseName = (entry.finalFileName ?: entry.outputFileName ?: Links.safeName(entry.item.title))
+                    .substringBeforeLast('.')
+                val promotedName = if (baseName.endsWith(" [弹幕]")) "$baseName.mp4" else "$baseName [弹幕].mp4"
+                entry.copy(
+                    uri = entry.danmakuVideoUri,
+                    fileSizeBytes = entry.danmakuVideoFileSizeBytes ?: entry.fileSizeBytes,
+                    finalFileName = promotedName,
+                    danmakuVideoUri = null,
+                    danmakuVideoFileSizeBytes = null,
+                )
+            }
+            !deletedOriginal && deletedDanmaku -> {
+                entry.copy(
+                    danmakuVideoUri = null,
+                    danmakuVideoFileSizeBytes = null,
+                )
+            }
+            deletedOriginal && deletedDanmaku -> {
+                entry.copy(
+                    danmakuVideoUri = null,
+                    danmakuVideoFileSizeBytes = null,
+                )
+            }
+            else -> entry
+        }
+    }
+}
+
 internal data class CompletedFileInspection(
     val state: CompletedFileState,
     val sizeBytes: Long? = null,

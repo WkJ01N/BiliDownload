@@ -111,7 +111,7 @@ class ScrollScrubberTest {
 
     @Test
     fun pageFootersHaveNoMiddleDotsAndCorrectCheers() {
-        assertEquals("哔哩哔哩 ( ゜- ゜)つロ 干杯~", PageFooters.HOME_CHEERS_TEXT)
+        assertEquals("哔哩哔哩(  °-  °)つロ干杯~", PageFooters.HOME_CHEERS_TEXT)
         assertFalse(PageFooters.queueKaomojis.any { it.contains("干杯") })
         assertFalse(PageFooters.completedKaomojis.any { it.contains("干杯") })
         val all = PageFooters.queueKaomojis + PageFooters.completedKaomojis + PageFooters.queueTips

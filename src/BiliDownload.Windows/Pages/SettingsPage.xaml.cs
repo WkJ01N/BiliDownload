@@ -593,7 +593,7 @@ public sealed partial class SettingsPage : Page
         DanmakuDurationValueBtn.Content = $"{n.ScrollDurationSec:0.0} 秒";
         DanmakuOutlineValueBtn.Content = $"{n.OutlineWidth:0.0} px";
         DanmakuWeightValueBtn.Content = n.MinWeight <= 0 ? "关闭" : $"≥ {n.MinWeight}";
-        DanmakuStyleSummaryText.Text = $"不透明度 {(int)Math.Round(n.Opacity * 100)}%  字号 {n.FontScale:0.0}x  区域 {(int)Math.Round(n.DisplayAreaRatio * 100)}%";
+        DanmakuStyleSummaryText.Text = $"不透明度 {(int)Math.Round(n.Opacity * 100)}%  字号 {n.FontScale:0.00}x  区域 {(int)Math.Round(n.DisplayAreaRatio * 100)}%";
         RenderDanmakuPreview(n);
     }
 
@@ -617,20 +617,20 @@ public sealed partial class SettingsPage : Page
         }
         var samples = DanmakuLayoutEngine.SamplePreviewComments();
         var previewSource = DanmakuLayoutEngine.WithSourceBvidIntro(samples, DanmakuLayoutEngine.SamplePreviewBvid, style);
-        var placed = DanmakuLayoutEngine.Layout(previewSource, 640, 360, style);
+        var placed = DanmakuLayoutEngine.Layout(previewSource, 1920, 1080, style);
         var basePlacedCount = placed.Count(p => p.Text != $"原视频：{DanmakuLayoutEngine.SamplePreviewBvid}");
         if (DanmakuPreviewCountText != null)
             DanmakuPreviewCountText.Text = $"实时预览 16:9  {basePlacedCount}/{samples.Count} 条";
-        const double scaleX = cw / 640.0;
-        const double scaleY = ch / 360.0;
+        const double scaleX = cw / 1920.0;
+        const double scaleY = ch / 1080.0;
         var scale = Math.Min(scaleX, scaleY);
         foreach (var item in placed)
         {
             var x = item.IsFixed
                 ? item.StartX * scaleX
-                : ((item.CurrentX(2600) + 640f) % 640f - item.WidthPx * 0.25f) * scaleX;
+                : ((item.CurrentX(2600) + 1920f) % 1920f - item.WidthPx * 0.25f) * scaleX;
             var y = item.TopY * scaleY;
-            var fs = Math.Max(9.0, item.FontPx * scale);
+            var fs = Math.Max(5.0, item.FontPx * scale);
             var a = (byte)Math.Clamp((int)Math.Round(item.Opacity * 255), 0, 255);
             var textX = x;
 

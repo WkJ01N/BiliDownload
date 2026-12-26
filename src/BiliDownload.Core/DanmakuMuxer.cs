@@ -188,11 +188,11 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
             args.AddRange(["-vf", $"ass={AssFile}", "-c:v", encoder]);
             args.AddRange(encoder switch
             {
-                "h264_nvenc" => ["-rc", "vbr", "-cq", "20", "-b:v", "0"],
-                "h264_qsv" => ["-global_quality", "20"],
-                "h264_amf" => ["-rc", "cqp", "-qp_i", "20", "-qp_p", "20"],
-                "h264_mf" => ["-hw_encoding", "1", "-rate_control", "quality", "-quality", "75"],
-                SoftwareEncoder => ["-b:v", "6M", "-maxrate", "10M"],
+                "h264_nvenc" => ["-rc", "vbr", "-cq", "24", "-b:v", "0"],
+                "h264_qsv" => ["-global_quality", "24"],
+                "h264_amf" => ["-rc", "cqp", "-qp_i", "24", "-qp_p", "24"],
+                "h264_mf" => ["-hw_encoding", "1", "-rate_control", "quality", "-quality", "68"],
+                SoftwareEncoder => ["-b:v", "3M", "-maxrate", "5M"],
                 _ => throw new ArgumentOutOfRangeException(nameof(encoder)),
             });
             args.AddRange(["-pix_fmt", "yuv420p", "-c:a", "copy",

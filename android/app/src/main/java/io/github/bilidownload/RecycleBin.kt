@@ -140,7 +140,7 @@ internal class RecycleBinSearch {
         )
         val matched = matchedEntries.mapNotNull { byId[it.id] }
         fun effectiveSize(recycled: RecycledEntry): Long? =
-            recycled.entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[recycled.entry.uri]?.takeIf { it > 0L }
+            CompletedVideoFiles.totalDisplaySizeBytes(recycled.entry, completedFileStates, completedFileSizes)
         return when (filter.sortOrder) {
             RecycleBinSortOrder.DeletedNewest -> matched.sortedByDescending { it.deletedAtMs }
             RecycleBinSortOrder.DeletedOldest -> matched.sortedBy { it.deletedAtMs }

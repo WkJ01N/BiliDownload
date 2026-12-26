@@ -1079,16 +1079,30 @@ internal fun HomeScreen(
                                         val audioSummary = if (item.netease != null && output != null && output.mp3Kbps > 0) {
                                             "MP3 ${output.mp3Kbps} kb/s · ${MediaSize.format(output.estimatedBytes)}"
                                         } else output?.summary
+                                        var stableAudioSummary by remember(item.id) { mutableStateOf(audioSummary) }
+                                        if (audioSummary != null) {
+                                            stableAudioSummary = audioSummary
+                                        }
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = audioSummary != null,
                                             enter = expandVertically(HomeExpandSpec) + fadeIn(tween(160)),
                                             exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(120)),
                                         ) {
-                                            if (audioSummary != null) {
-                                                SaltStatusBadge(audioSummary, BadgeTone.Info)
+                                            stableAudioSummary?.let { summary ->
+                                                SaltStatusBadge(summary, BadgeTone.Info)
                                             }
                                         }
                                     }
+                                }
+                                val liveSizeLabel = when {
+                                    !isVideoSelected -> null
+                                    sizeLoading || item.id !in sizes -> "正在估算…"
+                                    else -> sizes[item.id]?.let { "${it.label} · ${MediaSize.format(it.estimatedBytes)}" }
+                                        ?: "没有兼容画质，可选择音频"
+                                }
+                                var stableSizeLabel by remember(item.id) { mutableStateOf(liveSizeLabel ?: "正在估算…") }
+                                if (liveSizeLabel != null) {
+                                    stableSizeLabel = liveSizeLabel
                                 }
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = isVideoSelected,
@@ -1096,13 +1110,7 @@ internal fun HomeScreen(
                                     exit = shrinkVertically(HomeShrinkSpec) + fadeOut(tween(130)),
                                 ) {
                                     Box(modifier = Modifier.padding(top = 6.dp)) {
-                                        val sizeLabel = if (sizeLoading) {
-                                            "正在估算…"
-                                        } else {
-                                            sizes[item.id]?.let { "${it.label} · ${MediaSize.format(it.estimatedBytes)}" }
-                                                ?: "没有兼容画质，可选择音频"
-                                        }
-                                        SaltStatusBadge(sizeLabel, BadgeTone.Info)
+                                        SaltStatusBadge(stableSizeLabel, BadgeTone.Info)
                                     }
                                 }
 

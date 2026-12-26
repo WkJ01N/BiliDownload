@@ -62,7 +62,9 @@ import io.github.bilidownload.ui.components.LocalScrubberOutsideTouchSignal
 import io.github.bilidownload.ui.components.SaltBatchActionBar
 import io.github.bilidownload.ui.components.SaltCheckbox
 import io.github.bilidownload.ui.components.SaltDialog
+import io.github.bilidownload.ui.components.SaltDualStageProgressBar
 import io.github.bilidownload.ui.components.SaltFloatingNavBar
+import io.github.bilidownload.ui.components.SaltSegmentedControl
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTextField
 import io.github.bilidownload.ui.components.ScrubberOutsideTouchSignal
@@ -448,6 +450,7 @@ class MainActivity : ComponentActivity() {
             }
             var postBurnConfirmEntry by remember { mutableStateOf<DownloadEntry?>(null) }
             var postBurnIncludeBvid by remember { mutableStateOf(danmakuStyle.showSourceBvidIntro) }
+            var postBurnOverwrite by remember { mutableStateOf(false) }
             var postBurnEntry by remember { mutableStateOf<DownloadEntry?>(null) }
             var postBurnProgress by remember { mutableFloatStateOf(0f) }
             var postBurnStatus by remember { mutableStateOf("") }
@@ -565,8 +568,8 @@ class MainActivity : ComponentActivity() {
             val sizeLimit = variants.firstOrNull { it.quality == quality }
             val sizes = remember(media, selected, sizeLimit, mode, sizeCache.size) {
                 if (sizeLimit == null) emptyMap() else media.asSequence()
-                    .filter { it.id in selected && videoMode(it) }
-                    .associate { item -> item.id to sizeCache[item.id]?.let { atMost(it, sizeLimit, item) } }
+                    .filter { it.id in selected && videoMode(it) && sizeCache.containsKey(it.id) }
+                    .associate { item -> item.id to atMost(sizeCache.getValue(item.id), sizeLimit, item) }
             }
             fun namingQuality(item: MediaItem): Int? = when {
                 item.netease != null -> neteaseCode(item)
@@ -734,8 +737,14 @@ class MainActivity : ComponentActivity() {
                 if (completedFileStates.isNotEmpty() || completedFileSizes.isNotEmpty()) {
                     val remaining = withContext(Dispatchers.Default) {
                         buildSet {
-                            completedRows.forEach { add(it.uri) }
-                            recycledRows.forEach { add(it.entry.uri) }
+                            completedRows.forEach {
+                                add(it.uri)
+                                if (!it.danmakuVideoUri.isNullOrBlank()) add(it.danmakuVideoUri)
+                            }
+                            recycledRows.forEach {
+                                add(it.entry.uri)
+                                if (!it.entry.danmakuVideoUri.isNullOrBlank()) add(it.entry.danmakuVideoUri)
+                            }
                         }
                     }
                     completedFileStates.keys.retainAll(remaining)
@@ -748,14 +757,23 @@ class MainActivity : ComponentActivity() {
                 if (inspection.sizeBytes != null) {
                     completedFileSizes[entry.uri] = inspection.sizeBytes
                 }
+                val dmUri = entry.danmakuVideoUri?.takeIf { it.isNotBlank() && it != entry.uri }
+                val dmInspection = if (dmUri != null) {
+                    completedFileProbe.inspect(dmUri).also { dm ->
+                        completedFileStates[dmUri] = dm.state
+                        if (dm.sizeBytes != null) completedFileSizes[dmUri] = dm.sizeBytes
+                    }
+                } else null
                 val needsSizeBackfill = entry.fileSizeBytes == null && inspection.sizeBytes != null
+                val needsDmSizeBackfill = dmUri != null && entry.danmakuVideoFileSizeBytes == null && dmInspection?.sizeBytes != null
                 val needsTimeBackfill = entry.completedAtMs <= 0L && inspection.modifiedAtMs != null
-                if (needsSizeBackfill || needsTimeBackfill) {
+                if (needsSizeBackfill || needsDmSizeBackfill || needsTimeBackfill) {
                     withContext(Dispatchers.IO) {
                         BiliApplication.store.backfillCompletedMetadata(
                             id = entry.id,
                             fileSizeBytes = inspection.sizeBytes,
                             completedAtMs = inspection.modifiedAtMs,
+                            danmakuVideoFileSizeBytes = dmInspection?.sizeBytes,
                         )
                     }
                 }
@@ -1970,26 +1988,29 @@ class MainActivity : ComponentActivity() {
             }
 
             if (confirmClearCompleted && loadedCompleted != null) {
-                data class ClearCompletedReview(val ids: Set<String>, val localFiles: Map<String, String>, val permanent: Boolean)
+                data class ClearCompletedReview(val ids: Set<String>, val localFiles: Map<String, List<String>>, val permanent: Boolean)
 
                 LaunchedEffect(completedRows) {
-                    val unchecked = completedRows.asSequence()
-                        .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
-                        .distinctBy { it.uri }
-                    unchecked.chunked(12).forEach { batch ->
-                        val statuses = coroutineScope {
-                            batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                    val uncheckedUris = completedRows.asSequence()
+                        .flatMap { sequenceOf(it.uri, it.danmakuVideoUri) }
+                        .filterNotNull()
+                        .filter { it.isNotBlank() && it !in completedFileStates }
+                        .distinct()
+                    uncheckedUris.chunked(12).forEach { batch ->
+                        val inspections = coroutineScope {
+                            batch.map { uri -> async { uri to completedFileProbe.inspect(uri) } }.awaitAll()
                         }
-                        completedFileStates.putAll(statuses.toMap())
+                        for ((uri, insp) in inspections) {
+                            completedFileStates[uri] = insp.state
+                            if (insp.sizeBytes != null) completedFileSizes[uri] = insp.sizeBytes
+                        }
                     }
                 }
                 val recordIds = remember(completedRows) { completedRows.mapTo(HashSet()) { it.id } }
-                val deletableAllFiles = buildMap {
-                    for (entry in completedRows) {
-                        val uri = entry.uri ?: continue
-                        if (uri.isNotBlank() && completedFileStates[uri] != CompletedFileState.Missing) put(entry.id, uri)
-                    }
-                }
+                val deletableSummaries = CompletedVideoFiles.summarizeDeletable(completedRows, completedFileStates, completedFileSizes)
+                val needsVariantChoice = CompletedVideoFiles.needsVariantChoice(deletableSummaries)
+                var clearDeleteScope by remember(confirmClearCompleted) { mutableStateOf(DeleteVideoFileScope.Both) }
+                val deletableAllFiles = CompletedVideoFiles.resolveUrisToDelete(deletableSummaries, clearDeleteScope)
                 val selectedFilesToDelete = if (clearCompletedDeleteFiles) deletableAllFiles else emptyMap()
                 val currentReview = ClearCompletedReview(recordIds, selectedFilesToDelete, clearCompletedPermanent)
                 var reviewed by remember { mutableStateOf<ClearCompletedReview?>(null) }
@@ -2000,7 +2021,7 @@ class MainActivity : ComponentActivity() {
                     title = { Text("清空全部记录") },
                     text = {
                         clearStep.AnimatedContent { confirmed ->
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column {
                                 if (confirmed == null) {
                                     Text(
                                         if (clearCompletedPermanent) {
@@ -2009,11 +2030,13 @@ class MainActivity : ComponentActivity() {
                                             "将把全部 ${recordIds.size} 条已完成记录移入回收站，可在设置 → 回收站中恢复。"
                                         },
                                     )
-                                    if (deletableAllFiles.isNotEmpty()) {
-                                        val fileCount = deletableAllFiles.values.toSet().size
+                                    val anyDeletable = deletableSummaries.any { it.second.hasOriginal || it.second.hasDanmaku }
+                                    if (anyDeletable) {
+                                        val fileCount = deletableAllFiles.values.flatten().toSet().size
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(top = 10.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { clearCompletedDeleteFiles = !clearCompletedDeleteFiles }
                                                 .padding(vertical = 4.dp),
@@ -2024,12 +2047,25 @@ class MainActivity : ComponentActivity() {
                                                 checked = clearCompletedDeleteFiles,
                                                 onCheckedChange = { clearCompletedDeleteFiles = it },
                                             )
-                                            Text("同时删除全部本地文件（$fileCount 个）")
+                                            SmoothRollingDialogText(
+                                                text = "同时删除本地文件（$fileCount 个）",
+                                                label = "clearDeleteCount",
+                                            )
                                         }
+                                        DeleteVideoScopeAnimatedPicker(
+                                            visible = clearCompletedDeleteFiles && needsVariantChoice,
+                                            scope = clearDeleteScope,
+                                            singleSummary = null,
+                                            onScopeChange = {
+                                                appHaptics.perform(AppHapticKind.Toggle)
+                                                clearDeleteScope = it
+                                            },
+                                        )
                                     }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(top = 10.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable { clearCompletedPermanent = !clearCompletedPermanent }
                                             .padding(vertical = 4.dp),
@@ -2051,17 +2087,19 @@ class MainActivity : ComponentActivity() {
                                         },
                                     )
                                     if (confirmed.localFiles.isNotEmpty()) {
-                                        val fileCount = confirmed.localFiles.values.toSet().size
+                                        val fileCount = confirmed.localFiles.values.flatten().toSet().size
                                         Text(
                                             "且将永久删除全部 $fileCount 个本地文件，无法恢复！",
                                             color = saltColors().error,
                                             style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.padding(top = 10.dp),
                                         )
                                     } else if (confirmed.permanent) {
                                         Text(
                                             "记录将直接删除且不会进入回收站，确定继续吗？",
                                             color = saltColors().error,
                                             style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.padding(top = 10.dp),
                                         )
                                     }
                                 }
@@ -2096,9 +2134,11 @@ class MainActivity : ComponentActivity() {
                                                     if (confirmed.localFiles.isNotEmpty()) {
                                                         val attempted = HashSet<String>()
                                                         for (entry in removed) {
-                                                            val uri = confirmed.localFiles[entry.id] ?: continue
-                                                            if (attempted.add(uri) && !DownloadActions.deleteMediaUriIfUnused(this@MainActivity, uri)) {
-                                                                missed++
+                                                            val uris = confirmed.localFiles[entry.id].orEmpty()
+                                                            for (uri in uris) {
+                                                                if (attempted.add(uri) && !DownloadActions.deleteMediaUriIfUnused(this@MainActivity, uri)) {
+                                                                    missed++
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2143,67 +2183,140 @@ class MainActivity : ComponentActivity() {
             }
 
             if (removeIds.isNotEmpty() && loadedCompleted != null) {
-                data class RemovalReview(val completedIds: Set<String>, val localFiles: Map<String, String>, val permanent: Boolean)
+                data class RemovalReview(
+                    val completedIds: Set<String>,
+                    val localFiles: Map<String, List<String>>,
+                    val permanent: Boolean,
+                    val keepRecord: Boolean,
+                )
 
                 val targetIds = removeIds
                 val completedTargets = remember(targetIds, completedRows) {
                     completedRows.filter { it.id in targetIds }
                 }
-                fun deletableFiles(entries: List<DownloadEntry>): Map<String, String> = if (removeRecordOnly) emptyMap() else buildMap {
-                    for (entry in entries) {
-                        val uri = entry.uri ?: continue
-                        if (uri.isNotBlank() && completedFileStates[uri] != CompletedFileState.Missing) put(entry.id, uri)
+                LaunchedEffect(completedTargets) {
+                    val uncheckedUris = completedTargets.asSequence()
+                        .flatMap { sequenceOf(it.uri, it.danmakuVideoUri) }
+                        .filterNotNull()
+                        .filter { it.isNotBlank() && it !in completedFileStates }
+                        .distinct()
+                    uncheckedUris.chunked(12).forEach { batch ->
+                        val inspections = coroutineScope {
+                            batch.map { uri -> async { uri to completedFileProbe.inspect(uri) } }.awaitAll()
+                        }
+                        for ((uri, insp) in inspections) {
+                            completedFileStates[uri] = insp.state
+                            if (insp.sizeBytes != null) completedFileSizes[uri] = insp.sizeBytes
+                        }
                     }
                 }
-                val deletableTargets = deletableFiles(completedTargets)
+                var removeDeleteScope by remember(targetIds) { mutableStateOf(DeleteVideoFileScope.Both) }
+                var keepRecordOnlyDeleteFiles by remember(targetIds) { mutableStateOf(false) }
+                var userToggledKeepRecord by remember(targetIds) { mutableStateOf(false) }
+                val deletableSummaries = if (removeRecordOnly) {
+                    emptyList()
+                } else {
+                    CompletedVideoFiles.summarizeDeletable(completedTargets, completedFileStates, completedFileSizes)
+                }
+                val needsVariantChoice = CompletedVideoFiles.needsVariantChoice(deletableSummaries)
+                val singleSummary = deletableSummaries.singleOrNull()?.second
+                val deletableTargets = CompletedVideoFiles.resolveUrisToDelete(deletableSummaries, removeDeleteScope)
                 val filesToDelete = if (deleteLocalFiles) deletableTargets else emptyMap()
+                val canKeepRecord = deleteLocalFiles && completedTargets.isNotEmpty() && filesToDelete.isNotEmpty()
+                val effectiveKeepRecord = canKeepRecord && keepRecordOnlyDeleteFiles
                 val coversAllCompleted = completedRows.isNotEmpty() && completedTargets.size == completedRows.size
-                val requiresReview = coversAllCompleted
+                val requiresReview = coversAllCompleted && (!effectiveKeepRecord || removeDeleteScope == DeleteVideoFileScope.Both)
                 val completedTargetIds = remember(completedTargets) { completedTargets.mapTo(HashSet()) { it.id } }
-                val review = if (requiresReview) RemovalReview(completedTargetIds, filesToDelete, removePermanent) else null
+                val review = if (requiresReview) RemovalReview(completedTargetIds, filesToDelete, removePermanent, effectiveKeepRecord) else null
                 var reviewedRemoval by remember(targetIds) { mutableStateOf<RemovalReview?>(null) }
                 val removalStep = updateTransition(reviewedRemoval?.takeIf { it == review }, label = "removeCompletedStep")
                 val isFinalStep = removalStep.targetState != null
                 fun changeDeleteLocalFiles(checked: Boolean) {
-                    if (review == null || reviewedRemoval != review) deleteLocalFiles = checked
+                    if (review == null || reviewedRemoval != review) {
+                        deleteLocalFiles = checked
+                        if (!checked) {
+                            keepRecordOnlyDeleteFiles = false
+                            userToggledKeepRecord = false
+                        } else if (needsVariantChoice && removeDeleteScope != DeleteVideoFileScope.Both && !userToggledKeepRecord) {
+                            keepRecordOnlyDeleteFiles = true
+                        }
+                    }
                 }
                 fun changeRemovePermanent(checked: Boolean) {
                     if (review == null || reviewedRemoval != review) removePermanent = checked
                 }
+                val dialogTitleText = when {
+                    effectiveKeepRecord && targetIds.size > 1 -> "仅删除 ${targetIds.size} 项的本地文件？"
+                    effectiveKeepRecord -> "仅删除本地文件？"
+                    targetIds.size > 1 -> "移除 ${targetIds.size} 条记录？"
+                    else -> "移除任务记录？"
+                }
+                val summaryText = when {
+                    completedTargets.isEmpty() -> "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。"
+                    effectiveKeepRecord && needsVariantChoice && removeDeleteScope == DeleteVideoFileScope.OriginalOnly ->
+                        "将仅删除原视频，任务记录会保留并自动指向剩余的弹幕版视频。"
+                    effectiveKeepRecord && needsVariantChoice && removeDeleteScope == DeleteVideoFileScope.DanmakuOnly ->
+                        "将仅删除带弹幕视频，任务记录与原视频都会保留。"
+                    effectiveKeepRecord ->
+                        "将仅删除本地文件，任务记录会保留在已完成列表中（可随时重新下载）。"
+                    removePermanent -> "将永久删除选中的已完成记录，不会放入回收站。"
+                    else -> "将把选中的已完成记录移入回收站，可在设置 → 回收站中随时恢复。"
+                }
                 SaltDialog(
                     onDismissRequest = { removeIds = emptySet() },
-                    title = { Text(if (targetIds.size > 1) "移除 ${targetIds.size} 条记录？" else "移除任务记录？") },
+                    title = {
+                        SmoothRollingDialogText(
+                            text = dialogTitleText,
+                            label = "removeDialogTitle",
+                        )
+                    },
                     text = {
                         removalStep.AnimatedContent { confirmed ->
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column {
                                 if (confirmed != null) {
-                                    Text(
-                                        if (confirmed.permanent) {
-                                            "即将永久移除全部 ${confirmed.completedIds.size} 条已完成记录，无法恢复。"
-                                        } else {
-                                            "即将把全部 ${confirmed.completedIds.size} 条已完成记录移入回收站。"
-                                        },
-                                    )
-                                    if (confirmed.localFiles.isNotEmpty()) {
-                                        val fileCount = confirmed.localFiles.values.toSet().size
+                                    if (confirmed.keepRecord) {
+                                        val fileCount = confirmed.localFiles.values.flatten().toSet().size
                                         Text(
-                                            "且将永久删除 $fileCount 个本地文件，无法恢复！",
+                                            "将保留全部 ${confirmed.completedIds.size} 条已完成记录，仅永久删除 $fileCount 个本地文件，无法恢复！",
                                             color = saltColors().error,
                                             style = MaterialTheme.typography.titleMedium,
                                         )
+                                    } else {
+                                        Text(
+                                            if (confirmed.permanent) {
+                                                "即将永久移除全部 ${confirmed.completedIds.size} 条已完成记录，无法恢复。"
+                                            } else {
+                                                "即将把全部 ${confirmed.completedIds.size} 条已完成记录移入回收站。"
+                                            },
+                                        )
+                                        if (confirmed.localFiles.isNotEmpty()) {
+                                            val fileCount = confirmed.localFiles.values.flatten().toSet().size
+                                            Text(
+                                                "且将永久删除 $fileCount 个本地文件，无法恢复！",
+                                                color = saltColors().error,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                modifier = Modifier.padding(top = 10.dp),
+                                            )
+                                        }
                                     }
                                 } else {
-                                    Text(
-                                        when {
-                                            completedTargets.isEmpty() -> "进行中的下载会停止，并清理临时缓存。已下载的文件会保留。"
-                                            removePermanent -> "将永久删除选中的已完成记录，不会放入回收站。"
-                                            else -> "将把选中的已完成记录移入回收站，可在设置 → 回收站中随时恢复。"
-                                        },
+                                    SmoothRollingDialogText(
+                                        text = summaryText,
+                                        label = "removeDialogSummary",
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
-                                    if (deletableTargets.isNotEmpty()) {
+                                    val anyDeletable = deletableSummaries.any { it.second.hasOriginal || it.second.hasDanmaku }
+                                    if (anyDeletable) {
+                                        val fileCount = deletableTargets.values.flatten().toSet().size
+                                        val deleteFilesLabel = if (fileCount > 1) {
+                                            "同时删除已下载的本地文件（$fileCount 个）"
+                                        } else {
+                                            "同时删除已下载的本地文件"
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(top = 10.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { changeDeleteLocalFiles(!deleteLocalFiles) }
                                                 .padding(vertical = 4.dp),
@@ -2211,14 +2324,89 @@ class MainActivity : ComponentActivity() {
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             SaltCheckbox(checked = deleteLocalFiles, onCheckedChange = ::changeDeleteLocalFiles)
-                                            val fileCount = deletableTargets.values.toSet().size
-                                            Text(if (fileCount > 1) "同时删除已下载的本地文件（$fileCount 个）" else "同时删除已下载的本地文件")
+                                            SmoothRollingDialogText(
+                                                text = deleteFilesLabel,
+                                                label = "removeDeleteFilesLabel",
+                                            )
+                                        }
+                                        DeleteVideoScopeAnimatedPicker(
+                                            visible = deleteLocalFiles && needsVariantChoice,
+                                            scope = removeDeleteScope,
+                                            singleSummary = singleSummary,
+                                            onScopeChange = { next ->
+                                                if (review == null || reviewedRemoval != review) {
+                                                    appHaptics.perform(AppHapticKind.Toggle)
+                                                    removeDeleteScope = next
+                                                    if (!userToggledKeepRecord) {
+                                                        keepRecordOnlyDeleteFiles = next != DeleteVideoFileScope.Both
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        val keepRecordLabel = if (needsVariantChoice && removeDeleteScope != DeleteVideoFileScope.Both) {
+                                            "保留任务记录（仅删除所选文件）"
+                                        } else {
+                                            "仅删本地文件，保留任务记录"
+                                        }
+                                        AnimatedVisibility(
+                                            visible = canKeepRecord,
+                                            enter = expandVertically(
+                                                animationSpec = spring(dampingRatio = 1.0f, stiffness = 460f),
+                                                expandFrom = Alignment.Top,
+                                            ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                                            exit = shrinkVertically(
+                                                animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+                                                shrinkTowards = Alignment.Top,
+                                            ) + fadeOut(tween(130, easing = FastOutSlowInEasing)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        if (review == null || reviewedRemoval != review) {
+                                                            appHaptics.perform(AppHapticKind.Toggle)
+                                                            userToggledKeepRecord = true
+                                                            keepRecordOnlyDeleteFiles = !keepRecordOnlyDeleteFiles
+                                                        }
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                SaltCheckbox(
+                                                    checked = keepRecordOnlyDeleteFiles,
+                                                    onCheckedChange = { checked ->
+                                                        if (review == null || reviewedRemoval != review) {
+                                                            appHaptics.perform(AppHapticKind.Toggle)
+                                                            userToggledKeepRecord = true
+                                                            keepRecordOnlyDeleteFiles = checked
+                                                        }
+                                                    },
+                                                )
+                                                SmoothRollingDialogText(
+                                                    text = keepRecordLabel,
+                                                    label = "removeKeepRecordLabel",
+                                                )
+                                            }
                                         }
                                     }
-                                    if (completedTargets.isNotEmpty()) {
+                                    AnimatedVisibility(
+                                        visible = completedTargets.isNotEmpty() && !effectiveKeepRecord,
+                                        enter = expandVertically(
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 460f),
+                                            expandFrom = Alignment.Top,
+                                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                                        exit = shrinkVertically(
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+                                            shrinkTowards = Alignment.Top,
+                                        ) + fadeOut(tween(130, easing = FastOutSlowInEasing)),
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(top = 10.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { changeRemovePermanent(!removePermanent) }
                                                 .padding(vertical = 4.dp),
@@ -2241,9 +2429,19 @@ class MainActivity : ComponentActivity() {
                                 val currentEntries = BiliApplication.store.entries.value
                                 val latestCompleted = QueueBatchAction.ClearCompleted.targets(currentEntries)
                                 val latestTargets = latestCompleted.filter { it.id in targetIds }
-                                val latestRequiresReview = latestCompleted.isNotEmpty() && latestTargets.size == latestCompleted.size
-                                val latestFiles = if (deleteLocalFiles) deletableFiles(latestTargets) else emptyMap()
+                                val latestSummaries = if (removeRecordOnly) {
+                                    emptyList()
+                                } else {
+                                    CompletedVideoFiles.summarizeDeletable(latestTargets, completedFileStates, completedFileSizes)
+                                }
+                                val latestFiles = if (deleteLocalFiles) {
+                                    CompletedVideoFiles.resolveUrisToDelete(latestSummaries, removeDeleteScope)
+                                } else emptyMap()
+                                val latestKeepRecord = deleteLocalFiles && latestTargets.isNotEmpty() && latestFiles.isNotEmpty() && keepRecordOnlyDeleteFiles
+                                val latestRequiresReview = latestCompleted.isNotEmpty() && latestTargets.size == latestCompleted.size &&
+                                    (!latestKeepRecord || removeDeleteScope == DeleteVideoFileScope.Both)
                                 if (requiresReview != latestRequiresReview || latestFiles != filesToDelete ||
+                                    latestKeepRecord != effectiveKeepRecord ||
                                     latestTargets.mapTo(HashSet()) { it.id } != completedTargetIds
                                 ) {
                                     reviewedRemoval = null
@@ -2255,18 +2453,52 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (isFinalStep && (review == null || reviewedRemoval != review)) return@SaltTextButton
                                 val moveToBin = !removePermanent
+                                val scopeSnapshot = removeDeleteScope
+                                val hadBothVariants = needsVariantChoice
                                 dismissWithAnimation {
                                     removeIds = emptySet()
                                     scope.launch {
                                         try {
+                                            if (effectiveKeepRecord) {
+                                                val (deletedCount, failedDeletes) = DownloadActions.deleteLocalFilesOnly(
+                                                    context = this@MainActivity,
+                                                    entries = latestTargets,
+                                                    approvedUrisByEntryId = filesToDelete,
+                                                )
+                                                completedFileRevision++
+                                                if (targetIds.size > 1 || completedSelectionMode) {
+                                                    selectedCompleted = selectedCompleted - targetIds
+                                                    if (selectedCompleted.isEmpty()) completedSelectionMode = false
+                                                }
+                                                if (failedDeletes > 0) {
+                                                    message = "已保留记录，删除 $deletedCount 个文件，另有 $failedDeletes 个未能删除。"
+                                                    messageIsError = true
+                                                } else if (deletedCount > 0) {
+                                                    message = when {
+                                                        hadBothVariants && scopeSnapshot == DeleteVideoFileScope.OriginalOnly ->
+                                                            "已删除原视频，记录已更新为弹幕版视频"
+                                                        hadBothVariants && scopeSnapshot == DeleteVideoFileScope.DanmakuOnly ->
+                                                            "已删除弹幕版视频，保留原视频与记录"
+                                                        else -> "已删除 $deletedCount 个本地文件，任务记录已保留"
+                                                    }
+                                                    messageIsError = false
+                                                }
+                                                return@launch
+                                            }
                                             val (changed, failedDeletes) = withContext(Dispatchers.IO) {
                                                 var changed = 0
                                                 var missed = 0
                                                 val targets = currentEntries.filter { it.id in targetIds }
-                                                val lastForUri = targets.associateBy { it.uri }
+                                                val lastOwnerForUri = HashMap<String, String>()
                                                 for (entry in targets) {
-                                                    val uri = filesToDelete[entry.id]?.takeIf { lastForUri[it]?.id == entry.id }
-                                                    when (DownloadActions.remove(this@MainActivity, entry, uri, moveToRecycleBin = moveToBin)) {
+                                                    for (uri in filesToDelete[entry.id].orEmpty()) {
+                                                        lastOwnerForUri[uri] = entry.id
+                                                    }
+                                                }
+                                                for (entry in targets) {
+                                                    val uris = filesToDelete[entry.id].orEmpty()
+                                                        .filter { lastOwnerForUri[it] == entry.id }
+                                                    when (DownloadActions.remove(this@MainActivity, entry, uris, moveToRecycleBin = moveToBin)) {
                                                         DownloadActions.Removal.Changed -> changed++
                                                         DownloadActions.Removal.FileRetained -> missed++
                                                         DownloadActions.Removal.Removed -> Unit
@@ -2301,6 +2533,7 @@ class MainActivity : ComponentActivity() {
                             when {
                                 isFinalStep -> Text("确认删除", color = saltColors().error)
                                 requiresReview -> Text("继续")
+                                effectiveKeepRecord -> Text("仅删文件", color = saltColors().error)
                                 removePermanent -> Text("永久删除", color = saltColors().error)
                                 else -> Text("移除")
                             }
@@ -2317,20 +2550,44 @@ class MainActivity : ComponentActivity() {
                 val targets = remember(recycleBinDeleteIds, recycledRows) {
                     recycledRows.filter { it.entry.id in recycleBinDeleteIds }
                 }
-                val deletableUris = targets.mapNotNull { recycled ->
-                    val uri = recycled.entry.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    uri.takeIf { completedFileStates[uri] == CompletedFileState.Available }
-                }.toSet()
+                LaunchedEffect(targets) {
+                    val uncheckedUris = targets.asSequence()
+                        .flatMap { sequenceOf(it.entry.uri, it.entry.danmakuVideoUri) }
+                        .filterNotNull()
+                        .filter { it.isNotBlank() && it !in completedFileStates }
+                        .distinct()
+                    uncheckedUris.chunked(12).forEach { batch ->
+                        val inspections = coroutineScope {
+                            batch.map { uri -> async { uri to completedFileProbe.inspect(uri) } }.awaitAll()
+                        }
+                        for ((uri, insp) in inspections) {
+                            completedFileStates[uri] = insp.state
+                            if (insp.sizeBytes != null) completedFileSizes[uri] = insp.sizeBytes
+                        }
+                    }
+                }
+                var binDeleteScope by remember(recycleBinDeleteIds) { mutableStateOf(DeleteVideoFileScope.Both) }
+                val deletableSummaries = CompletedVideoFiles.summarizeDeletable(
+                    entries = targets.map { it.entry },
+                    states = completedFileStates,
+                    sizes = completedFileSizes,
+                    requireExplicitAvailable = true,
+                )
+                val needsVariantChoice = CompletedVideoFiles.needsVariantChoice(deletableSummaries)
+                val singleSummary = deletableSummaries.singleOrNull()?.second
+                val deletableUris = CompletedVideoFiles.resolveUrisToDelete(deletableSummaries, binDeleteScope)
+                    .values.flatten().toSet()
                 SaltDialog(
                     onDismissRequest = { recycleBinDeleteIds = emptySet() },
                     title = { Text(if (targets.size > 1) "彻底删除 ${targets.size} 条记录？" else "彻底删除此记录？") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column {
                             Text("将从回收站永久删除记录，删除后无法恢复。")
-                            if (deletableUris.isNotEmpty()) {
+                            if (deletableSummaries.any { it.second.hasOriginal || it.second.hasDanmaku }) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(top = 10.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable { recycleBinDeleteFiles = !recycleBinDeleteFiles }
                                         .padding(vertical = 4.dp),
@@ -2341,8 +2598,20 @@ class MainActivity : ComponentActivity() {
                                         checked = recycleBinDeleteFiles,
                                         onCheckedChange = { recycleBinDeleteFiles = it },
                                     )
-                                    Text(if (deletableUris.size > 1) "同时删除仍保留的本地文件（${deletableUris.size} 个）" else "同时删除仍保留的本地文件")
+                                    SmoothRollingDialogText(
+                                        text = if (deletableUris.size > 1) "同时删除仍保留的本地文件（${deletableUris.size} 个）" else "同时删除仍保留的本地文件",
+                                        label = "binDeleteCount",
+                                    )
                                 }
+                                DeleteVideoScopeAnimatedPicker(
+                                    visible = recycleBinDeleteFiles && needsVariantChoice,
+                                    scope = binDeleteScope,
+                                    singleSummary = singleSummary,
+                                    onScopeChange = {
+                                        appHaptics.perform(AppHapticKind.Toggle)
+                                        binDeleteScope = it
+                                    },
+                                )
                             }
                         }
                     },
@@ -2386,11 +2655,33 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                             )
-                            Text(
-                                text = "不会覆盖原视频，将另存为带「[弹幕].mp4」后缀的新文件。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            SaltSegmentedControl(
+                                options = listOf("new" to "创建新视频", "overwrite" to "覆盖原视频"),
+                                selectedValue = if (postBurnOverwrite) "overwrite" else "new",
+                                onSelect = { value ->
+                                    appHaptics.perform(AppHapticKind.Toggle)
+                                    postBurnOverwrite = value == "overwrite"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                            AnimatedContent(
+                                targetState = postBurnOverwrite,
+                                transitionSpec = {
+                                    (fadeIn(tween(170)) + slideInVertically(tween(190)) { if (targetState) it / 4 else -it / 4 })
+                                        .togetherWith(fadeOut(tween(120)))
+                                },
+                                label = "postBurnModeHint",
+                            ) { overwrite ->
+                                Text(
+                                    text = if (overwrite) {
+                                        "将直接替换原视频文件，不占用双份空间（覆盖后不可撤销）。"
+                                    } else {
+                                        "保留原视频，另存为带「[弹幕].mp4」后缀的新文件。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (overwrite) saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2419,24 +2710,31 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 val target = confirmEntry
                                 val includeBvid = postBurnIncludeBvid
+                                val overwrite = postBurnOverwrite
                                 dismissWithAnimation {
                                     postBurnConfirmEntry = null
                                     if (postBurnJob == null) {
                                         postBurnEntry = target
-                                        postBurnProgress = 0.02f
+                                        postBurnProgress = 0f
                                         postBurnStatus = "正在准备弹幕合成…"
                                         postBurnJob = scope.launch {
                                             try {
                                                 BiliApplication.engine.postBurnDanmakuToCompleted(
                                                     entry = target,
                                                     showBvidIntroOverride = includeBvid,
+                                                    overwriteOriginal = overwrite,
                                                 ) { frac, statusText ->
                                                     scope.launch(Dispatchers.Main.immediate) {
                                                         postBurnProgress = frac
                                                         postBurnStatus = statusText
                                                     }
                                                 }
-                                                message = "已合成带弹幕视频（后缀 [弹幕].mp4）"
+                                                completedFileRevision++
+                                                message = if (overwrite) {
+                                                    "已用带弹幕视频覆盖原文件"
+                                                } else {
+                                                    "已合成带弹幕视频（后缀 [弹幕].mp4）"
+                                                }
                                                 messageIsError = false
                                             } catch (e: CancellationException) {
                                                 message = "已取消弹幕合成"
@@ -2452,7 +2750,12 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                        ) { Text("开始合成") }
+                        ) {
+                            Text(
+                                text = if (postBurnOverwrite) "覆盖并合成" else "开始合成",
+                                color = if (postBurnOverwrite) saltColors().error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     },
                     dismissButton = {
                         SaltTextButton(onClick = { dismissWithAnimation { postBurnConfirmEntry = null } }) { Text("取消") }
@@ -2471,15 +2774,30 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                             )
-                            LinearProgressIndicator(
-                                progress = { postBurnProgress.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            SaltDualStageProgressBar(
+                                progressProvider = { postBurnProgress },
+                                isSecondStage = true,
+                                height = 6.dp,
+                                showShimmer = true,
                             )
-                            Text(
-                                text = postBurnStatus.ifBlank { "正在硬件烧录弹幕…" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = postBurnStatus.ifBlank { "正在硬件烧录弹幕…" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${(postBurnProgress.coerceIn(0f, 1f) * 100f).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
                         }
                     },
                     confirmButton = {},
@@ -2556,34 +2874,45 @@ class MainActivity : ComponentActivity() {
 
             if (confirmClearRecycleBin) {
                 LaunchedEffect(recycledRows) {
-                    val unchecked = recycledRows.asSequence()
-                        .map { it.entry }
-                        .filter { !it.uri.isNullOrBlank() && it.uri !in completedFileStates }
-                        .distinctBy { it.uri }
-                    unchecked.chunked(12).forEach { batch ->
-                        val statuses = coroutineScope {
-                            batch.map { entry -> async { entry.uri to completedFileProbe.check(entry.uri) } }.awaitAll()
+                    val uncheckedUris = recycledRows.asSequence()
+                        .flatMap { sequenceOf(it.entry.uri, it.entry.danmakuVideoUri) }
+                        .filterNotNull()
+                        .filter { it.isNotBlank() && it !in completedFileStates }
+                        .distinct()
+                    uncheckedUris.chunked(12).forEach { batch ->
+                        val inspections = coroutineScope {
+                            batch.map { uri -> async { uri to completedFileProbe.inspect(uri) } }.awaitAll()
                         }
-                        completedFileStates.putAll(statuses.toMap())
+                        for ((uri, insp) in inspections) {
+                            completedFileStates[uri] = insp.state
+                            if (insp.sizeBytes != null) completedFileSizes[uri] = insp.sizeBytes
+                        }
                     }
                 }
-                val deletableUris = recycledRows.mapNotNull { recycled ->
-                    val uri = recycled.entry.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    uri.takeIf { completedFileStates[uri] == CompletedFileState.Available }
-                }.toSet()
+                var clearBinDeleteScope by remember(confirmClearRecycleBin) { mutableStateOf(DeleteVideoFileScope.Both) }
+                val deletableSummaries = CompletedVideoFiles.summarizeDeletable(
+                    entries = recycledRows.map { it.entry },
+                    states = completedFileStates,
+                    sizes = completedFileSizes,
+                    requireExplicitAvailable = true,
+                )
+                val needsVariantChoice = CompletedVideoFiles.needsVariantChoice(deletableSummaries)
+                val deletableUris = CompletedVideoFiles.resolveUrisToDelete(deletableSummaries, clearBinDeleteScope)
+                    .values.flatten().toSet()
                 SaltDialog(
                     onDismissRequest = { confirmClearRecycleBin = false },
                     title = { Text("清空回收站？") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column {
                             Text(
                                 "将永久清空回收站中的全部 ${recycledRows.size} 条记录，操作无法撤销。",
                                 color = saltColors().error,
                             )
-                            if (deletableUris.isNotEmpty()) {
+                            if (deletableSummaries.any { it.second.hasOriginal || it.second.hasDanmaku }) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(top = 10.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable { recycleBinDeleteFiles = !recycleBinDeleteFiles }
                                         .padding(vertical = 4.dp),
@@ -2594,8 +2923,20 @@ class MainActivity : ComponentActivity() {
                                         checked = recycleBinDeleteFiles,
                                         onCheckedChange = { recycleBinDeleteFiles = it },
                                     )
-                                    Text("同时删除仍保留的本地文件（${deletableUris.size} 个）")
+                                    SmoothRollingDialogText(
+                                        text = "同时删除仍保留的本地文件（${deletableUris.size} 个）",
+                                        label = "clearBinDeleteCount",
+                                    )
                                 }
+                                DeleteVideoScopeAnimatedPicker(
+                                    visible = recycleBinDeleteFiles && needsVariantChoice,
+                                    scope = clearBinDeleteScope,
+                                    singleSummary = null,
+                                    onScopeChange = {
+                                        appHaptics.perform(AppHapticKind.Toggle)
+                                        clearBinDeleteScope = it
+                                    },
+                                )
                             }
                         }
                     },
@@ -3203,6 +3544,7 @@ class MainActivity : ComponentActivity() {
                                         onPostBurnDanmaku = { entry ->
                                             if (postBurnJob == null) {
                                                 postBurnIncludeBvid = danmakuStyle.showSourceBvidIntro
+                                                postBurnOverwrite = false
                                                 postBurnConfirmEntry = entry
                                             }
                                         },
@@ -3914,6 +4256,225 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmoothRollingDialogText(
+    text: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedContent(
+        targetState = text,
+        contentKey = { it },
+        transitionSpec = {
+            (slideInVertically(
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f),
+                initialOffsetY = { (it * 0.34f).toInt() },
+            ) + fadeIn(tween(180, easing = FastOutSlowInEasing)))
+                .togetherWith(
+                    slideOutVertically(
+                        animationSpec = tween(140, easing = FastOutSlowInEasing),
+                        targetOffsetY = { -(it * 0.28f).toInt() },
+                    ) + fadeOut(tween(110, easing = FastOutSlowInEasing)),
+                )
+                .using(
+                    SizeTransform(clip = false) { _, _ ->
+                        spring(dampingRatio = 1.0f, stiffness = 460f)
+                    },
+                )
+        },
+        modifier = modifier,
+        label = label,
+    ) { value ->
+        Text(value)
+    }
+}
+
+@Composable
+private fun DeleteVideoScopeAnimatedPicker(
+    visible: Boolean,
+    scope: DeleteVideoFileScope,
+    singleSummary: EntryVideoFileSummary?,
+    onScopeChange: (DeleteVideoFileScope) -> Unit,
+) {
+    val options = remember { DeleteVideoFileScope.entries }
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(
+            animationSpec = spring(dampingRatio = 1.0f, stiffness = 460f),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(tween(190, easing = FastOutSlowInEasing)),
+        exit = shrinkVertically(
+            animationSpec = spring(dampingRatio = 1.0f, stiffness = 480f),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(130, easing = FastOutSlowInEasing)),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "检测到同时存在原视频与弹幕版，请选择要删除的文件",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            SaltSegmentedControl(
+                options = options.map { it.name to it.label },
+                selectedValue = scope.name,
+                onSelect = { name ->
+                    options.firstOrNull { it.name == name }?.let(onScopeChange)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val hintColor by animateColorAsState(
+                targetValue = if (scope == DeleteVideoFileScope.Both) salt.error else colors.onSurfaceVariant,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                label = "deleteVideoScopeHintColor",
+            )
+            AnimatedContent(
+                targetState = scope,
+                contentKey = { it },
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val dir = if (forward) 1 else -1
+                    (slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f),
+                        initialOffsetX = { (it * 0.16f).toInt() * dir },
+                    ) + fadeIn(tween(190, easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            slideOutHorizontally(
+                                animationSpec = tween(140, easing = FastOutSlowInEasing),
+                                targetOffsetX = { -(it * 0.14f).toInt() * dir },
+                            ) + fadeOut(tween(110, easing = FastOutSlowInEasing)),
+                        )
+                        .using(
+                            SizeTransform(clip = false) { _, _ ->
+                                spring(dampingRatio = 1.0f, stiffness = 460f)
+                            },
+                        )
+                },
+                label = "deleteVideoScopeHint",
+            ) { currentScope ->
+                val hint = when (currentScope) {
+                    DeleteVideoFileScope.Both -> "将同时删除原视频与带弹幕视频。"
+                    DeleteVideoFileScope.OriginalOnly -> "仅删除原视频，保留已合成的弹幕版视频。"
+                    DeleteVideoFileScope.DanmakuOnly -> "仅删除带弹幕视频，保留原视频文件。"
+                }
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = hintColor,
+                )
+            }
+            singleSummary?.takeIf { it.hasBoth }?.let { s ->
+                val origText = s.originalSizeBytes?.let { "原视频 ${MediaSize.format(it)}" } ?: "原视频"
+                val dmText = s.danmakuSizeBytes?.let { "弹幕版 ${MediaSize.format(it)}" } ?: "弹幕版"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DeleteTargetFileStatusPill(
+                        label = origText,
+                        markedForDelete = scope != DeleteVideoFileScope.DanmakuOnly,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DeleteTargetFileStatusPill(
+                        label = dmText,
+                        markedForDelete = scope != DeleteVideoFileScope.OriginalOnly,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeleteTargetFileStatusPill(
+    label: String,
+    markedForDelete: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    val bgColor by animateColorAsState(
+        targetValue = if (markedForDelete) salt.error.copy(alpha = if (salt.isDark) 0.16f else 0.10f) else salt.subCard,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "deletePillBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (markedForDelete) salt.error.copy(alpha = 0.42f) else salt.subtleBorder,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "deletePillBorder",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (markedForDelete) salt.error else colors.onSurfaceVariant,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "deletePillText",
+    )
+    val tagBg by animateColorAsState(
+        targetValue = if (markedForDelete) salt.error.copy(alpha = if (salt.isDark) 0.28f else 0.16f) else salt.accentSoftBg,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "deletePillTagBg",
+    )
+    val tagFg by animateColorAsState(
+        targetValue = if (markedForDelete) salt.error else salt.accentSoftFg,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "deletePillTagFg",
+    )
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = tagBg,
+                modifier = Modifier.padding(start = 6.dp),
+            ) {
+                AnimatedContent(
+                    targetState = if (markedForDelete) "删" else "留",
+                    contentKey = { it },
+                    transitionSpec = {
+                        (slideInVertically(
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 500f),
+                            initialOffsetY = { if (targetState == "删") it / 2 else -it / 2 },
+                        ) + fadeIn(tween(150)))
+                            .togetherWith(
+                                slideOutVertically(
+                                    animationSpec = tween(120),
+                                    targetOffsetY = { if (targetState == "删") -it / 2 else it / 2 },
+                                ) + fadeOut(tween(100)),
+                            )
+                    },
+                    label = "deletePillTag",
+                ) { badge ->
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tagFg,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
             }
         }
     }

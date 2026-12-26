@@ -99,16 +99,16 @@ public sealed partial class RecycleBinPage : Page
             (!checkedFiles.TryGetValue(item.Task.Id, out var cached) || cached.Path != item.Task.FilePath)).ToArray();
         if (uncheckedItems.Length == 0) return;
         var results = await Task.Run(() => uncheckedItems.Select(item =>
-            (item.Task.Id, item.Task.FilePath, Inspection: CompletedFile.Inspect(item.Task.FilePath))).ToArray());
+            (item.Task.Id, item.Task.FilePath, Inspection: CompletedFile.InspectTaskFiles(item.Task))).ToArray());
         if (!IsLoaded) return;
         var changed = false;
         foreach (var (id, path, inspection) in results)
         {
-            var effectiveSize = inspection.SizeBytes is > 0 ? inspection.SizeBytes :
+            var effectiveSize = inspection.TotalDisplaySizeBytes is > 0 ? inspection.TotalDisplaySizeBytes :
                 checkedFiles.TryGetValue(id, out var existing) && existing.Path == path ? existing.SizeBytes : null;
-            if (checkedFiles.TryGetValue(id, out var prev) && prev.Path == path && prev.Status == inspection.Status && prev.SizeBytes == effectiveSize) continue;
-            checkedFiles[id] = (path, inspection.Status, effectiveSize);
-            if (knownRows.TryGetValue(id, out var row)) row.UpdateFileInspection(path, inspection.Status, effectiveSize);
+            if (checkedFiles.TryGetValue(id, out var prev) && prev.Path == path && prev.Status == inspection.Original.Status && prev.SizeBytes == effectiveSize) continue;
+            checkedFiles[id] = (path, inspection.Original.Status, effectiveSize);
+            if (knownRows.TryGetValue(id, out var row)) row.UpdateFileInspection(path, inspection.Original.Status, effectiveSize);
             changed = true;
         }
         if (changed && (criteria.FileState != QueueFileStateFilter.All || criteria.SortOrder is RecycleBinSortOrder.SizeDesc or RecycleBinSortOrder.SizeAsc))
@@ -396,9 +396,7 @@ public sealed partial class RecycleBinPage : Page
         UpdateBatchChrome();
         try
         {
-            var existingFiles = await Task.Run(() => targets.Where(t => !string.IsNullOrWhiteSpace(t.Task.FilePath))
-                .Select(t => t.Task.FilePath!).Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count(path => CompletedFile.Check(path) == CompletedFileStatus.Available));
+            var summaryFiles = await Task.Run(() => CompletedFile.SummarizeDeletable(targets.Select(t => t.Task)));
             if (!IsLoaded) return;
 
             var panel = new StackPanel { Spacing = 10 };
@@ -409,12 +407,54 @@ public sealed partial class RecycleBinPage : Page
                     : $"将从回收站永久删除选中的 {targets.Count} 条记录，此操作无法撤销。",
                 TextWrapping = TextWrapping.Wrap,
             });
-            CheckBox? deleteFilesBox = existingFiles == 0 ? null : new CheckBox
+            var initialCount = summaryFiles.CountFor(DeleteVideoFileScope.Both);
+            CheckBox? deleteFilesBox = !summaryFiles.HasAny ? null : new CheckBox
             {
-                Content = existingFiles > 1 ? $"同时删除仍保留的本地文件（{existingFiles} 个）" : "同时删除仍保留的本地文件",
+                Content = initialCount > 1 ? $"同时删除仍保留的本地文件（{initialCount} 个）" : "同时删除仍保留的本地文件",
                 IsChecked = false,
             };
-            if (deleteFilesBox != null) panel.Children.Add(deleteFilesBox);
+            RadioButtons? scopeRadios = null;
+            if (deleteFilesBox != null)
+            {
+                panel.Children.Add(deleteFilesBox);
+                if (summaryFiles.NeedsVariantChoice)
+                {
+                    scopeRadios = new RadioButtons
+                    {
+                        Header = "检测到同时存在原视频与弹幕版，请选择删除范围",
+                        Items =
+                        {
+                            "全部删除（原视频 + 弹幕版）",
+                            "仅删原视频（保留弹幕版）",
+                            "仅删弹幕版（保留原视频）",
+                        },
+                        SelectedIndex = 0,
+                    };
+                    var scopeHost = new StackPanel
+                    {
+                        Spacing = 6,
+                        Margin = new Thickness(24, 0, 0, 0),
+                        Visibility = Visibility.Collapsed,
+                    };
+                    scopeHost.Children.Add(scopeRadios);
+                    scopeRadios.SelectionChanged += (_, _) =>
+                    {
+                        var sc = scopeRadios.SelectedIndex switch
+                        {
+                            1 => DeleteVideoFileScope.OriginalOnly,
+                            2 => DeleteVideoFileScope.DanmakuOnly,
+                            _ => DeleteVideoFileScope.Both,
+                        };
+                        var c = summaryFiles.CountFor(sc);
+                        deleteFilesBox.Content = c > 1 ? $"同时删除仍保留的本地文件（{c} 个）" : "同时删除仍保留的本地文件";
+                    };
+                    deleteFilesBox.Checked += (_, _) =>
+                        UiMotion.SetVisibilityAnimated(scopeHost, true, offsetY: -4, revealMs: 180, hideMs: 120);
+                    deleteFilesBox.Unchecked += (_, _) =>
+                        UiMotion.SetVisibilityAnimated(scopeHost, false, offsetY: -4, revealMs: 180, hideMs: 120);
+                    panel.Children.Add(scopeHost);
+                }
+            }
 
             var dialog = new ContentDialog
             {
@@ -428,9 +468,15 @@ public sealed partial class RecycleBinPage : Page
             if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary || !IsLoaded) return;
 
             var deleteFiles = deleteFilesBox?.IsChecked == true;
+            var deleteScope = scopeRadios?.SelectedIndex switch
+            {
+                1 => DeleteVideoFileScope.OriginalOnly,
+                2 => DeleteVideoFileScope.DanmakuOnly,
+                _ => DeleteVideoFileScope.Both,
+            };
             var result = clearAll
-                ? await App.Services.Queue.ClearRecycleBinAsync(deleteFiles)
-                : await App.Services.Queue.DeleteFromRecycleBinAsync(targets.Select(t => t.Task.Id), deleteFiles);
+                ? await App.Services.Queue.ClearRecycleBinAsync(deleteFiles, deleteScope)
+                : await App.Services.Queue.DeleteFromRecycleBinAsync(targets.Select(t => t.Task.Id), deleteFiles, deleteScope);
             if (selectionMode) SetSelectionMode(false);
             if (result.FileFailures > 0)
                 Show($"已彻底删除 {result.Removed} 条记录，有 {result.FileFailures} 个本地文件无法删除。", InfoBarSeverity.Warning);

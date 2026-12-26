@@ -95,7 +95,7 @@ public static class HomeQuickPipeline
 
 public static class PageFooters
 {
-    public const string HomeCheersText = "哔哩哔哩 ( ゜- ゜)つロ 干杯~";
+    public const string HomeCheersText = "哔哩哔哩(  °-  °)つロ干杯~";
 
     public static IReadOnlyList<string> QueueTips { get; } =
     [

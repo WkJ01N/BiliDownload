@@ -329,5 +329,93 @@ class BiliDanmakuTest {
         assertEquals(1f, io.github.bilidownload.ui.components.computeSelectionHeaderCollapse(5, 0, headerH, range), 0.0001f)
     }
 
+    @Test
+    fun gpuDanmakuBurnBitrateTracksMeasuredSourceWithoutBloating() {
+        // 1080p30 AVC 10-minute video at ~1.8 Mbps + 128 kbps audio (~144.6 MB total)
+        val measured = AndroidGpuDanmakuBurner.measureSourceVideoBitrateBps(
+            fileSizeBytes = 144_600_000L,
+            durationUs = 600_000_000L,
+            containerVideoBitrateBps = 0,
+            containerAudioBitrateBps = 0,
+            hasAudio = true,
+        )
+        assertTrue("Measured bitrate should be ~1.8 Mbps, was $measured", measured in 1_750_000L..1_850_000L)
+        val targetAvc = AndroidGpuDanmakuBurner.computeTargetBitrate(1920, 1080, 30, measured, "video/avc")
+        assertTrue("AVC target should stay near 1.05x source (~1.9 Mbps), was $targetAvc", targetAvc in 1_800_000..2_100_000)
+
+        // 1080p60 HEVC source at 3.2 Mbps should target ~1.18x (~3.78 Mbps), not old 16.2 Mbps bloat
+        val targetHevc = AndroidGpuDanmakuBurner.computeTargetBitrate(1920, 1080, 60, 3_200_000L, "video/hevc")
+        assertTrue("HEVC 1080p60 target should be ~3.78 Mbps, was $targetHevc", targetHevc in 3_500_000..4_200_000)
+
+        // Ultra-low bitrate static video respects crisp danmaku floor without exploding
+        val targetStatic = AndroidGpuDanmakuBurner.computeTargetBitrate(1920, 1080, 30, 350_000L, "video/avc")
+        assertTrue("Low-bitrate floor should stay ~1.2 Mbps, was $targetStatic", targetStatic in 1_000_000..1_500_000)
+
+        // Missing metadata fallback uses compact sublinear heuristic (~3.4 Mbps for 1080p30)
+        val targetFallback = AndroidGpuDanmakuBurner.computeTargetBitrate(1920, 1080, 30, 0L, null)
+        assertTrue("1080p30 fallback should be ~3.4 Mbps, was $targetFallback", targetFallback in 3_000_000..4_000_000)
+    }
+
+    @Test
+    fun danmakuDefaultsPreviewFontScaleAndDualVideoFilePolicyWork() {
+        assertEquals(1.0f, DanmakuStyleSettings.DEFAULT.opacity, 0.0001f)
+        assertEquals(0.9f, DanmakuStyleSettings.DEFAULT.fontScale, 0.0001f)
+
+        val sample = DanmakuLayoutEngine.samplePreviewComments()
+        val px06 = DanmakuLayoutEngine.layout(sample, 1920, 1080, DanmakuStyleSettings(fontScale = 0.6f)).first().fontPx
+        val px09 = DanmakuLayoutEngine.layout(sample, 1920, 1080, DanmakuStyleSettings(fontScale = 0.9f)).first().fontPx
+        val px15 = DanmakuLayoutEngine.layout(sample, 1920, 1080, DanmakuStyleSettings(fontScale = 1.5f)).first().fontPx
+        assertTrue("Font scale must increase smoothly from 0.6x ($px06) -> 0.9x ($px09) -> 1.5x ($px15)", px06 < px09 && px09 < px15)
+
+        val item = MediaItem(id = "v1", title = "测试视频", partTitle = "", kind = "video", aid = 1, bvid = "BV1xx411c7mD", cid = 1, episodeId = 0, index = 1)
+        val bothEntry = DownloadEntry(
+            id = "e1", item = item, quality = 80, state = "Completed",
+            uri = "content://media/orig", fileSizeBytes = 40_000_000L,
+            danmakuVideoUri = "content://media/dm", danmakuVideoFileSizeBytes = 45_000_000L,
+        )
+        val states = mapOf<String?, CompletedFileState>(
+            "content://media/orig" to CompletedFileState.Available,
+            "content://media/dm" to CompletedFileState.Available,
+        )
+        val sizes = mapOf<String?, Long?>(
+            "content://media/orig" to 40_000_000L,
+            "content://media/dm" to 45_000_000L,
+        )
+        assertEquals(85_000_000L, CompletedVideoFiles.totalDisplaySizeBytes(bothEntry, states, sizes))
+
+        val bothSummaries = CompletedVideoFiles.summarizeDeletable(listOf(bothEntry), states, sizes)
+        assertTrue(CompletedVideoFiles.needsVariantChoice(bothSummaries))
+        assertEquals(listOf("content://media/orig", "content://media/dm"), CompletedVideoFiles.resolveUrisToDelete(bothSummaries, DeleteVideoFileScope.Both)["e1"])
+        assertEquals(listOf("content://media/orig"), CompletedVideoFiles.resolveUrisToDelete(bothSummaries, DeleteVideoFileScope.OriginalOnly)["e1"])
+        assertEquals(listOf("content://media/dm"), CompletedVideoFiles.resolveUrisToDelete(bothSummaries, DeleteVideoFileScope.DanmakuOnly)["e1"])
+
+        val origOnlyEntry = bothEntry.copy(danmakuVideoUri = null, danmakuVideoFileSizeBytes = null)
+        val origOnlySummaries = CompletedVideoFiles.summarizeDeletable(listOf(origOnlyEntry), states, sizes)
+        assertFalse(CompletedVideoFiles.needsVariantChoice(origOnlySummaries))
+
+        // Keeping record when deleting ONLY original promotes danmaku video to primary
+        val promoted = CompletedVideoFiles.applyKeptEntryFileDeletion(
+            entry = bothEntry.copy(finalFileName = "测试视频.mp4"),
+            deletedOriginal = true,
+            deletedDanmaku = false,
+        )
+        assertEquals("content://media/dm", promoted.uri)
+        assertEquals(45_000_000L, promoted.fileSizeBytes)
+        assertEquals("测试视频 [弹幕].mp4", promoted.finalFileName)
+        assertNull(promoted.danmakuVideoUri)
+        assertNull(promoted.danmakuVideoFileSizeBytes)
+
+        // Keeping record when deleting ONLY danmaku preserves original cleanly
+        val origKept = CompletedVideoFiles.applyKeptEntryFileDeletion(
+            entry = bothEntry.copy(finalFileName = "测试视频.mp4"),
+            deletedOriginal = false,
+            deletedDanmaku = true,
+        )
+        assertEquals("content://media/orig", origKept.uri)
+        assertEquals(40_000_000L, origKept.fileSizeBytes)
+        assertNull(origKept.danmakuVideoUri)
+        assertNull(origKept.danmakuVideoFileSizeBytes)
+    }
+
     private fun String.dialogues(): List<String> = lineSequence().filter { it.startsWith("Dialogue: ") }.toList()
 }

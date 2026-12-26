@@ -15,11 +15,15 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -1519,6 +1523,7 @@ fun SaltDualStageProgressBar(
     progressProvider: () -> Float,
     isSecondStage: Boolean,
     height: Dp = 5.dp,
+    showShimmer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val salt = saltColors()
@@ -1528,10 +1533,38 @@ fun SaltDualStageProgressBar(
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "dualProgressStageBlend",
     )
+    val animatedProgress = remember { Animatable(progressProvider().coerceIn(0f, 1f)) }
+    LaunchedEffect(progressProvider, isSecondStage) {
+        snapshotFlow { progressProvider().coerceIn(0f, 1f) }.collectLatest { target ->
+            val current = animatedProgress.value
+            if (target < current - 0.15f) {
+                animatedProgress.snapTo(target)
+            } else if (kotlin.math.abs(target - current) > 0.001f) {
+                animatedProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+    }
+    val shimmerOffset = if (showShimmer) {
+        val infinite = rememberInfiniteTransition(label = "dualProgressShimmer")
+        infinite.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1250, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "dualProgressShimmerOffset",
+        )
+    } else null
+
     val primary = colors.primary
     val stage1BaseInStage2 = primary.copy(alpha = if (salt.isDark) 0.40f else 0.34f)
     val secondary = salt.secondaryStage
     val secondaryHighlight = lerp(secondary, Color.White, if (salt.isDark) 0.22f else 0.16f)
+    val shimmerColor = Color.White.copy(alpha = if (salt.isDark) 0.28f else 0.42f)
     val trackBg = salt.subCard
     val shape = RoundedCornerShape(height / 2)
 
@@ -1545,7 +1578,7 @@ fun SaltDualStageProgressBar(
                 val h = size.height
                 if (w <= 0f || h <= 0f) return@drawBehind
                 val radius = CornerRadius(h / 2f, h / 2f)
-                val p = progressProvider().coerceIn(0f, 1f)
+                val p = animatedProgress.value.coerceIn(0f, 1f)
 
                 drawRoundRect(color = trackBg, cornerRadius = radius)
 
@@ -1578,6 +1611,20 @@ fun SaltDualStageProgressBar(
                             size = Size(overlayW, h),
                             cornerRadius = radius,
                         )
+                        val sheen = shimmerOffset?.value
+                        if (sheen != null && p < 0.995f) {
+                            val bandW = (w * 0.28f).coerceAtLeast(h * 3f)
+                            val center = sheen * overlayW
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, shimmerColor, Color.Transparent),
+                                    startX = center - bandW * 0.5f,
+                                    endX = center + bandW * 0.5f,
+                                ),
+                                size = Size(overlayW, h),
+                                cornerRadius = radius,
+                            )
+                        }
                     }
                 }
             },
@@ -3540,6 +3587,7 @@ internal fun SaltSmoothSlider(
             .onSizeChanged { trackWidthPx = it.width.toFloat() }
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
+                var activeMotionJob: Job? = null
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!latestEnabled) return@awaitEachGesture
@@ -3552,7 +3600,29 @@ internal fun SaltSmoothSlider(
                     var dragging = false
                     var canceled = false
                     var lastEmitted = latestValue
-                    var settleJob: Job? = null
+                    var caughtUp = false
+                    var dragTargetFrac = visualFraction.value
+
+                    fun startSmoothChaseToFinger() {
+                        activeMotionJob?.cancel()
+                        activeMotionJob = scope.launch {
+                            var lastNanos = 0L
+                            while (isDragging) {
+                                val now = withFrameNanos { it }
+                                val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                                lastNanos = now
+                                val cur = visualFraction.value
+                                val diff = dragTargetFrac - cur
+                                if (abs(diff) <= 0.0035f) {
+                                    visualFraction.snapTo(dragTargetFrac)
+                                    caughtUp = true
+                                    break
+                                }
+                                val stepAlpha = 1f - kotlin.math.exp(-26f * dt)
+                                visualFraction.snapTo(cur + diff * stepAlpha)
+                            }
+                        }
+                    }
 
                     fun emitFromFraction(frac: Float, fireTapHaptic: Boolean) {
                         val range = latestRange
@@ -3592,16 +3662,28 @@ internal fun SaltSmoothSlider(
                         if (!dragging && abs(dx) >= touchSlop * 0.45f && abs(dx) >= abs(dy)) {
                             dragging = true
                             isDragging = true
-                            settleJob?.cancel()
+                            activeMotionJob?.cancel()
+                            val startFrac = fractionForX(change.position.x)
+                            dragTargetFrac = startFrac
+                            if (abs(startFrac - visualFraction.value) <= 0.025f) {
+                                caughtUp = true
+                            } else {
+                                caughtUp = false
+                                startSmoothChaseToFinger()
+                            }
                         }
                         if (dragging) {
                             change.consume()
                             val frac = fractionForX(change.position.x)
-                            scope.launch { visualFraction.snapTo(frac) }
+                            dragTargetFrac = frac
+                            if (caughtUp) {
+                                scope.launch { visualFraction.snapTo(frac) }
+                            }
                             emitFromFraction(frac, fireTapHaptic = false)
                         }
                     }
 
+                    activeMotionJob?.cancel()
                     if (!canceled && !dragging) {
                         val frac = fractionForX(down.position.x)
                         emitFromFraction(frac, fireTapHaptic = true)
@@ -3612,7 +3694,7 @@ internal fun SaltSmoothSlider(
                     val finalFrac = ((lastEmitted - range.start) / finalSpan).coerceIn(0f, 1f)
                     isPressed = false
                     isDragging = false
-                    settleJob = scope.launch {
+                    activeMotionJob = scope.launch {
                         visualFraction.animateTo(
                             targetValue = finalFrac,
                             animationSpec = spring(dampingRatio = 0.80f, stiffness = 540f),

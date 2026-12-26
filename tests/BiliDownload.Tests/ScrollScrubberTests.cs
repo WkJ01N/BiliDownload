@@ -72,7 +72,7 @@ public sealed class ScrollScrubberTests
     [Fact]
     public void PageFooters_KaomojisHaveNoMiddleDotsAndCorrectCheers()
     {
-        Assert.Equal("哔哩哔哩 ( ゜- ゜)つロ 干杯~", PageFooters.HomeCheersText);
+        Assert.Equal("哔哩哔哩(  °-  °)つロ干杯~", PageFooters.HomeCheersText);
         Assert.DoesNotContain(PageFooters.QueueKaomojis, k => k.Contains("干杯"));
         Assert.DoesNotContain(PageFooters.CompletedKaomojis, k => k.Contains("干杯"));
         foreach (var text in PageFooters.QueueKaomojis.Concat(PageFooters.CompletedKaomojis).Concat(PageFooters.QueueTips))

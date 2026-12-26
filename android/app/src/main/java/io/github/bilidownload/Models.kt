@@ -42,7 +42,9 @@ data class DownloadEntry(val id: String, val item: MediaItem, val quality: Int,
     val runGeneration: Long = 0, @Transient val publicationPending: Boolean = false,
     val createdAtMs: Long = 0L, val completedAtMs: Long = 0L, val fileSizeBytes: Long? = null,
     val danmakuFormatOverride: String? = null,
-    val danmakuShowBvidIntroOverride: Boolean? = null)
+    val danmakuShowBvidIntroOverride: Boolean? = null,
+    val danmakuVideoUri: String? = null,
+    val danmakuVideoFileSizeBytes: Long? = null)
 enum class BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, YoutubeConnect, AudioComponent, AudioConnect, TrackChanged, XSession, XComponent, GifComponent, NeteaseSession, NeteaseVip }
 enum class SessionState { Guest, Saved, Authenticated, Expired }
 enum class LoginOutcome { Success, Canceled, Failed }

@@ -77,7 +77,7 @@ public class HomeQuickPipelineTests
     [Fact]
     public void PageFootersHonorHomeCheersDistinctCycleAndNoMiddleDot()
     {
-        Assert.Equal("哔哩哔哩 ( ゜- ゜)つロ 干杯~", PageFooters.HomeCheersText);
+        Assert.Equal("哔哩哔哩(  °-  °)つロ干杯~", PageFooters.HomeCheersText);
         Assert.DoesNotContain('·', PageFooters.HomeCheersText);
 
         var rng = new Random(7);

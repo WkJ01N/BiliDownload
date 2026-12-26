@@ -570,10 +570,11 @@ class DownloadEngine(private val context: Application) {
         }
     }
 
-    /** Post-burn Bilibili danmaku onto an already-downloaded local MP4 file (producing `<name> [弹幕].mp4`). */
+    /** Post-burn Bilibili danmaku onto an already-downloaded local MP4 file (create `<name> [弹幕].mp4` or overwrite original). */
     internal suspend fun postBurnDanmakuToCompleted(
         entry: DownloadEntry,
         showBvidIntroOverride: Boolean? = null,
+        overwriteOriginal: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Uri {
         val srcUriStr = entry.uri ?: throw BiliException("本地视频文件不可用。")
@@ -587,34 +588,103 @@ class DownloadEngine(private val context: Application) {
         if (comments.isEmpty()) throw BiliException("未能获取到该视频的弹幕。")
         val work = File(downloadCache, "postburn-${entry.id.take(8)}-${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            onProgress(0.12f, "正在读取本地视频…")
+            onProgress(0.08f, "正在读取本地视频…")
             val inputCopy = File(work, "source.mp4")
             withContext(Dispatchers.IO) {
+                val totalBytes = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(srcUri, "r")?.use { it.length }
+                }.getOrNull()?.takeIf { it > 0L } ?: (entry.fileSizeBytes ?: 0L)
                 context.contentResolver.openInputStream(srcUri)?.use { input ->
-                    inputCopy.outputStream().use { out -> input.copyTo(out, 262_144) }
+                    inputCopy.outputStream().use { out ->
+                        val buffer = ByteArray(262_144)
+                        var copied = 0L
+                        var lastReportMs = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            copied += n
+                            if (totalBytes > 0L) {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportMs >= 100L) {
+                                    lastReportMs = now
+                                    val copyFrac = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    onProgress(0.08f + copyFrac * 0.07f, "正在读取本地视频…")
+                                }
+                            }
+                        }
+                    }
                 } ?: throw BiliException("无法读取本地视频文件，请确认文件未被移动或删除。")
             }
+            onProgress(0.15f, "正在 GPU 硬件烧录弹幕…")
             val outputBurned = File(work, "burned.mp4")
             AndroidGpuDanmakuBurner.burn(inputCopy, outputBurned, comments, style) { frac ->
-                onProgress(0.15f + frac * 0.80f, "正在 GPU 硬件烧录弹幕 (${(frac * 100f).toInt().coerceIn(0, 100)}%)")
+                onProgress(0.15f + frac * 0.80f, "正在 GPU 硬件烧录弹幕…")
             }
-            onProgress(0.97f, "正在保存带弹幕视频…")
-            val baseName = (entry.finalFileName ?: entry.outputFileName ?: Links.safeName(entry.item.title))
-                .substringBeforeLast('.')
-            val targetName = "$baseName [弹幕].mp4"
-            return publisher.publish(
-                outputBurned,
-                targetName,
-                "video/mp4",
-                null,
-                null,
-                publisher.selectedTree(),
-                emptyList(),
-                entry.collectionDirectory,
+            val burnedSizeBytes = outputBurned.length().takeIf { it > 0L }
+            onProgress(0.97f, if (overwriteOriginal) "正在覆盖原视频…" else "正在保存带弹幕视频…")
+            val resultUri = if (overwriteOriginal) {
+                overwriteVideoUri(srcUri, outputBurned, entry)
+            } else {
+                val baseName = (entry.finalFileName ?: entry.outputFileName ?: Links.safeName(entry.item.title))
+                    .substringBeforeLast('.')
+                val targetName = "$baseName [弹幕].mp4"
+                publisher.publish(
+                    outputBurned,
+                    targetName,
+                    "video/mp4",
+                    null,
+                    null,
+                    publisher.selectedTree(),
+                    emptyList(),
+                    entry.collectionDirectory,
+                )
+            }
+            BiliApplication.store.updatePostBurnResult(
+                id = entry.id,
+                overwriteOriginal = overwriteOriginal,
+                savedUri = resultUri.toString(),
+                sizeBytes = burnedSizeBytes,
             )
+            onProgress(1f, if (overwriteOriginal) "已覆盖原视频" else "弹幕视频合成完成")
+            return resultUri
         } finally {
             runCatching { work.deleteRecursively() }
         }
+    }
+
+    private suspend fun overwriteVideoUri(srcUri: Uri, burnedFile: File, entry: DownloadEntry): Uri = withContext(Dispatchers.IO) {
+        val inPlaceOk = runCatching {
+            val out = context.contentResolver.openOutputStream(srcUri, "wt")
+                ?: context.contentResolver.openOutputStream(srcUri, "w")
+                ?: return@runCatching false
+            out.use { stream ->
+                burnedFile.inputStream().use { input -> input.copyTo(stream, 262_144) }
+                stream.flush()
+            }
+            true
+        }.getOrDefault(false)
+        if (inPlaceOk) return@withContext srcUri
+
+        // Fallback when provider/MediaStore refuses in-place truncate: publish replacement then delete old URI.
+        val targetName = (entry.finalFileName ?: entry.outputFileName ?: "${Links.safeName(entry.item.title)}.mp4")
+            .let { if (it.endsWith(".mp4", ignoreCase = true)) it else "${it.substringBeforeLast('.')}.mp4" }
+        val replacement = publisher.publish(
+            burnedFile,
+            targetName,
+            "video/mp4",
+            null,
+            null,
+            publisher.selectedTree(),
+            emptyList(),
+            entry.collectionDirectory,
+        )
+        if (replacement.toString() != srcUri.toString()) {
+            runCatching { context.contentResolver.delete(srcUri, null, null) }
+            runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(context, srcUri)?.delete() }
+        }
+        replacement
     }
 
     private suspend fun muxDanmakuIfSupported(mp4: File, work: File, danmaku: MediaSidecar,

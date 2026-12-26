@@ -3,7 +3,7 @@ package io.github.bilidownload
 import kotlin.random.Random
 
 internal object PageFooters {
-    const val HOME_CHEERS_TEXT = "哔哩哔哩 ( ゜- ゜)つロ 干杯~"
+    const val HOME_CHEERS_TEXT = "哔哩哔哩(  °-  °)つロ干杯~"
 
     val queueTips: List<String> = listOf(
         "右下角快捷按钮支持三连点，粘贴解析下载一气呵成",

@@ -52,7 +52,9 @@ public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Dire
     string? FilePath = null, DateTimeOffset CreatedAt = default, BiliErrorKind? FailureKind = null, string? OutputFileName = null, string? FinalFileName = null, string? FormatId = null, AudioOutput? AudioOutput = null,
     string? OutputFileNameTemplate = null, FileIdentity? FileIdentity = null, long? FileSizeBytes = null,
     BiliDanmakuFormat? DanmakuFormatOverride = null,
-    bool? DanmakuShowBvidIntroOverride = null)
+    bool? DanmakuShowBvidIntroOverride = null,
+    string? DanmakuFilePath = null,
+    long? DanmakuFileSizeBytes = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }

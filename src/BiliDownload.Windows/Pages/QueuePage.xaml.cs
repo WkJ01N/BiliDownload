@@ -259,7 +259,7 @@ public sealed partial class QueuePage : Page
             var results = await Task.Run(() => targets.Select(target =>
             {
                 ct.ThrowIfCancellationRequested();
-                return (target.Id, target.FilePath, target.FileSizeBytes, Inspection: CompletedFile.Inspect(target.FilePath));
+                return (target.Id, target.FilePath, target.FileSizeBytes, Inspection: CompletedFile.InspectTaskFiles(target));
             }).ToArray(), ct);
             ct.ThrowIfCancellationRequested();
             var currentPaths = pageTasks.ToDictionary(task => task.Id, task => task.FilePath);
@@ -269,11 +269,11 @@ public sealed partial class QueuePage : Page
             {
                 if (currentPaths.TryGetValue(result.Id, out var path) && path == result.FilePath)
                 {
-                    changed |= RecordFileInspection(result.Id, path, result.Inspection.Status, result.Inspection.SizeBytes);
-                    if (result.FileSizeBytes == null && result.Inspection.SizeBytes is > 0)
+                    changed |= RecordFileInspection(result.Id, path, result.Inspection.Original.Status, result.Inspection.TotalDisplaySizeBytes);
+                    if (result.FileSizeBytes == null && result.Inspection.Original.SizeBytes is > 0)
                     {
                         sizesToBackfill ??= new Dictionary<Guid, long>();
-                        sizesToBackfill[result.Id] = result.Inspection.SizeBytes.Value;
+                        sizesToBackfill[result.Id] = result.Inspection.Original.SizeBytes.Value;
                     }
                 }
             }
@@ -1242,6 +1242,18 @@ public sealed partial class QueuePage : Page
         var row = (DownloadTaskViewModel)((FrameworkElement)sender).Tag;
         if (XamlRoot is not { } root) return;
 
+        var modeRadios = new RadioButtons
+        {
+            Header = "保存方式",
+            Items = { "创建新视频（另存为 [弹幕].mp4）", "覆盖原视频（不占用双份空间）" },
+            SelectedIndex = 0,
+        };
+        var modeHint = new TextBlock
+        {
+            Text = "保留原视频，另存为带「[弹幕].mp4」后缀的新文件。",
+            Style = (Style)Application.Current.Resources["SaltCaptionStyle"],
+            TextWrapping = TextWrapping.Wrap,
+        };
         var includeBvidCheck = new CheckBox
         {
             Content = "片头叠加原视频 BV 号弹幕",
@@ -1254,12 +1266,8 @@ public sealed partial class QueuePage : Page
             TextWrapping = TextWrapping.Wrap,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
         });
-        confirmPanel.Children.Add(new TextBlock
-        {
-            Text = "不会覆盖原视频，将另存为带「[弹幕].mp4」后缀的新文件。",
-            Style = (Style)Application.Current.Resources["SaltCaptionStyle"],
-            TextWrapping = TextWrapping.Wrap,
-        });
+        confirmPanel.Children.Add(modeRadios);
+        confirmPanel.Children.Add(modeHint);
         confirmPanel.Children.Add(includeBvidCheck);
 
         var confirmDialog = new ContentDialog
@@ -1271,17 +1279,74 @@ public sealed partial class QueuePage : Page
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
+        modeRadios.SelectionChanged += (_, _) =>
+        {
+            var overwrite = modeRadios.SelectedIndex == 1;
+            modeHint.Text = overwrite
+                ? "将直接替换原视频文件，不占用双份空间（覆盖后不可撤销）。"
+                : "保留原视频，另存为带「[弹幕].mp4」后缀的新文件。";
+            confirmDialog.PrimaryButtonText = overwrite ? "覆盖并合成" : "开始合成";
+        };
         if (await DialogCoordinator.ShowAsync(confirmDialog) != ContentDialogResult.Primary) return;
         var includeBvid = includeBvidCheck.IsChecked == true;
+        var overwriteOriginal = modeRadios.SelectedIndex == 1;
 
         using var cts = new CancellationTokenSource();
         var titleBlock = new TextBlock { Text = row.Item.Title, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-        var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 3, Height = 6 };
+        var trackBg = new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltAccentSoftBackgroundBrush"],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var fillBar = new Border
+        {
+            Height = 6,
+            Width = 0,
+            CornerRadius = new CornerRadius(3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = row.Stage2Foreground,
+        };
+        var progressTrack = new Grid { Height = 6 };
+        progressTrack.Children.Add(trackBg);
+        progressTrack.Children.Add(fillBar);
+
         var statusBlock = new TextBlock { Text = "正在准备合成弹幕视频…", Style = (Style)Application.Current.Resources["SaltCaptionStyle"], TextWrapping = TextWrapping.Wrap };
+        var percentBlock = new TextBlock
+        {
+            Text = "0%",
+            Style = (Style)Application.Current.Resources["SaltCaptionStyle"],
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltAccentSoftForegroundBrush"],
+        };
+        var statusRow = new Grid { ColumnSpacing = 8 };
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(statusBlock, 0);
+        Grid.SetColumn(percentBlock, 1);
+        statusRow.Children.Add(statusBlock);
+        statusRow.Children.Add(percentBlock);
+
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(titleBlock);
-        panel.Children.Add(progressBar);
-        panel.Children.Add(statusBlock);
+        panel.Children.Add(progressTrack);
+        panel.Children.Add(statusRow);
+
+        var targetFraction = 0.03;
+        var displayFraction = 0.0;
+        var animTimer = DispatcherQueue.CreateTimer();
+        animTimer.Interval = TimeSpan.FromMilliseconds(16);
+        animTimer.Tick += (_, _) =>
+        {
+            var delta = targetFraction - displayFraction;
+            displayFraction = Math.Abs(delta) < 0.0015 ? targetFraction : displayFraction + delta * 0.20;
+            var trackW = progressTrack.ActualWidth;
+            if (trackW > 0)
+                fillBar.Width = Math.Clamp(trackW * displayFraction, 0, trackW);
+            percentBlock.Text = $"{(int)Math.Clamp(Math.Round(displayFraction * 100.0), 0, 100)}%";
+        };
+        animTimer.Start();
 
         var dialog = new ContentDialog
         {
@@ -1304,13 +1369,14 @@ public sealed partial class QueuePage : Page
                     {
                         DispatcherQueue.TryEnqueue(() =>
                         {
-                            progressBar.Value = Math.Clamp(frac * 100.0, 0, 100);
+                            targetFraction = Math.Clamp(frac, 0.0, 1.0);
                             statusBlock.Text = msg;
                         });
                         return Task.CompletedTask;
                     },
                     cts.Token,
-                    showBvidIntroOverride: includeBvid);
+                    showBvidIntroOverride: includeBvid,
+                    overwriteOriginal: overwriteOriginal);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { failure = ex; }
@@ -1318,14 +1384,20 @@ public sealed partial class QueuePage : Page
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
+                    animTimer.Stop();
                     try { dialog.Hide(); } catch (Exception) { }
                 });
             }
         };
 
         await DialogCoordinator.ShowAsync(dialog);
+        animTimer.Stop();
         if (savedPath != null)
-            Show($"已合成带弹幕视频：{Path.GetFileName(savedPath)}", InfoBarSeverity.Success);
+        {
+            Show(overwriteOriginal ? $"已用带弹幕视频覆盖原文件：{Path.GetFileName(savedPath)}" : $"已合成带弹幕视频：{Path.GetFileName(savedPath)}", InfoBarSeverity.Success);
+            Refresh();
+            ScheduleFileCheck(soon: true);
+        }
         else if (failure != null)
             Show(failure is BiliException ? failure.Message : "合成弹幕视频失败，请重试。", InfoBarSeverity.Error);
         else if (cts.IsCancellationRequested)
@@ -1369,14 +1441,14 @@ public sealed partial class QueuePage : Page
     {
         if (row.Data.State != DownloadState.Completed) return (null, CompletedFileStatus.Unknown);
         var path = row.Data.FilePath;
-        var inspection = await Task.Run(() => CompletedFile.Inspect(path));
+        var inspection = await Task.Run(() => CompletedFile.InspectTaskFiles(row.Data));
         if (row.Data.State != DownloadState.Completed || row.Data.FilePath != path)
             return (null, CompletedFileStatus.Unknown);
-        if (row.Data.FileSizeBytes == null && inspection.SizeBytes is > 0)
-            _ = App.Services.Queue.BackfillFileSizesAsync(new Dictionary<Guid, long> { [row.Data.Id] = inspection.SizeBytes.Value });
-        if (RecordFileInspection(row.Data.Id, path, inspection.Status, inspection.SizeBytes) && (FiltersByFile || SortsBySize))
+        if (row.Data.FileSizeBytes == null && inspection.Original.SizeBytes is > 0)
+            _ = App.Services.Queue.BackfillFileSizesAsync(new Dictionary<Guid, long> { [row.Data.Id] = inspection.Original.SizeBytes.Value });
+        if (RecordFileInspection(row.Data.Id, path, inspection.Original.Status, inspection.TotalDisplaySizeBytes) && (FiltersByFile || SortsBySize))
             DispatcherQueue.TryEnqueue(() => { if (IsLoaded) ApplyVisibleRows(); });
-        return (path, inspection.Status);
+        return (path, inspection.Original.Status);
     }
 
     private void Show(string text, InfoBarSeverity severity) =>

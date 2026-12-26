@@ -43,7 +43,7 @@ class MediaPublicationIntegrationTest {
             assertTrue(canSaveMp4Directly(video))
             assertTrue(canSaveMp4Directly(audio, audioOnly = true))
             var status = ""
-            val direct = BiliApplication.engine.finishVideo(listOf(video), null, work, "QA-video-$id.mp4") { status = it }
+            val direct = BiliApplication.engine.finishVideo(listOf(video), null, work, "QA-video-$id.mp4") { _, msg -> status = msg }
             saved += direct
             assertEquals("保存视频", status)
             fun digest(stream: java.io.InputStream) = stream.use { MessageDigest.getInstance("SHA-256").digest(it.readBytes()) }

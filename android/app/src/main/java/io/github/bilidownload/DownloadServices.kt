@@ -178,23 +178,81 @@ object DownloadActions {
         entry: DownloadEntry,
         approvedUri: String?,
         moveToRecycleBin: Boolean = true,
+    ): Removal = remove(context, entry, listOfNotNull(approvedUri), moveToRecycleBin)
+
+    internal suspend fun remove(
+        context: Context,
+        entry: DownloadEntry,
+        approvedUris: Collection<String>,
+        moveToRecycleBin: Boolean = true,
     ): Removal {
-        if (approvedUri != null && (entry.state != "Completed" || entry.uri != approvedUri)) return Removal.Changed
+        val validUris = approvedUris.filter { it.isNotBlank() }.distinct()
+        if (validUris.isNotEmpty() && (entry.state != "Completed" || validUris.any { it != entry.uri && it != entry.danmakuVideoUri })) {
+            return Removal.Changed
+        }
         if (entry.state != "Completed") pause(context, entry.id, true, entry.runGeneration)
         val recycle = moveToRecycleBin && entry.state == "Completed"
         if (!BiliApplication.store.delete(entry, moveToRecycleBin = recycle)) return Removal.Changed
-        if (approvedUri == null) return Removal.Removed
-        return if (deleteMediaUriIfUnused(context, approvedUri)) Removal.Removed else Removal.FileRetained
+        if (validUris.isEmpty()) return Removal.Removed
+        var anyFailed = false
+        for (uri in validUris) {
+            if (!deleteMediaUriIfUnused(context, uri)) anyFailed = true
+        }
+        return if (anyFailed) Removal.FileRetained else Removal.Removed
     }
 
-    internal fun deleteMediaUriIfUnused(context: Context, approvedUri: String, checkRecycleBin: Boolean = false): Boolean {
-        if (BiliApplication.store.entries.value.any { it.uri == approvedUri }) return false
-        if (checkRecycleBin && BiliApplication.store.recycledEntries.value.any { it.entry.uri == approvedUri }) return false
+    internal fun deleteMediaUriIfUnused(
+        context: Context,
+        approvedUri: String,
+        checkRecycleBin: Boolean = false,
+        ignoreEntryId: String? = null,
+    ): Boolean {
+        if (BiliApplication.store.entries.value.any { it.id != ignoreEntryId && (it.uri == approvedUri || it.danmakuVideoUri == approvedUri) }) return false
+        if (checkRecycleBin && BiliApplication.store.recycledEntries.value.any { it.entry.uri == approvedUri || it.entry.danmakuVideoUri == approvedUri }) return false
         val uri = approvedUri.toUri()
         val deletedViaResolver = runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
         return deletedViaResolver || runCatching {
             androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)?.delete() == true
         }.getOrDefault(false)
+    }
+
+    internal suspend fun deleteLocalFilesOnly(
+        context: Context,
+        entries: List<DownloadEntry>,
+        approvedUrisByEntryId: Map<String, List<String>>,
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        var failedCount = 0
+        val attempted = HashSet<String>()
+        for (entry in entries) {
+            if (entry.state != "Completed") continue
+            val uris = approvedUrisByEntryId[entry.id].orEmpty().filter { it.isNotBlank() }.distinct()
+            if (uris.isEmpty()) continue
+            var deletedOrig = false
+            var deletedDm = false
+            for (uri in uris) {
+                val ok = if (attempted.add(uri)) {
+                    deleteMediaUriIfUnused(context, uri, checkRecycleBin = true, ignoreEntryId = entry.id)
+                } else {
+                    true
+                }
+                if (ok) {
+                    deletedCount++
+                    if (uri == entry.uri) deletedOrig = true
+                    if (uri == entry.danmakuVideoUri) deletedDm = true
+                } else {
+                    failedCount++
+                }
+            }
+            if (deletedOrig || deletedDm) {
+                BiliApplication.store.applyLocalFileDeletion(
+                    id = entry.id,
+                    deletedOriginal = deletedOrig,
+                    deletedDanmaku = deletedDm,
+                )
+            }
+        }
+        deletedCount to failedCount
     }
 
     internal suspend fun deleteRecycled(context: Context, ids: Set<String>, approvedUris: Set<String>): Pair<Int, Int> = withContext(Dispatchers.IO) {
@@ -203,9 +261,10 @@ object DownloadActions {
         var failedFiles = 0
         val attempted = HashSet<String>()
         for (item in removed) {
-            val uri = item.entry.uri ?: continue
-            if (uri in approvedUris && attempted.add(uri)) {
-                if (!deleteMediaUriIfUnused(context, uri, checkRecycleBin = true)) failedFiles++
+            for (uri in listOfNotNull(item.entry.uri, item.entry.danmakuVideoUri)) {
+                if (uri in approvedUris && attempted.add(uri)) {
+                    if (!deleteMediaUriIfUnused(context, uri, checkRecycleBin = true)) failedFiles++
+                }
             }
         }
         removed.size to failedFiles
@@ -217,9 +276,10 @@ object DownloadActions {
         var failedFiles = 0
         val attempted = HashSet<String>()
         for (item in removed) {
-            val uri = item.entry.uri ?: continue
-            if (uri in approvedUris && attempted.add(uri)) {
-                if (!deleteMediaUriIfUnused(context, uri, checkRecycleBin = true)) failedFiles++
+            for (uri in listOfNotNull(item.entry.uri, item.entry.danmakuVideoUri)) {
+                if (uri in approvedUris && attempted.add(uri)) {
+                    if (!deleteMediaUriIfUnused(context, uri, checkRecycleBin = true)) failedFiles++
+                }
             }
         }
         removed.size to failedFiles

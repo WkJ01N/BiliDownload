@@ -40,7 +40,16 @@ public sealed class RecycleBinItemViewModel(RecycledTaskData data, int autoDelet
     public Thickness PlatformBadgeBorderThickness => PlatformBrandHelper.ResolveBadge(PlatformLabel).BorderThickness;
 
     public CompletedFileStatus FileStatus { get; private set; } = CompletedFileStatus.Unknown;
-    public long? EffectiveFileSizeBytes => Task.FileSizeBytes is > 0 ? Task.FileSizeBytes : inspectedFileSizeBytes;
+    public long? EffectiveFileSizeBytes
+    {
+        get
+        {
+            if (inspectedFileSizeBytes is > 0) return inspectedFileSizeBytes;
+            var stored = (Task.FileSizeBytes is > 0 ? Task.FileSizeBytes.Value : 0L)
+                + (Task.DanmakuFileSizeBytes is > 0 ? Task.DanmakuFileSizeBytes.Value : 0L);
+            return stored > 0 ? stored : null;
+        }
+    }
     public string FileSizeText => EffectiveFileSizeBytes is > 0 ? MediaSize.Format(EffectiveFileSizeBytes.Value) : "";
     public Visibility FileSizeVisibility => FileSizeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public Windows.UI.Text.TextDecorations FileSizeDecorations => FileStatus == CompletedFileStatus.Missing

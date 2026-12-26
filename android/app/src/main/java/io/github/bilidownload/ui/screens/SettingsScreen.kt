@@ -1255,7 +1255,7 @@ internal fun SettingsScreen(
                             title = "弹幕外观与过滤设置",
                             expanded = showDanmakuStylePanel,
                             onClick = { showDanmakuStylePanel = !showDanmakuStylePanel },
-                            summary = "不透明度 ${(danmakuStyle.opacity * 100f).roundToInt()}%  字号 ${String.format(Locale.US, "%.1fx", danmakuStyle.fontScale)}  区域 ${(danmakuStyle.displayAreaRatio * 100f).roundToInt()}%",
+                            summary = "不透明度 ${(danmakuStyle.opacity * 100f).roundToInt()}%  字号 ${String.format(Locale.US, "%.2fx", danmakuStyle.fontScale)}  区域 ${(danmakuStyle.displayAreaRatio * 100f).roundToInt()}%",
                         )
                         SettingsMotionParamPanel(
                             expanded = showDanmakuStylePanel,
@@ -2181,7 +2181,7 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
     val previewSource = remember(sampleComments, style.showSourceBvidIntro) {
         DanmakuLayoutEngine.withSourceBvidIntro(sampleComments, DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID, style)
     }
-    val placed = remember(style, previewSource) { DanmakuLayoutEngine.layout(previewSource, 640, 360, style) }
+    val placed = remember(style, previewSource) { DanmakuLayoutEngine.layout(previewSource, 1920, 1080, style) }
     val strokePaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             this.style = android.graphics.Paint.Style.STROKE
@@ -2196,6 +2196,9 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
     }
     val boldTypeface = remember { android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD) }
     val normalTypeface = remember { android.graphics.Typeface.DEFAULT }
+    val scratchPath = remember { android.graphics.Path() }
+    val scratchMatrix = remember { android.graphics.Matrix() }
+    val fontMetrics = remember { android.graphics.Paint.FontMetrics() }
 
     Box(
         modifier = Modifier
@@ -2210,8 +2213,8 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
             .border(1.dp, saltColors().subtleBorder, RoundedCornerShape(14.dp)),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val scaleX = size.width / 640f
-            val scaleY = size.height / 360f
+            val scaleX = size.width / 1920f
+            val scaleY = size.height / 1080f
             val scale = minOf(scaleX, scaleY)
             // Subtle display-area limit line
             if (style.displayAreaRatio < 0.99f) {
@@ -2225,15 +2228,13 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
                 )
             }
             val previewTimeMs = 2600
-            val scratchPath = android.graphics.Path()
-            val scratchMatrix = android.graphics.Matrix()
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
                 for (item in placed) {
                     val x = if (item.isFixed) {
                         item.startX * scaleX
                     } else {
-                        ((item.currentX(previewTimeMs) + 640f) % 640f - item.widthPx * 0.25f) * scaleX
+                        ((item.currentX(previewTimeMs) + 1920f) % 1920f - item.widthPx * 0.25f) * scaleX
                     }
                     val y = item.topY * scaleY
                     AndroidGpuDanmakuBurner.drawDanmakuItem(
@@ -2249,6 +2250,7 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
                         normalTypeface = normalTypeface,
                         scratchPath = scratchPath,
                         scratchMatrix = scratchMatrix,
+                        fontMetrics = fontMetrics,
                     )
                 }
             }

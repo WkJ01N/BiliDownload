@@ -276,9 +276,9 @@ internal fun RecycleBinScreen(
             items(visible, key = { it.entry.id }, contentType = { "bin_card_$listDensity" }) { recycled ->
                 val entry = recycled.entry
                 val fileMissing = RecycleBinPolicy.isEntryFileMissing(entry, completedFileStates)
-                val fileSizeBytes = entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[entry.uri]?.takeIf { it > 0L }
+                val fileSizeBytes = CompletedVideoFiles.totalDisplaySizeBytes(entry, completedFileStates, completedFileSizes)
                 if (isActive && !isScrubbing && filter.fileFilter == CompletedFileFilter.All) {
-                    LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
+                    LaunchedEffect(entry.uri, entry.danmakuVideoUri, completedFileRevision) { onCheckCompletedFile(entry) }
                 }
                 val isSelected = selectionMode && entry.id in selectedIds
                 val platformLabel = when {
@@ -346,7 +346,7 @@ internal fun RecycleBinScreen(
                 else {
                     val idx = ScrollScrubberMath.progressToDataIndex(p, visible.size)
                     val target = visible[idx]
-                    val sizeBytes = target.entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[target.entry.uri]?.takeIf { it > 0L }
+                    val sizeBytes = CompletedVideoFiles.totalDisplaySizeBytes(target.entry, completedFileStates, completedFileSizes)
                     val primary = when (filter.sortOrder) {
                         RecycleBinSortOrder.TitleAsc -> ScrollScrubberMath.formatTitleInitial(target.entry.item.title)
                         RecycleBinSortOrder.SizeDesc, RecycleBinSortOrder.SizeAsc -> ScrollScrubberMath.formatSizeBubble(sizeBytes)
@@ -359,7 +359,7 @@ internal fun RecycleBinScreen(
             landmarksProvider = {
                 ScrollScrubberMath.sampleDialLandmarks(visible.size) { idx ->
                     val target = visible[idx]
-                    val sizeBytes = target.entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[target.entry.uri]?.takeIf { it > 0L }
+                    val sizeBytes = CompletedVideoFiles.totalDisplaySizeBytes(target.entry, completedFileStates, completedFileSizes)
                     val label = when (filter.sortOrder) {
                         RecycleBinSortOrder.TitleAsc -> ScrollScrubberMath.formatTitleInitial(target.entry.item.title)
                         RecycleBinSortOrder.SizeDesc, RecycleBinSortOrder.SizeAsc -> ScrollScrubberMath.formatSizeBubble(sizeBytes)

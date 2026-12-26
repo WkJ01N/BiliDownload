@@ -23,8 +23,8 @@ internal data class DanmakuComment(
 )
 
 internal data class DanmakuStyleSettings(
-    val opacity: Float = 0.82f,
-    val fontScale: Float = 1.0f,
+    val opacity: Float = 1.0f,
+    val fontScale: Float = 0.9f,
     val displayAreaRatio: Float = 0.75f,
     val scrollDurationSec: Float = 8.0f,
     val outlineWidth: Float = 1.5f,
@@ -335,7 +335,8 @@ internal object DanmakuLayoutEngine {
         if (filtered.isEmpty()) return emptyList()
 
         val shortEdge = min(width, height)
-        val baseFontPx = (shortEdge * 0.044f * style.fontScale).coerceIn(16f, 112f)
+        val minBaseFont = max(10f, shortEdge * 0.02f)
+        val baseFontPx = (shortEdge * 0.044f * style.fontScale).coerceIn(minBaseFont, 112f)
         val lineHeight = baseFontPx * 1.28f
         val topMargin = max(10f, height * 0.02f)
         val bottomMargin = max(14f, height * 0.03f)
@@ -363,7 +364,7 @@ internal object DanmakuLayoutEngine {
             }
 
             val sizeRatio = (comment.fontSize / 25f).coerceIn(0.72f, 1.44f)
-            val fontPx = (baseFontPx * sizeRatio).coerceIn(14f, 128f)
+            val fontPx = (baseFontPx * sizeRatio).coerceIn(9f, 128f)
             val textWidthPx = estimateTextWidthPx(comment.text, fontPx) + if (comment.isHighLike) highLikeIconAdvancePx(fontPx) else 0f
 
             if (comment.motion == DanmakuMotion.Top || comment.motion == DanmakuMotion.Bottom) {

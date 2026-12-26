@@ -121,7 +121,7 @@ internal class QueueSearch {
             documents.keys.retainAll(entries.mapTo(HashSet(entries.size)) { it.id })
         }
         fun effectiveSize(entry: DownloadEntry): Long? =
-            entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[entry.uri]?.takeIf { it > 0L }
+            CompletedVideoFiles.totalDisplaySizeBytes(entry, completedFileStates, completedFileSizes)
         fun effectiveTime(entry: DownloadEntry): Long =
             entry.completedAtMs.takeIf { it > 0L } ?: entry.createdAtMs.takeIf { it > 0L } ?: 0L
         if (terms.isEmpty() && filter.isDefault) {

@@ -254,7 +254,16 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
     public bool CanResume => Data.State is DownloadState.Paused or DownloadState.Failed;
     public bool CanCancel => Data.State is not (DownloadState.Completed or DownloadState.Canceled);
     public CompletedFileStatus FileStatus { get; private set; }
-    public long? EffectiveFileSizeBytes => Data.FileSizeBytes is > 0 ? Data.FileSizeBytes : inspectedFileSizeBytes;
+    public long? EffectiveFileSizeBytes
+    {
+        get
+        {
+            if (inspectedFileSizeBytes is > 0) return inspectedFileSizeBytes;
+            var stored = (Data.FileSizeBytes is > 0 ? Data.FileSizeBytes.Value : 0L)
+                + (Data.DanmakuFileSizeBytes is > 0 ? Data.DanmakuFileSizeBytes.Value : 0L);
+            return stored > 0 ? stored : null;
+        }
+    }
     public string FileSizeText => EffectiveFileSizeBytes is > 0 ? MediaSize.Format(EffectiveFileSizeBytes.Value) : "";
     public Visibility FileSizeVisibility => Data.State == DownloadState.Completed && FileSizeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public Windows.UI.Text.TextDecorations FileSizeDecorations => FileStatus == CompletedFileStatus.Missing

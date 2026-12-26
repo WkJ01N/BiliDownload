@@ -73,8 +73,13 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
             && (search.terms.Length == 0 || search.MatchesTerms(searchTextResolver?.Invoke(task) ?? SearchText(task)))
             && MatchesFileState(task, criteria.FileState, fileStatusResolver));
 
-        long? ResolveSize(DownloadTaskData task) =>
-            task.FileSizeBytes is > 0 ? task.FileSizeBytes : fileSizeResolver?.Invoke(task) is > 0 and var s ? s : null;
+        long? ResolveSize(DownloadTaskData task)
+        {
+            if (fileSizeResolver?.Invoke(task) is > 0 and var resolved) return resolved;
+            var total = (task.FileSizeBytes is > 0 ? task.FileSizeBytes.Value : 0L)
+                + (task.DanmakuFileSizeBytes is > 0 ? task.DanmakuFileSizeBytes.Value : 0L);
+            return total > 0 ? total : null;
+        }
 
         var sorted = criteria.SortOrder switch
         {

@@ -505,7 +505,7 @@
                   Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center" Click="More_Click"/>
           <Button x:Name="SearchMoreButton" Content="加载更多" Visibility="Collapsed" Click="SearchMore_Click"
                   Style="{StaticResource SaltTonalButtonStyle}" HorizontalAlignment="Center"/>
-          <TextBlock x:Name="HomeFooterText" Text="哔哩哔哩 ( ゜- ゜)つロ 干杯~"
+          <TextBlock x:Name="HomeFooterText" Text="哔哩哔哩(  °-  °)つロ干杯~"
                      Style="{StaticResource SaltCaptionStyle}" Margin="0,6,0,4"
                      Opacity="0.72" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
         </StackPanel>

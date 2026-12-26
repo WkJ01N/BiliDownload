@@ -369,10 +369,10 @@ internal fun QueueScreen(
             val entry = if (observeProgress) stream?.collectAsStateWithLifecycle()?.value ?: row else stream?.value ?: row
             val fileMissing = completedOnly && (entry.uri.isNullOrBlank() || completedFileStates[entry.uri] == CompletedFileState.Missing)
             val fileSizeBytes = if (completedOnly) {
-                entry.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[entry.uri]?.takeIf { it > 0L }
+                CompletedVideoFiles.totalDisplaySizeBytes(entry, completedFileStates, completedFileSizes)
             } else null
             if (isActive && completedOnly && !isScrubbing && filter.fileFilter == CompletedFileFilter.All) {
-                LaunchedEffect(entry.uri, completedFileRevision) { onCheckCompletedFile(entry) }
+                LaunchedEffect(entry.uri, entry.danmakuVideoUri, completedFileRevision) { onCheckCompletedFile(entry) }
             }
             val (stateLabel, tone) = when (entry.state) {
                 "Downloading" -> "下载中" to BadgeTone.Info
@@ -586,7 +586,7 @@ internal fun QueueScreen(
                 else {
                     val idx = ScrollScrubberMath.progressToDataIndex(p, visible.size)
                     val target = visible[idx]
-                    val sizeBytes = target.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[target.uri]?.takeIf { it > 0L }
+                    val sizeBytes = CompletedVideoFiles.totalDisplaySizeBytes(target, completedFileStates, completedFileSizes)
                     val primary = when (filter.sortOrder) {
                         QueueSortOrder.TitleAsc -> ScrollScrubberMath.formatTitleInitial(target.item.title)
                         QueueSortOrder.SizeDesc, QueueSortOrder.SizeAsc -> ScrollScrubberMath.formatSizeBubble(sizeBytes)
@@ -601,7 +601,7 @@ internal fun QueueScreen(
             landmarksProvider = {
                 ScrollScrubberMath.sampleDialLandmarks(visible.size) { idx ->
                     val target = visible[idx]
-                    val sizeBytes = target.fileSizeBytes?.takeIf { it > 0L } ?: completedFileSizes[target.uri]?.takeIf { it > 0L }
+                    val sizeBytes = CompletedVideoFiles.totalDisplaySizeBytes(target, completedFileStates, completedFileSizes)
                     val label = when (filter.sortOrder) {
                         QueueSortOrder.TitleAsc -> ScrollScrubberMath.formatTitleInitial(target.item.title)
                         QueueSortOrder.SizeDesc, QueueSortOrder.SizeAsc -> ScrollScrubberMath.formatSizeBubble(sizeBytes)

@@ -203,6 +203,15 @@ internal static unsafe class WindowsGpuDanmakuBurner
             if ((width & 1) != 0 || (height & 1) != 0) throw new BiliException("奇数分辨率视频将自动回退至兼容编码器。");
 
             nativeVideoType->GetUINT32(PInvoke.MF_MT_AVG_BITRATE, out var srcBitrate);
+            var srcCodecName = "avc";
+            if (nativeVideoType->GetGUID(PInvoke.MF_MT_SUBTYPE, out var srcSubtype).Succeeded)
+            {
+                var bytes = srcSubtype.ToByteArray();
+                var fourCc = System.Text.Encoding.ASCII.GetString(bytes, 0, 4).ToUpperInvariant();
+                if (fourCc is "HEVC" or "HVC1" or "H265") srcCodecName = "hevc";
+                else if (fourCc is "AV01") srcCodecName = "av1";
+                else if (fourCc is "VP90") srcCodecName = "vp9";
+            }
 
             long duration100ns = 0;
             if (reader->GetPresentationAttribute(MfReadWriteMediaSource, PInvoke.MF_PD_DURATION, out var durVar).Succeeded)
@@ -214,9 +223,11 @@ internal static unsafe class WindowsGpuDanmakuBurner
             // Detect actual video stream index & optional audio stream index
             uint srcVideoStreamIdx = FindSelectedStreamIndex(reader, PInvoke.MFMediaType_Video);
             var hasAudio = false;
+            uint srcAudioBitrate = 0;
             uint srcAudioStreamIdx = uint.MaxValue;
             if (reader->GetNativeMediaType(MfReadWriteFirstAudioStream, 0, &nativeAudioType).Succeeded && nativeAudioType != null)
             {
+                nativeAudioType->GetUINT32(PInvoke.MF_MT_AVG_BITRATE, out srcAudioBitrate);
                 if (reader->SetStreamSelection(MfReadWriteFirstAudioStream, true).Succeeded)
                 {
                     hasAudio = true;
@@ -239,8 +250,12 @@ internal static unsafe class WindowsGpuDanmakuBurner
                 CheckHr(PInvoke.MFCreateSinkWriterFromURL(pOutput, null, writerAttrs, &writer), "MFCreateSinkWriterFromURL");
             }
 
-            // Output video stream: H.264
-            var targetBitrate = ComputeTargetBitrate(width, height, fpsNum, fpsDen, srcBitrate);
+            // Output video stream: H.264 (matched to measured source bitrate for compact size + crisp danmaku)
+            var inputBytes = new FileInfo(inputMp4).Length;
+            var measuredSourceBitrate = DanmakuBurnBitrate.MeasureSourceVideoBitrateBps(
+                inputBytes, duration100ns / 10L, srcBitrate, srcAudioBitrate, hasAudio);
+            var fps = fpsDen > 0 ? (double)fpsNum / fpsDen : 30.0;
+            var targetBitrate = DanmakuBurnBitrate.ComputeTargetBitrate(width, height, fps, measuredSourceBitrate, srcCodecName);
             CheckHr(PInvoke.MFCreateMediaType(&outVideoType), "MFCreateMediaType(outVideo)");
             CheckHr(outVideoType->SetGUID(PInvoke.MF_MT_MAJOR_TYPE, PInvoke.MFMediaType_Video), "OutMajorVideo");
             CheckHr(outVideoType->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_H264), "OutSubtypeH264");
@@ -249,6 +264,8 @@ internal static unsafe class WindowsGpuDanmakuBurner
             CheckHr(outVideoType->SetUINT64(PInvoke.MF_MT_FRAME_SIZE, PackPair(width, height)), "OutFrameSize");
             CheckHr(outVideoType->SetUINT64(PInvoke.MF_MT_FRAME_RATE, PackPair(fpsNum, fpsDen)), "OutFrameRate");
             CheckHr(outVideoType->SetUINT64(PInvoke.MF_MT_PIXEL_ASPECT_RATIO, PackPair(1, 1)), "OutPAR");
+            // Prefer H.264 High Profile (100, CABAC) for ~25% smaller output at equal quality
+            outVideoType->SetUINT32(PInvoke.MF_MT_MPEG2_PROFILE, 100);
 
             uint outVideoStreamIdx;
             CheckHr(writer->AddStream(outVideoType, &outVideoStreamIdx), "AddVideoStream");
@@ -856,14 +873,6 @@ internal static unsafe class WindowsGpuDanmakuBurner
             }
         }
         return majorType == PInvoke.MFMediaType_Video ? 0u : 1u;
-    }
-
-    private static uint ComputeTargetBitrate(uint width, uint height, uint fpsNum, uint fpsDen, uint sourceBitrate)
-    {
-        var fps = fpsDen > 0 ? Math.Clamp((double)fpsNum / fpsDen, 15.0, 120.0) : 30.0;
-        var heuristic = (ulong)(width * (double)height * fps * 0.13);
-        var clamped = (uint)Math.Clamp(heuristic, 2_500_000UL, 28_000_000UL);
-        return sourceBitrate is >= 1_500_000 and <= 35_000_000 ? Math.Max(sourceBitrate, clamped) : clamped;
     }
 
     private static (uint High, uint Low) GetUInt64Pair(IMFMediaType* mt, Guid key)

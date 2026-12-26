@@ -1022,7 +1022,8 @@ public sealed partial class HomePage : Page
             row.FileName = NameFor(row.Item); row.SizeText = row.Item.X?.Available == false ? "此附件没有可下载的格式" : "";
         }
         UiMotion.SetVisibilityAnimated(SizeSummary, selected.Length > 0, offsetY: -3, revealMs: 160, hideMs: 110);
-        SizeSummary.Text = "正在估算大小…"; DownloadButton.IsEnabled = false;
+        if (selected.Length > 0) SizeSummary.Text = "正在估算大小…";
+        DownloadButton.IsEnabled = false;
         if (DownloadButtonLabel != null) DownloadButtonLabel.Text = selected.Length > 0 ? $"下载选中内容 ({selected.Length})" : "下载选中内容";
         long total = 0; var unknown = 0; bool ready = true;
         try

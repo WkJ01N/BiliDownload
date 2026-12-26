@@ -396,14 +396,63 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         return result
     }
 
-    @Synchronized internal fun backfillCompletedMetadata(id: String, fileSizeBytes: Long?, completedAtMs: Long?) {
+    @Synchronized internal fun backfillCompletedMetadata(
+        id: String,
+        fileSizeBytes: Long?,
+        completedAtMs: Long?,
+        danmakuVideoFileSizeBytes: Long? = null,
+    ) {
         ensureLoadedLocked()
         val current = mutable.value.firstOrNull { it.id == id } ?: return
         if (current.state != "Completed") return
         val nextSize = current.fileSizeBytes ?: fileSizeBytes?.takeIf { it > 0L }
         val nextCompleted = if (current.completedAtMs > 0L) current.completedAtMs else (completedAtMs?.takeIf { it > 0L } ?: 0L)
-        if (nextSize == current.fileSizeBytes && nextCompleted == current.completedAtMs) return
-        val updated = current.copy(fileSizeBytes = nextSize, completedAtMs = nextCompleted)
+        val nextDmSize = current.danmakuVideoFileSizeBytes ?: danmakuVideoFileSizeBytes?.takeIf { it > 0L }
+        if (nextSize == current.fileSizeBytes && nextCompleted == current.completedAtMs && nextDmSize == current.danmakuVideoFileSizeBytes) return
+        val updated = current.copy(
+            fileSizeBytes = nextSize,
+            completedAtMs = nextCompleted,
+            danmakuVideoFileSizeBytes = nextDmSize,
+        )
+        persistLocked(updated)
+        replaceInMemory(updated)
+    }
+
+    @Synchronized internal fun updatePostBurnResult(
+        id: String,
+        overwriteOriginal: Boolean,
+        savedUri: String,
+        sizeBytes: Long?,
+    ) {
+        ensureLoadedLocked()
+        val current = mutable.value.firstOrNull { it.id == id } ?: return
+        if (current.state != "Completed") return
+        val validSize = sizeBytes?.takeIf { it > 0L }
+        val updated = if (overwriteOriginal) {
+            current.copy(
+                uri = savedUri,
+                fileSizeBytes = validSize ?: current.fileSizeBytes,
+            )
+        } else {
+            current.copy(
+                danmakuVideoUri = savedUri,
+                danmakuVideoFileSizeBytes = validSize,
+            )
+        }
+        persistLocked(updated)
+        replaceInMemory(updated)
+    }
+
+    @Synchronized internal fun applyLocalFileDeletion(
+        id: String,
+        deletedOriginal: Boolean,
+        deletedDanmaku: Boolean,
+    ) {
+        ensureLoadedLocked()
+        val current = mutable.value.firstOrNull { it.id == id } ?: return
+        if (current.state != "Completed") return
+        val updated = CompletedVideoFiles.applyKeptEntryFileDeletion(current, deletedOriginal, deletedDanmaku)
+        if (updated == current) return
         persistLocked(updated)
         replaceInMemory(updated)
     }

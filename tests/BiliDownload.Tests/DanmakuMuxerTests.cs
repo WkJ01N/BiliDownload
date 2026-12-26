@@ -78,11 +78,11 @@ public sealed class DanmakuMuxerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("h264_nvenc", "-rc vbr -cq 20 -b:v 0")]
-    [InlineData("h264_qsv", "-global_quality 20")]
-    [InlineData("h264_amf", "-rc cqp -qp_i 20 -qp_p 20")]
-    [InlineData("h264_mf", "-hw_encoding 1 -rate_control quality -quality 75")]
-    [InlineData("libopenh264", "-b:v 6M -maxrate 10M")]
+    [InlineData("h264_nvenc", "-rc vbr -cq 24 -b:v 0")]
+    [InlineData("h264_qsv", "-global_quality 24")]
+    [InlineData("h264_amf", "-rc cqp -qp_i 24 -qp_p 24")]
+    [InlineData("h264_mf", "-hw_encoding 1 -rate_control quality -quality 68")]
+    [InlineData("libopenh264", "-b:v 3M -maxrate 5M")]
     public void BurnUsesEncoderSpecificQualityArguments(string encoder, string expectedQuality)
     {
         var args = DanmakuMuxer.BuildArguments(BiliDanmakuFormat.BurnMp4, [Path.Combine(work, "video.part")],
