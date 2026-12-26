@@ -82,13 +82,13 @@ class YoutubeAudioIntegrationTest {
                 }) { progress, message ->
                     assertEquals(1, requests)
                     stages += progress
-                    if (progress == .97f) {
+                    if (progress == .82f) {
                         assertEquals("获取封面", message)
                         waiting.complete(Unit)
                     }
                 }
             }
-            assertEquals(listOf(.96f, .97f, .98f), stages)
+            assertEquals(listOf(.35f, .82f, .90f), stages)
             val uri = engine.publish(out, "BiliDownload-QA-$id.opus", selected.mime)
             try {
                 context.contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
@@ -136,10 +136,10 @@ class YoutubeAudioIntegrationTest {
             val stages = mutableListOf<Pair<Float, String>>()
             engine.exportAudio(listOf(source), output, selection, item.copy(music = music)) { progress, message ->
                 stages += progress to message
-                if (progress == .98f) tagStart = SystemClock.elapsedRealtime()
+                if (progress == .90f) tagStart = SystemClock.elapsedRealtime()
             }
-            assertEquals(.96f to if (music) "复制原始音频" else "正在封装 Opus", stages.first())
-            assertEquals(.98f to "写入音频标签", stages.last())
+            assertEquals(.35f to if (music) "复制原始音频" else "正在封装 Opus", stages.first())
+            assertEquals(.90f to "写入音频标签", stages.last())
         }
         val saveStart = SystemClock.elapsedRealtime()
         val uri = engine.publish(output, "BiliDownload-QA-$id.opus", selection.mime)

@@ -471,7 +471,7 @@ class DownloadEngine(private val context: Application) {
             timedAudioStage("cover") { loadCover(coverUrl) }
         } else null
         val route = audioExportRoute(videos, selection, youtubeOriginal)
-        status(.96f, when {
+        status(.35f, when {
             route == AudioExportRoute.FFmpegFirst -> "正在封装 Opus"
             youtubeOriginal && route == AudioExportRoute.Copy -> "复制原始音频"
             else -> "处理音频"
