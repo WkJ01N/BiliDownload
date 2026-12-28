@@ -39,9 +39,12 @@ internal enum class BiliDanmakuFormat(val setting: String, val label: String) {
     }
 }
 
-internal suspend fun BiliApi.getDanmakuComments(item: MediaItem): List<DanmakuComment>? {
+internal suspend fun BiliApi.getDanmakuComments(
+    item: MediaItem,
+    includeSpecialDms: Boolean = true,
+): List<DanmakuComment>? {
     if (item.cid <= 0 || item.usesBridge || item.netease != null) return null
-    val segmented = tryFetchSegmentedDanmaku(item)
+    val segmented = tryFetchSegmentedDanmaku(item, includeSpecialDms)
     if (!segmented.isNullOrEmpty()) return segmented
     val xmlSidecar = getDanmaku(item, BiliDanmakuFormat.Xml) ?: return null
     return withContext(Dispatchers.Default) {
@@ -50,10 +53,14 @@ internal suspend fun BiliApi.getDanmakuComments(item: MediaItem): List<DanmakuCo
     }
 }
 
-private suspend fun BiliApi.tryFetchSegmentedDanmaku(item: MediaItem): List<DanmakuComment>? =
-    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+private suspend fun BiliApi.tryFetchSegmentedDanmaku(
+    item: MediaItem,
+    includeSpecialDms: Boolean = true,
+): List<DanmakuComment>? =
+    kotlinx.coroutines.withTimeoutOrNull(if (includeSpecialDms) 45_000L else 20_000L) {
         try {
             var totalSegments = 1
+            var specialUrls: List<String> = emptyList()
             val viewUrl = if (item.aid > 0) {
                 "https://api.bilibili.com/x/v2/dm/web/view?type=1&oid=${item.cid}&pid=${item.aid}"
             } else {
@@ -64,10 +71,13 @@ private suspend fun BiliApi.tryFetchSegmentedDanmaku(item: MediaItem): List<Danm
                 val meta = DanmakuProtobuf.parseViewReply(viewBytes)
                 if (meta.state == 1) return@withTimeoutOrNull emptyList()
                 if (meta.totalSegments > 0) totalSegments = meta.totalSegments.coerceIn(1, 30)
+                if (includeSpecialDms && meta.specialDms.isNotEmpty()) {
+                    specialUrls = meta.specialDms.mapNotNull(::sanitizeSpecialDmUrl).distinct().take(8)
+                }
             }
             val gate = kotlinx.coroutines.sync.Semaphore(4)
-            val segments = coroutineScope {
-                (1..totalSegments).map { segIdx ->
+            val allLists = coroutineScope {
+                val segDeferred = (1..totalSegments).map { segIdx ->
                     async(Dispatchers.IO) {
                         gate.acquire()
                         try {
@@ -81,11 +91,22 @@ private suspend fun BiliApi.tryFetchSegmentedDanmaku(item: MediaItem): List<Danm
                             gate.release()
                         }
                     }
-                }.map { it.await() }
+                }
+                val specialDeferred = specialUrls.map { url ->
+                    async(Dispatchers.IO) {
+                        gate.acquire()
+                        try {
+                            fetchDanmakuBinary(url, anonymous = true, maxBytes = BiliDanmaku.MAX_SPECIAL_BYTES)?.let(DanmakuProtobuf::parseSegReply)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }
+                (segDeferred + specialDeferred).map { it.await() }
             }
             val combined = ArrayList<DanmakuComment>()
             val seenIds = HashSet<Long>()
-            for (list in segments) {
+            for (list in allLists) {
                 if (list == null) continue
                 for (c in list) {
                     if (c.id == 0L || seenIds.add(c.id)) combined += c
@@ -99,10 +120,36 @@ private suspend fun BiliApi.tryFetchSegmentedDanmaku(item: MediaItem): List<Danm
         }
     }
 
-private suspend fun BiliApi.fetchDanmakuBinary(url: String): ByteArray? = withContext(Dispatchers.IO) {
-    val conn = connection(url).apply {
+private fun sanitizeSpecialDmUrl(raw: String): String? {
+    val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.trimEnd('.')?.lowercase(Locale.ROOT) ?: return null
+    if (uri.userInfo != null || !host.contains('.') ||
+        host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")
+    ) return null
+    val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+    if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isMulticastAddress)) {
+        return null
+    }
+    return when {
+        scheme == "https" && (uri.port == -1 || uri.port in 1..65535) -> uri.toASCIIString()
+        scheme == "http" && (uri.port == -1 || uri.port == 80) -> {
+            val path = uri.rawPath.orEmpty()
+            val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+            "https://$host$path$query"
+        }
+        else -> null
+    }
+}
+
+private suspend fun BiliApi.fetchDanmakuBinary(
+    url: String,
+    anonymous: Boolean = false,
+    maxBytes: Int = BiliDanmaku.MAX_BYTES,
+): ByteArray? = withContext(Dispatchers.IO) {
+    val conn = (if (anonymous) connection(url, cookieOverride = "") else connection(url)).apply {
         connectTimeout = 6_000
-        readTimeout = 8_000
+        readTimeout = if (maxBytes > BiliDanmaku.MAX_BYTES) 25_000 else 8_000
         setRequestProperty("Accept-Encoding", "gzip, deflate")
     }
     val coroutine = currentCoroutineContext()
@@ -111,9 +158,9 @@ private suspend fun BiliApi.fetchDanmakuBinary(url: String): ByteArray? = withCo
     }
     try {
         if (conn.responseCode != 200) return@withContext null
-        val raw = conn.inputStream.use { BiliDanmaku.readBounded(it) { coroutine.ensureActive() } }
+        val raw = conn.inputStream.use { BiliDanmaku.readBounded(it, maxBytes) { coroutine.ensureActive() } }
             ?: return@withContext null
-        BiliDanmaku.decode(raw, conn.contentEncoding) { coroutine.ensureActive() }
+        BiliDanmaku.decode(raw, conn.contentEncoding, maxBytes) { coroutine.ensureActive() }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -133,7 +180,7 @@ internal suspend fun BiliApi.getDanmaku(
 ): MediaSidecar? {
     if (format == BiliDanmakuFormat.Off || item.cid <= 0 || item.usesBridge || item.netease != null) return null
     if (format != BiliDanmakuFormat.Xml) {
-        val segmented = tryFetchSegmentedDanmaku(item)
+        val segmented = tryFetchSegmentedDanmaku(item, includeSpecialDms = style.includeAdvancedDanmaku)
         if (!segmented.isNullOrEmpty()) {
             val withIntro = DanmakuLayoutEngine.withSourceBvidIntro(segmented, item.bvid, style)
             val ass = withContext(Dispatchers.Default) {
@@ -167,7 +214,7 @@ internal suspend fun BiliApi.getDanmaku(
     return withContext(Dispatchers.Default) {
         val coroutine = currentCoroutineContext()
         val check = { coroutine.ensureActive() }
-        val xml = BiliDanmaku.decode(response.first, response.second, check) ?: return@withContext null
+        val xml = BiliDanmaku.decode(response.first, response.second, check = check) ?: return@withContext null
         when (format) {
             BiliDanmakuFormat.Off -> null
             BiliDanmakuFormat.Xml -> xml.takeIf { BiliDanmaku.isXml(it, check) }
@@ -179,7 +226,8 @@ internal suspend fun BiliApi.getDanmaku(
 }
 
 internal object BiliDanmaku {
-    private const val MAX_BYTES = 16 * 1024 * 1024
+    internal const val MAX_BYTES = 16 * 1024 * 1024
+    internal const val MAX_SPECIAL_BYTES = 48 * 1024 * 1024
     private const val MAX_COMMENTS = 100_000
     private const val MAX_TEXT = 256
     private const val MAX_SECONDS = 86_400
@@ -203,32 +251,32 @@ Style: Danmaku,Microsoft YaHei,25,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-    private enum class Motion { Left, Right, Top, Bottom }
+    private enum class Motion { Left, Right, Top, Bottom, Advanced }
     private data class Fields(val start: Int, val motion: Motion, val size: Int, val rgb: Int)
-    private data class Comment(val fields: Fields, val text: String)
+    private data class Comment(val fields: Fields, val text: String, val advanced: AdvancedDanmakuSpec? = null)
     private data class ScrollSlot(val start: Int, val width: Int, val motion: Motion)
 
-    fun readBounded(input: InputStream, check: () -> Unit = {}): ByteArray? {
+    fun readBounded(input: InputStream, maxBytes: Int = MAX_BYTES, check: () -> Unit = {}): ByteArray? {
         val output = ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
+        val buffer = ByteArray(32 * 1024)
         while (true) {
             check()
             val count = input.read(buffer)
             if (count < 0) return output.toByteArray()
-            if (count > MAX_BYTES - output.size()) return null
+            if (count > maxBytes - output.size()) return null
             output.write(buffer, 0, count)
         }
     }
 
-    fun decode(data: ByteArray, encoding: String?, check: () -> Unit = {}): ByteArray? {
-        if (data.isEmpty() || data.size > MAX_BYTES) return null
+    fun decode(data: ByteArray, encoding: String?, maxBytes: Int = MAX_BYTES, check: () -> Unit = {}): ByteArray? {
+        if (data.isEmpty() || data.size > maxBytes) return null
         return try {
             when (encoding?.trim()?.lowercase(Locale.ROOT)) {
                 null, "", "identity" -> data
-                "gzip" -> GZIPInputStream(data.inputStream()).use { readBounded(it, check) }
+                "gzip" -> GZIPInputStream(data.inputStream()).use { readBounded(it, maxBytes, check) }
                 "deflate" -> {
-                    try { inflate(data, raw = false, check) }
-                    catch (_: IOException) { inflate(data, raw = true, check) }
+                    try { inflate(data, raw = false, maxBytes, check) }
+                    catch (_: IOException) { inflate(data, raw = true, maxBytes, check) }
                 }
                 else -> null
             }
@@ -237,10 +285,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         }
     }
 
-    private fun inflate(data: ByteArray, raw: Boolean, check: () -> Unit): ByteArray? {
+    private fun inflate(data: ByteArray, raw: Boolean, maxBytes: Int, check: () -> Unit): ByteArray? {
         val inflater = Inflater(raw)
         return try {
-            InflaterInputStream(data.inputStream(), inflater).use { readBounded(it, check) }
+            InflaterInputStream(data.inputStream(), inflater).use { readBounded(it, maxBytes, check) }
         } finally {
             inflater.end()
         }
@@ -250,16 +298,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     fun parseXmlComments(xml: ByteArray, check: () -> Unit = {}): List<DanmakuComment>? {
         val raw = ArrayList<Comment>()
-        if (!parse(xml, { if (raw.size < MAX_COMMENTS) raw += it }, check)) return null
+        if (!parse(xml, { if (raw.size < MAX_COMMENTS) raw += it }, check, includeAdvanced = true)) return null
         var nextId = 1L
-        return raw.map { (fields, text) ->
-            val motion = when (fields.motion) {
-                Motion.Left -> DanmakuMotion.Scroll
-                Motion.Right -> DanmakuMotion.Reverse
-                Motion.Top -> DanmakuMotion.Top
-                Motion.Bottom -> DanmakuMotion.Bottom
+        return raw.mapNotNull { (fields, text, advSpec) ->
+            if (fields.motion == Motion.Advanced) {
+                val spec = advSpec ?: return@mapNotNull null
+                DanmakuComment(nextId++, fields.start * 10, DanmakuMotion.Advanced, fields.size, fields.rgb, text, advanced = spec)
+            } else {
+                val motion = when (fields.motion) {
+                    Motion.Left -> DanmakuMotion.Scroll
+                    Motion.Right -> DanmakuMotion.Reverse
+                    Motion.Top -> DanmakuMotion.Top
+                    Motion.Bottom -> DanmakuMotion.Bottom
+                    Motion.Advanced -> DanmakuMotion.Advanced
+                }
+                DanmakuComment(nextId++, fields.start * 10, motion, fields.size, fields.rgb, text)
             }
-            DanmakuComment(nextId++, fields.start * 10, motion, fields.size, fields.rgb, text)
         }
     }
 
@@ -312,9 +366,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             (WIDTH + width) * (SCROLL_DURATION - elapsed) <= (WIDTH - GAP) * SCROLL_DURATION
     }
 
-    private fun parse(xml: ByteArray, onComment: ((Comment) -> Unit)?, check: () -> Unit): Boolean {
+    private fun parse(xml: ByteArray, onComment: ((Comment) -> Unit)?, check: () -> Unit, includeAdvanced: Boolean = false): Boolean {
         if (xml.isEmpty() || xml.size > MAX_BYTES) return false
-        val handler = DanmakuHandler(onComment, check)
+        val handler = DanmakuHandler(onComment, check, includeAdvanced)
         return try {
             val reader = SAXParserFactory.newInstance().newSAXParser().xmlReader
             reader.setFeature("http://xml.org/sax/features/external-general-entities", false)
@@ -334,7 +388,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         }
     }
 
-    private class DanmakuHandler(private val onComment: ((Comment) -> Unit)?, private val check: () -> Unit) : DefaultHandler2() {
+    private class DanmakuHandler(
+        private val onComment: ((Comment) -> Unit)?,
+        private val check: () -> Unit,
+        private val includeAdvanced: Boolean = false,
+    ) : DefaultHandler2() {
         var hasRoot = false
             private set
         private var depth = 0
@@ -357,25 +415,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             }
             if (depth == 2 && qName == "d" && onComment != null) {
                 text.setLength(0)
-                fields = attributes.getValue("p")?.let(BiliDanmaku::fields)
+                fields = attributes.getValue("p")?.let { BiliDanmaku.fields(it, includeAdvanced) }
             } else if (depth > 2) {
                 fields = null
             }
         }
 
         override fun characters(chars: CharArray, start: Int, count: Int) {
-            if (fields == null) return
+            val current = fields ?: return
+            val limit = if (current.motion == Motion.Advanced) 8192 else MAX_TEXT * 2
             // Supplemental Unicode characters occupy two UTF-16 code units.
-            if (count > MAX_TEXT * 2 - text.length) fields = null
+            if (count > limit - text.length) fields = null
             else text.append(chars, start, count)
         }
 
         override fun endElement(uri: String, localName: String, qName: String) {
             if (depth == 2 && qName == "d") {
                 fields?.let { fields ->
-                    val comment = clean(text)
-                    if (comment.isNotEmpty() && comment.codePointCount(0, comment.length) <= MAX_TEXT)
-                        onComment?.invoke(Comment(fields, comment))
+                    if (fields.motion == Motion.Advanced) {
+                        val adv = DanmakuProtobuf.parseAdvancedSpec(text.toString())
+                        if (adv != null) onComment?.invoke(Comment(fields, adv.first, adv.second))
+                    } else {
+                        val comment = clean(text)
+                        if (comment.isNotEmpty() && comment.codePointCount(0, comment.length) <= MAX_TEXT)
+                            onComment?.invoke(Comment(fields, comment))
+                    }
                 }
                 fields = null
             }
@@ -383,7 +447,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         }
     }
 
-    private fun fields(raw: String): Fields? {
+    private fun fields(raw: String, includeAdvanced: Boolean = false): Fields? {
         val parts = raw.split(',', limit = 5)
         if (parts.size < 4) return null
         val stamp = parts[0].trim()
@@ -397,9 +461,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             4 -> Motion.Bottom
             5 -> Motion.Top
             6 -> Motion.Right
+            7 -> if (includeAdvanced) Motion.Advanced else return null
             else -> return null
         }
-        val size = parts.getOrNull(2)?.trim()?.toIntOrNull()?.coerceIn(12, 40) ?: 25
+        val size = parts.getOrNull(2)?.trim()?.toIntOrNull()
+            ?.coerceIn(if (motion == Motion.Advanced) 8 else 12, if (motion == Motion.Advanced) 128 else 40) ?: 25
         val rgb = parts.getOrNull(3)?.trim()?.toIntOrNull()?.takeIf { it in 0..0xffffff } ?: 0xffffff
         return Fields(start, motion, size, rgb)
     }

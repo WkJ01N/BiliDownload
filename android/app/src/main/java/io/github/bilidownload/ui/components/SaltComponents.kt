@@ -1533,16 +1533,17 @@ fun SaltDualStageProgressBar(
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "dualProgressStageBlend",
     )
+    val latestProgressProvider by rememberUpdatedState(progressProvider)
     val animatedProgress = remember { Animatable(progressProvider().coerceIn(0f, 1f)) }
-    LaunchedEffect(progressProvider, isSecondStage) {
-        snapshotFlow { progressProvider().coerceIn(0f, 1f) }.collectLatest { target ->
+    LaunchedEffect(isSecondStage) {
+        snapshotFlow { latestProgressProvider().coerceIn(0f, 1f) }.collectLatest { target ->
             val current = animatedProgress.value
             if (target < current - 0.15f) {
                 animatedProgress.snapTo(target)
             } else if (kotlin.math.abs(target - current) > 0.001f) {
                 animatedProgress.animateTo(
                     targetValue = target,
-                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                 )
             }
         }

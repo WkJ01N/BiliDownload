@@ -469,18 +469,30 @@
                             DisplayMemberPath="Label" SelectionChanged="Estimate_Changed" SelectedValuePath="Quality"/>
                 </controls:SaltWrapPanel>
 
-                <StackPanel x:Name="HomeDanmakuOptionsRow" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
-                  <Button x:Name="HomeIncludeDanmakuToggle" MinHeight="34" Padding="12,5" CornerRadius="8"
-                          BorderThickness="1" AutomationProperties.Name="附带 B 站弹幕"
+                <Canvas x:Name="HomeDanmakuOptionsRow" Height="36" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                        SizeChanged="HomeDanmakuOptionsRow_SizeChanged">
+                  <Button x:Name="HomeIncludeDanmakuToggle" Height="36" Padding="8,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          AutomationProperties.Name="附带 B 站弹幕"
                           Click="HomeIncludeDanmaku_Click">
-                    <TextBlock x:Name="HomeIncludeDanmakuLabel" Text="附带 B 站弹幕" FontSize="12.5"/>
+                    <TextBlock x:Name="HomeIncludeDanmakuLabel" Text="附带 B 站弹幕" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
                   </Button>
-                  <Button x:Name="HomeIncludeBvidIntroToggle" MinHeight="34" Padding="12,5" CornerRadius="8"
-                          BorderThickness="1" AutomationProperties.Name="原视频 BV 号"
+                  <Button x:Name="HomeIncludeAdvancedToggle" Height="36" Padding="8,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          AutomationProperties.Name="高级弹幕" Visibility="Collapsed"
+                          Click="HomeIncludeAdvanced_Click">
+                    <TextBlock x:Name="HomeIncludeAdvancedLabel" Text="高级弹幕" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                  </Button>
+                  <Button x:Name="HomeIncludeBvidIntroToggle" Height="36" Padding="8,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          AutomationProperties.Name="原视频 BV 号"
                           Click="HomeIncludeBvidIntro_Click">
-                    <TextBlock x:Name="HomeIncludeBvidIntroLabel" Text="原视频 BV 号" FontSize="12.5"/>
+                    <TextBlock x:Name="HomeIncludeBvidIntroLabel" Text="原视频 BV 号" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
                   </Button>
-                </StackPanel>
+                </Canvas>
 
                 <StackPanel Spacing="6">
                   <TextBlock x:Name="SizeSummary" Visibility="Collapsed" Text="" Style="{StaticResource SaltCaptionStyle}"

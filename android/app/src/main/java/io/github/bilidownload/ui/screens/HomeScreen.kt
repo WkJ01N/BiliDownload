@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -57,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.bilidownload.*
@@ -66,6 +68,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val HomeExpandSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 420f)
 private val HomeShrinkSpec = spring<IntSize>(dampingRatio = 0.92f, stiffness = 460f)
@@ -196,9 +199,13 @@ internal fun HomeScreen(
     onToggleItem: (String, Boolean) -> Unit,
     onRenameItem: (MediaItem, String) -> Unit,
     onDownloadSelected: () -> Unit,
-    includeDanmaku: Boolean = false,
+    biliDanmakuFormat: BiliDanmakuFormat = BiliDanmakuFormat.Off,
+    includeRegularDanmaku: Boolean = false,
+    includeAdvancedDanmaku: Boolean = false,
     includeBvidIntro: Boolean = true,
-    onIncludeDanmakuChange: (Boolean) -> Unit = {},
+    onExpandDanmakuSplit: () -> Unit = {},
+    onToggleRegularDanmaku: () -> Unit = {},
+    onToggleAdvancedDanmaku: () -> Unit = {},
     onIncludeBvidIntroChange: (Boolean) -> Unit = {},
 ) {
     var toolboxOpen by remember(isActive) { mutableStateOf(false) }
@@ -769,38 +776,74 @@ internal fun HomeScreen(
                             enter = HomeHeroExpand,
                             exit = HomeHeroShrink,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                HomeOptionToggleBox(
-                                    label = "附带 B 站弹幕",
-                                    checked = includeDanmaku,
-                                    onClick = {
-                                        haptics.perform(AppHapticKind.Toggle)
-                                        onIncludeDanmakuChange(!includeDanmaku)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                HomeOptionToggleBox(
-                                    label = "原视频 BV 号",
-                                    checked = includeBvidIntro,
-                                    onClick = {
-                                        haptics.perform(AppHapticKind.Toggle)
-                                        onIncludeBvidIntroChange(!includeBvidIntro)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                            HomeDanmakuSplitRow(
+                                includeRegular = includeRegularDanmaku,
+                                includeAdvanced = includeAdvancedDanmaku,
+                                includeBvidIntro = includeBvidIntro,
+                                onExpand = {
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onExpandDanmakuSplit()
+                                },
+                                onToggleRegular = {
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onToggleRegularDanmaku()
+                                },
+                                onToggleAdvanced = {
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onToggleAdvancedDanmaku()
+                                },
+                                onToggleBvidIntro = {
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onIncludeBvidIntroChange(!includeBvidIntro)
+                                },
+                            )
                         }
 
-                        val estimateText = remember(media, selected, mode, mp3, bitrate, sizes, sizeLoading, audioCache.size, trackIds, neteaseQuality) {
+                        val estimateText = remember(
+                            media,
+                            selected,
+                            mode,
+                            mp3,
+                            bitrate,
+                            sizes,
+                            sizeLoading,
+                            audioCache.size,
+                            trackIds,
+                            neteaseQuality,
+                            biliDanmakuFormat,
+                            includeRegularDanmaku,
+                            includeAdvancedDanmaku,
+                        ) {
                             if (sizeLoading) {
                                 "正在估算大小…"
                             } else {
-                                MediaSize.selectedLabel(media, selected) {
-                                    if (audioMode(it)) outputFor(it)?.estimatedBytes else sizes[it.id]?.estimatedBytes ?: it.x?.bytes
+                                val entries = media.filter { it.id in selected }.map { item ->
+                                    if (audioMode(item)) {
+                                        SelectionSizeEntry(normalBytes = outputFor(item)?.estimatedBytes)
+                                    } else {
+                                        val variant = sizes[item.id]
+                                        val burnProfile = if (videoMode(item) && variant != null) {
+                                            MediaSize.resolveBurnProfile(
+                                                item,
+                                                biliDanmakuFormat,
+                                                includeRegularDanmaku,
+                                                includeAdvancedDanmaku,
+                                            )
+                                        } else {
+                                            DanmakuBurnProfile.None
+                                        }
+                                        if (burnProfile != DanmakuBurnProfile.None) {
+                                            SelectionSizeEntry(
+                                                normalBytes = variant?.estimatedBytes,
+                                                burnEstimate = variant?.estimateBurn(burnProfile),
+                                                burnProfile = burnProfile,
+                                            )
+                                        } else {
+                                            SelectionSizeEntry(normalBytes = variant?.estimatedBytes ?: item.x?.bytes)
+                                        }
+                                    }
                                 }
+                                MediaSize.formatSelectionSummary(entries)
                             }
                         }
                         val estimateAlpha by animateFloatAsState(
@@ -830,6 +873,7 @@ internal fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -1097,8 +1141,21 @@ internal fun HomeScreen(
                                 val liveSizeLabel = when {
                                     !isVideoSelected -> null
                                     sizeLoading || item.id !in sizes -> "正在估算…"
-                                    else -> sizes[item.id]?.let { "${it.label} · ${MediaSize.format(it.estimatedBytes)}" }
-                                        ?: "没有兼容画质，可选择音频"
+                                    else -> sizes[item.id]?.let { variant ->
+                                        val burnProfile = MediaSize.resolveBurnProfile(
+                                            item,
+                                            biliDanmakuFormat,
+                                            includeRegularDanmaku,
+                                            includeAdvancedDanmaku,
+                                        )
+                                        if (burnProfile != DanmakuBurnProfile.None) {
+                                            val prefix = MediaSize.burnProfileBadgePrefix(burnProfile)
+                                            val burnText = variant.estimateBurn(burnProfile)?.let { "${prefix}约 ${MediaSize.format(it.nominalBytes)}" } ?: "${prefix}大小未知"
+                                            "${variant.label} · $burnText"
+                                        } else {
+                                            "${variant.label} · ${MediaSize.format(variant.estimatedBytes)}"
+                                        }
+                                    } ?: "没有兼容画质，可选择音频"
                                 }
                                 var stableSizeLabel by remember(item.id) { mutableStateOf(liveSizeLabel ?: "正在估算…") }
                                 if (liveSizeLabel != null) {
@@ -1514,10 +1571,86 @@ private fun HomeQuickAction(
 }
 
 @Composable
+private fun HomeDanmakuSplitRow(
+    includeRegular: Boolean,
+    includeAdvanced: Boolean,
+    includeBvidIntro: Boolean,
+    onExpand: () -> Unit,
+    onToggleRegular: () -> Unit,
+    onToggleAdvanced: () -> Unit,
+    onToggleBvidIntro: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val expanded = includeRegular || includeAdvanced
+    val splitProgress by animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
+        label = "homeDanmakuSplitProgress",
+    )
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val rowHeightPx = with(density) { 38.dp.roundToPx() }
+
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            HomeOptionToggleBox(
+                label = if (expanded) "普通弹幕" else "附带 B 站弹幕",
+                checked = expanded && includeRegular,
+                animateLabel = true,
+                onClick = {
+                    if (expanded) onToggleRegular() else onExpand()
+                },
+            )
+            HomeOptionToggleBox(
+                label = "高级弹幕",
+                checked = expanded && includeAdvanced,
+                enabled = splitProgress > 0.35f,
+                onClick = {
+                    if (expanded) onToggleAdvanced()
+                },
+                modifier = Modifier.graphicsLayer {
+                    val t = splitProgress.coerceIn(0f, 1f)
+                    alpha = ((t - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                    scaleY = 0.94f + 0.06f * t
+                    clip = true
+                },
+            )
+            HomeOptionToggleBox(
+                label = if (expanded) "BV 号" else "原视频 BV 号",
+                checked = includeBvidIntro,
+                animateLabel = true,
+                onClick = onToggleBvidIntro,
+            )
+        },
+    ) { measurables, constraints ->
+        val totalW = constraints.maxWidth.coerceAtLeast(0)
+        val t = splitProgress.coerceIn(0f, 1f)
+        val wTwo = ((totalW - gapPx) / 2f).coerceAtLeast(0f)
+        val wThree = ((totalW - 2 * gapPx) / 3f).coerceAtLeast(0f)
+        val w1 = (wTwo + (wThree - wTwo) * t).roundToInt().coerceAtLeast(0)
+        val w3 = (wTwo + (wThree - wTwo) * t).roundToInt().coerceAtLeast(0)
+        val gap12 = (gapPx * t).roundToInt().coerceAtLeast(0)
+        val w2 = (totalW - w1 - w3 - gap12 - gapPx).coerceAtLeast(0)
+
+        val p1 = measurables[0].measure(Constraints.fixed(w1, rowHeightPx))
+        val p2 = if (t > 0.01f && w2 > 1) measurables[1].measure(Constraints.fixed(w2, rowHeightPx)) else null
+        val p3 = measurables[2].measure(Constraints.fixed(w3, rowHeightPx))
+
+        layout(totalW, rowHeightPx) {
+            p1.placeRelative(0, 0)
+            p2?.placeRelative(w1 + gap12, 0)
+            p3.placeRelative((totalW - w3).coerceAtLeast(0), 0)
+        }
+    }
+}
+
+@Composable
 private fun HomeOptionToggleBox(
     label: String,
     checked: Boolean,
     enabled: Boolean = true,
+    animateLabel: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1562,16 +1695,42 @@ private fun HomeOptionToggleBox(
             disabledContainerColor = containerColor,
             disabledContentColor = contentColor,
         ),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 7.dp),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (animateLabel) {
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    (fadeIn(tween(150, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(150, easing = FastOutSlowInEasing)) { it / 4 })
+                        .togetherWith(
+                            fadeOut(tween(100, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(100, easing = FastOutSlowInEasing)) { -it / 4 },
+                        )
+                        .using(SizeTransform(clip = false))
+                },
+                contentAlignment = Alignment.Center,
+                label = "homeOptToggleLabel",
+            ) { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

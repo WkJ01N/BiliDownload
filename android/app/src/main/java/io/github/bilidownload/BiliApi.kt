@@ -352,13 +352,13 @@ internal fun JSONObject.biliVariants(requireSource: Boolean = false): List<Varia
     val videos = biliVideos(requireSource)
     if (videos.isNotEmpty()) return videos.map {
         val id = it.optInt("id")
-        Variant(id, BiliApi.label(id), MediaSize.estimate(this, it))
+        Variant(id, BiliApi.label(id), MediaSize.estimate(this, it), burnSource = MediaSize.extractDashBurnSource(this, it))
     }.distinctBy { it.quality }.sortedBy { it.quality }
     val quality = optLong("quality")
     val parts = progressiveParts()
     if (quality in 1..Int.MAX_VALUE.toLong() && parts.isNotEmpty() &&
         (!requireSource || parts.all { it.hasMediaUrl(it.getString("url")) }))
-        return listOf(Variant(quality.toInt(), BiliApi.label(quality.toInt()), MediaSize.progressive(parts)))
+        return listOf(Variant(quality.toInt(), BiliApi.label(quality.toInt()), MediaSize.progressive(parts), burnSource = MediaSize.extractProgressiveBurnSource(this, parts, quality.toInt())))
     throw BiliException("没有可下载的兼容视频源，请检查账号权限。")
 }
 

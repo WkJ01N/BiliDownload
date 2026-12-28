@@ -442,8 +442,11 @@ class MainActivity : ComponentActivity() {
             var danmakuStyle by remember {
                 mutableStateOf(DanmakuStyleSettings.load(prefs))
             }
-            var homeIncludeDanmaku by rememberSaveable {
+            var homeIncludeRegularDanmaku by rememberSaveable {
                 mutableStateOf(biliDanmakuFormat != BiliDanmakuFormat.Off)
+            }
+            var homeIncludeAdvancedDanmaku by rememberSaveable {
+                mutableStateOf(biliDanmakuFormat != BiliDanmakuFormat.Off && danmakuStyle.includeAdvancedDanmaku)
             }
             var homeIncludeBvidIntro by rememberSaveable {
                 mutableStateOf(danmakuStyle.showSourceBvidIntro)
@@ -1110,9 +1113,10 @@ class MainActivity : ComponentActivity() {
                         }
                         val customName = customNamesMap[item.id]
                         val isBiliVideo = item.cid > 0 && !item.usesBridge && item.netease == null && videoMode(item)
+                        val wantAnyDanmaku = homeIncludeRegularDanmaku || homeIncludeAdvancedDanmaku
                         val danmakuOverride = if (isBiliVideo) {
                             val resolved = when {
-                                !homeIncludeDanmaku -> BiliDanmakuFormat.Off
+                                !wantAnyDanmaku -> BiliDanmakuFormat.Off
                                 biliDanmakuFormat == BiliDanmakuFormat.Off -> BiliDanmakuFormat.BurnMp4
                                 else -> biliDanmakuFormat
                             }
@@ -1128,6 +1132,8 @@ class MainActivity : ComponentActivity() {
                             xDestination = item.x?.let { XDestination(xGrouped, directory) },
                             danmakuFormatOverride = danmakuOverride,
                             danmakuShowBvidIntroOverride = if (isBiliVideo) homeIncludeBvidIntro else null,
+                            danmakuIncludeRegularOverride = if (isBiliVideo) homeIncludeRegularDanmaku else null,
+                            danmakuIncludeAdvancedOverride = if (isBiliVideo) homeIncludeAdvancedDanmaku else null,
                         )
                     }
                 }
@@ -3446,9 +3452,20 @@ class MainActivity : ComponentActivity() {
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
                                         onDownloadSelected = { downloadCurrentHomeSelection() },
-                                        includeDanmaku = homeIncludeDanmaku,
+                                        biliDanmakuFormat = biliDanmakuFormat,
+                                        includeRegularDanmaku = homeIncludeRegularDanmaku,
+                                        includeAdvancedDanmaku = homeIncludeAdvancedDanmaku,
                                         includeBvidIntro = homeIncludeBvidIntro,
-                                        onIncludeDanmakuChange = { homeIncludeDanmaku = it },
+                                        onExpandDanmakuSplit = {
+                                            homeIncludeRegularDanmaku = true
+                                            homeIncludeAdvancedDanmaku = danmakuStyle.includeAdvancedDanmaku
+                                        },
+                                        onToggleRegularDanmaku = {
+                                            homeIncludeRegularDanmaku = !homeIncludeRegularDanmaku
+                                        },
+                                        onToggleAdvancedDanmaku = {
+                                            homeIncludeAdvancedDanmaku = !homeIncludeAdvancedDanmaku
+                                        },
                                         onIncludeBvidIntroChange = { homeIncludeBvidIntro = it },
                                         scrubberStyle = quickScrubberStyle,
                                         scrubberKeepOpen = quickScrubberKeepOpen,
@@ -3784,13 +3801,24 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onBiliDanmakuFormatChange = { format ->
                                         biliDanmakuFormat = format
-                                        homeIncludeDanmaku = format != BiliDanmakuFormat.Off
+                                        if (format != BiliDanmakuFormat.Off) {
+                                            homeIncludeRegularDanmaku = true
+                                            homeIncludeAdvancedDanmaku = danmakuStyle.includeAdvancedDanmaku
+                                        } else {
+                                            homeIncludeRegularDanmaku = false
+                                            homeIncludeAdvancedDanmaku = false
+                                        }
                                         prefs.edit { putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, format.setting) }
                                     },
                                     onDanmakuStyleChange = { updated ->
                                         val normalized = updated.normalized()
                                         if (normalized.showSourceBvidIntro != danmakuStyle.showSourceBvidIntro) {
                                             homeIncludeBvidIntro = normalized.showSourceBvidIntro
+                                        }
+                                        if (normalized.includeAdvancedDanmaku != danmakuStyle.includeAdvancedDanmaku &&
+                                            (homeIncludeRegularDanmaku || homeIncludeAdvancedDanmaku)
+                                        ) {
+                                            homeIncludeAdvancedDanmaku = normalized.includeAdvancedDanmaku
                                         }
                                         danmakuStyle = normalized
                                         DanmakuStyleSettings.save(prefs, normalized)

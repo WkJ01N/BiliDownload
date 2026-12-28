@@ -339,7 +339,10 @@ public sealed partial class HomePage : Page
         NavigationCacheMode = NavigationCacheMode.Enabled;
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
         guideExpanded = App.Services.Settings.HomeGuideExpanded;
-        homeIncludeDanmaku = App.Services.Settings.BiliDanmaku != BiliDanmakuFormat.Disabled;
+        var defaultDanmakuOn = App.Services.Settings.BiliDanmaku != BiliDanmakuFormat.Disabled;
+        homeIncludeRegularDanmaku = defaultDanmakuOn;
+        homeIncludeAdvancedDanmaku = defaultDanmakuOn && App.Services.Settings.EffectiveDanmakuStyle.IncludeAdvancedDanmaku;
+        danmakuSplitProgress = HomeDanmakuExpanded ? 1.0 : 0.0;
         homeIncludeBvidIntro = App.Services.Settings.EffectiveDanmakuStyle.ShowSourceBvidIntro;
         HomeFooterText.Text = PageFooters.HomeCheersText;
         ApplyGuideExpanded(animate: false);
@@ -349,13 +352,14 @@ public sealed partial class HomePage : Page
         {
             App.Services.NetworkSettingsChanged += OnNetworkSettingsChanged;
             SyncSessionRevision(); // Network preferences can change while this page is cached.
-            SyncHomeDanmakuControls();
+            SyncHomeDanmakuControls(animateSplit: false);
             RefreshTheme();
             ResumeEstimation();
         };
         Unloaded += (_, _) =>
         {
             App.Services.NetworkSettingsChanged -= OnNetworkSettingsChanged;
+            danmakuSplitTimer?.Stop();
             SuspendHome();
         };
         InitializeQuickActions();
@@ -374,7 +378,11 @@ public sealed partial class HomePage : Page
             SetSearchMode(false);
             LinkInput.Text = text;
         }
-        if (resolvedItems.Length > 0) RefreshNames();
+        if (resolvedItems.Length > 0)
+        {
+            RefreshNames();
+            if (Results.SelectedItems.Count > 0) needsEstimate = true;
+        }
         ResumeEstimation();
         UpdateClearVisibility();
         RefreshQuickActions();
@@ -926,8 +934,9 @@ public sealed partial class HomePage : Page
                 var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
                 var isBiliVideo = item.Cid > 0 && !item.UsesBridge && item.Netease == null && item.X == null && task.Audio == null;
+                var wantAnyDanmaku = HomeDanmakuExpanded;
                 BiliDanmakuFormat? danmakuOverride = isBiliVideo
-                    ? (!homeIncludeDanmaku
+                    ? (!wantAnyDanmaku
                         ? BiliDanmakuFormat.Disabled
                         : settings.BiliDanmaku == BiliDanmakuFormat.Disabled
                             ? BiliDanmakuFormat.BurnMp4
@@ -937,7 +946,9 @@ public sealed partial class HomePage : Page
                     task.Format, task.Audio, allowCompletedDuplicate: true,
                     fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null,
                     danmakuFormatOverride: danmakuOverride,
-                    danmakuShowBvidIntroOverride: isBiliVideo ? homeIncludeBvidIntro : null);
+                    danmakuShowBvidIntroOverride: isBiliVideo ? homeIncludeBvidIntro : null,
+                    danmakuIncludeRegularOverride: isBiliVideo ? homeIncludeRegularDanmaku : null,
+                    danmakuIncludeAdvancedOverride: isBiliVideo ? homeIncludeAdvancedDanmaku : null);
             }
             if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null &&
                 requestedKey == activeParsedKey && ReferenceEquals(requestedBatch, resolvedItems))
@@ -1025,7 +1036,10 @@ public sealed partial class HomePage : Page
         if (selected.Length > 0) SizeSummary.Text = "正在估算大小…";
         DownloadButton.IsEnabled = false;
         if (DownloadButtonLabel != null) DownloadButtonLabel.Text = selected.Length > 0 ? $"下载选中内容 ({selected.Length})" : "下载选中内容";
-        long total = 0; var unknown = 0; bool ready = true;
+        var summaryEntries = new List<SelectionSizeEntry>(selected.Length);
+        var configuredDanmaku = App.Services.Settings.BiliDanmaku;
+        var gpuBurnAvailable = WindowsGpuDanmakuBurner.IsAvailable;
+        bool ready = true;
         try
         {
             if (selected.Length == 0) return;
@@ -1033,11 +1047,11 @@ public sealed partial class HomePage : Page
                 await SetVideoQualityAsync(video, (QualityBox.SelectedItem as MediaVariant)?.Quality, ct);
             foreach (var row in selected)
             {
-                long? bytes;
                 if (row.Item.X is { } x && !VideoQuality(row.Item) && !AudioMode(row.Item))
                 {
-                    bytes = x.Kind == "markdown" ? System.Text.Encoding.UTF8.GetByteCount(x.Markdown ?? "") : x.Bytes;
+                    var bytes = x.Kind == "markdown" ? System.Text.Encoding.UTF8.GetByteCount(x.Markdown ?? "") : x.Bytes;
                     row.SizeText = Extension(row.Item).TrimStart('.').ToUpperInvariant() + "  " + MediaSize.Format(bytes);
+                    summaryEntries.Add(new SelectionSizeEntry(NormalBytes: bytes));
                 }
                 else if (AudioMode(row.Item))
                 {
@@ -1049,20 +1063,32 @@ public sealed partial class HomePage : Page
                         : trackIds.ContainsKey(row.Id) ? "音质：" + audio.Track.Codec : "音质：自动最高";
                     row.SizeText = row.Item.Netease != null ? row.AudioChoice + "  " + audio.Summary : audio.Summary;
                     row.FileName = NameFor(row.Item, audio.Extension, selection.NeteaseCode, audio);
-                    bytes = audio.EstimatedBytes;
+                    summaryEntries.Add(new SelectionSizeEntry(NormalBytes: audio.EstimatedBytes));
                 }
                 else
                 {
                     if (!estimates.TryGetValue(row.Id, out var variants)) { variants = await App.Services.Media.GetVariantsAsync(row.Item, ct); ct.ThrowIfCancellationRequested(); estimates[row.Id] = variants; }
                     var actual = QualityBox.SelectedItem is MediaVariant limit ? AtMost(variants, limit, row.Item) : null;
-                    row.SizeText = actual == null ? "无兼容画质，可选择音频" : actual.DisplayLabel;
+                    var burnProfile = actual == null
+                        ? DanmakuBurnProfile.None
+                        : MediaSize.ResolveBurnProfile(
+                            row.Item, configuredDanmaku, homeIncludeRegularDanmaku, homeIncludeAdvancedDanmaku);
+                    row.SizeText = actual == null
+                        ? "无兼容画质，可选择音频"
+                        : burnProfile != DanmakuBurnProfile.None ? actual.BurnDisplayLabel(burnProfile, gpuBurnAvailable) : actual.DisplayLabel;
                     row.FileName = NameFor(row.Item, Extension(row.Item), actual?.Quality);
-                    ready &= actual != null; bytes = actual?.EstimatedBytes;
+                    ready &= actual != null;
+                    summaryEntries.Add(burnProfile != DanmakuBurnProfile.None
+                        ? new SelectionSizeEntry(
+                            NormalBytes: actual!.EstimatedBytes,
+                            BurnEstimate: actual.EstimateBurn(burnProfile),
+                            BurnProfile: burnProfile,
+                            BurnUnpredictable: !gpuBurnAvailable)
+                        : new SelectionSizeEntry(NormalBytes: actual?.EstimatedBytes));
                 }
-                if (bytes is > 0) total += bytes.Value; else unknown++;
             }
             DownloadButton.IsEnabled = ready;
-            SizeSummary.Text = MediaSize.Format(total) + (unknown > 0 ? $"（另有 {unknown} 项未知）" : "");
+            SizeSummary.Text = MediaSize.FormatSelectionSummary(summaryEntries);
             SyncActiveCacheSnapshot();
         }
         catch (OperationCanceledException) { }
@@ -1094,17 +1120,108 @@ public sealed partial class HomePage : Page
         return variants.Where(v => Height(v) <= Height(limit)).MaxBy(Height);
     }
 
-    private bool homeIncludeDanmaku;
+    private bool homeIncludeRegularDanmaku;
+    private bool homeIncludeAdvancedDanmaku;
     private bool homeIncludeBvidIntro = true;
+    private bool HomeDanmakuExpanded => homeIncludeRegularDanmaku || homeIncludeAdvancedDanmaku;
+    private double danmakuSplitProgress;
+    private double danmakuSplitVelocity;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? danmakuSplitTimer;
 
-    private void SyncHomeDanmakuControls()
+    private void SyncHomeDanmakuControls(bool animateSplit = false)
     {
         if (HomeDanmakuOptionsRow == null) return;
         var hasBiliVideo = !searchMode && resolvedItems.Any(i => i.Cid > 0 && !i.UsesBridge && i.Netease == null && i.X == null && !AudioMode(i));
         UiMotion.SetVisibilityAnimated(HomeDanmakuOptionsRow, hasBiliVideo, offsetY: -4, revealMs: 180, hideMs: 120);
         if (!hasBiliVideo) return;
-        ApplyHomeToggleStyle(HomeIncludeDanmakuToggle, HomeIncludeDanmakuLabel, homeIncludeDanmaku);
+
+        var expanded = HomeDanmakuExpanded;
+        HomeIncludeDanmakuLabel.Text = expanded ? "普通弹幕" : "附带 B 站弹幕";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HomeIncludeDanmakuToggle, HomeIncludeDanmakuLabel.Text);
+        HomeIncludeBvidIntroLabel.Text = expanded ? "BV 号" : "原视频 BV 号";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HomeIncludeBvidIntroToggle, "原视频 BV 号");
+        ApplyHomeToggleStyle(HomeIncludeDanmakuToggle, HomeIncludeDanmakuLabel, expanded && homeIncludeRegularDanmaku);
+        ApplyHomeToggleStyle(HomeIncludeAdvancedToggle, HomeIncludeAdvancedLabel, expanded && homeIncludeAdvancedDanmaku);
         ApplyHomeToggleStyle(HomeIncludeBvidIntroToggle, HomeIncludeBvidIntroLabel, homeIncludeBvidIntro);
+
+        var target = expanded ? 1.0 : 0.0;
+        if (!animateSplit)
+        {
+            danmakuSplitTimer?.Stop();
+            danmakuSplitProgress = target;
+            danmakuSplitVelocity = 0.0;
+            LayoutHomeDanmakuSplitRow(danmakuSplitProgress);
+        }
+        else
+        {
+            StartDanmakuSplitAnimation();
+        }
+    }
+
+    private void StartDanmakuSplitAnimation()
+    {
+        if (danmakuSplitTimer == null)
+        {
+            danmakuSplitTimer = DispatcherQueue.CreateTimer();
+            danmakuSplitTimer.Interval = TimeSpan.FromMilliseconds(16);
+            danmakuSplitTimer.Tick += (_, _) =>
+            {
+                const double dt = 0.016;
+                const double stiffness = 340.0;
+                const double damping = 32.0;
+                var target = HomeDanmakuExpanded ? 1.0 : 0.0;
+                var force = (target - danmakuSplitProgress) * stiffness;
+                danmakuSplitVelocity = (danmakuSplitVelocity + force * dt) * Math.Max(0.0, 1.0 - damping * dt);
+                danmakuSplitProgress = Math.Clamp(danmakuSplitProgress + danmakuSplitVelocity * dt, 0.0, 1.0);
+                if (Math.Abs(target - danmakuSplitProgress) < 0.002 && Math.Abs(danmakuSplitVelocity) < 0.01)
+                {
+                    danmakuSplitProgress = target;
+                    danmakuSplitVelocity = 0.0;
+                    danmakuSplitTimer.Stop();
+                }
+                LayoutHomeDanmakuSplitRow(danmakuSplitProgress);
+            };
+        }
+        if (!danmakuSplitTimer.IsRunning) danmakuSplitTimer.Start();
+    }
+
+    private void HomeDanmakuOptionsRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        LayoutHomeDanmakuSplitRow(danmakuSplitProgress);
+    }
+
+    private void LayoutHomeDanmakuSplitRow(double t)
+    {
+        if (HomeDanmakuOptionsRow == null) return;
+        var totalW = HomeDanmakuOptionsRow.ActualWidth;
+        if (totalW <= 4) return;
+        const double gap = 8.0;
+        var clamped = Math.Clamp(t, 0.0, 1.0);
+        var wTwo = Math.Max(0.0, (totalW - gap) / 2.0);
+        var wThree = Math.Max(0.0, (totalW - 2.0 * gap) / 3.0);
+        var w1 = wTwo + (wThree - wTwo) * clamped;
+        var w3 = wTwo + (wThree - wTwo) * clamped;
+        var gap12 = gap * clamped;
+        var w2 = Math.Max(0.0, totalW - w1 - w3 - gap12 - gap);
+
+        HomeIncludeDanmakuToggle.Width = w1;
+        Canvas.SetLeft(HomeIncludeDanmakuToggle, 0);
+        Canvas.SetTop(HomeIncludeDanmakuToggle, 0);
+
+        var showAdv = clamped > 0.02 && w2 >= 2.0;
+        HomeIncludeAdvancedToggle.Visibility = showAdv ? Visibility.Visible : Visibility.Collapsed;
+        HomeIncludeAdvancedToggle.IsHitTestVisible = clamped > 0.45;
+        if (showAdv)
+        {
+            HomeIncludeAdvancedToggle.Width = w2;
+            HomeIncludeAdvancedToggle.Opacity = Math.Clamp((clamped - 0.12) / 0.88, 0.0, 1.0);
+            Canvas.SetLeft(HomeIncludeAdvancedToggle, w1 + gap12);
+            Canvas.SetTop(HomeIncludeAdvancedToggle, 0);
+        }
+
+        HomeIncludeBvidIntroToggle.Width = w3;
+        Canvas.SetLeft(HomeIncludeBvidIntroToggle, totalW - w3);
+        Canvas.SetTop(HomeIncludeBvidIntroToggle, 0);
     }
 
     private void ApplyHomeToggleStyle(Button button, TextBlock label, bool active)
@@ -1120,19 +1237,37 @@ public sealed partial class HomePage : Page
             label.Foreground = (Brush)dict[active ? "SaltAccentSoftForegroundBrush" : "RadixSecondaryTextBrush"];
         }
         label.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        button.Opacity = 1.0;
+        if (!ReferenceEquals(button, HomeIncludeAdvancedToggle))
+            button.Opacity = 1.0;
     }
 
     private void HomeIncludeDanmaku_Click(object sender, RoutedEventArgs e)
     {
-        homeIncludeDanmaku = !homeIncludeDanmaku;
-        SyncHomeDanmakuControls();
+        if (!HomeDanmakuExpanded)
+        {
+            homeIncludeRegularDanmaku = true;
+            homeIncludeAdvancedDanmaku = App.Services.Settings.EffectiveDanmakuStyle.IncludeAdvancedDanmaku;
+        }
+        else
+        {
+            homeIncludeRegularDanmaku = !homeIncludeRegularDanmaku;
+        }
+        SyncHomeDanmakuControls(animateSplit: true);
+        Estimate_Changed(this, null!);
+    }
+
+    private void HomeIncludeAdvanced_Click(object sender, RoutedEventArgs e)
+    {
+        if (!HomeDanmakuExpanded) return;
+        homeIncludeAdvancedDanmaku = !homeIncludeAdvancedDanmaku;
+        SyncHomeDanmakuControls(animateSplit: true);
+        Estimate_Changed(this, null!);
     }
 
     private void HomeIncludeBvidIntro_Click(object sender, RoutedEventArgs e)
     {
         homeIncludeBvidIntro = !homeIncludeBvidIntro;
-        SyncHomeDanmakuControls();
+        SyncHomeDanmakuControls(animateSplit: true);
     }
 
     private void Show(string text, InfoBarSeverity severity)

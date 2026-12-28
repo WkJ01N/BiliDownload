@@ -30,7 +30,15 @@ data class MediaItem(val id: String, val title: String, val partTitle: String, v
             else "https://www.bilibili.com/video/$bvid?p=$index"
 }
 @Immutable
-data class Variant(val quality: Int, val label: String, val estimatedBytes: Long? = null, val formatId: String? = null)
+data class Variant(
+    val quality: Int,
+    val label: String,
+    val estimatedBytes: Long? = null,
+    val formatId: String? = null,
+    val burnSource: BurnSizeSource? = null,
+) {
+    fun estimateBurn(profile: DanmakuBurnProfile): BurnSizeEstimate? = burnSource?.estimate(profile)
+}
 @Immutable
 data class StreamPart(val key: String, val url: String, val backups: List<String>)
 @Immutable
@@ -44,7 +52,9 @@ data class DownloadEntry(val id: String, val item: MediaItem, val quality: Int,
     val danmakuFormatOverride: String? = null,
     val danmakuShowBvidIntroOverride: Boolean? = null,
     val danmakuVideoUri: String? = null,
-    val danmakuVideoFileSizeBytes: Long? = null)
+    val danmakuVideoFileSizeBytes: Long? = null,
+    val danmakuIncludeRegularOverride: Boolean? = null,
+    val danmakuIncludeAdvancedOverride: Boolean? = null)
 enum class BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, YoutubeConnect, AudioComponent, AudioConnect, TrackChanged, XSession, XComponent, GifComponent, NeteaseSession, NeteaseVip }
 enum class SessionState { Guest, Saved, Authenticated, Expired }
 enum class LoginOutcome { Success, Canceled, Failed }

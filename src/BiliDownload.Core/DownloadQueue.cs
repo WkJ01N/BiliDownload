@@ -241,11 +241,14 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     public Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
-        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null) =>
-        EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate, danmakuFormatOverride, danmakuShowBvidIntroOverride);
+        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null,
+        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null) =>
+        EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate,
+            danmakuFormatOverride, danmakuShowBvidIntroOverride, danmakuIncludeRegularOverride, danmakuIncludeAdvancedOverride);
 
     public async Task<int> EnqueueAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
-        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null)
+        string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null,
+        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null)
     {
         using var command = EnterCommand();
         var preferences = settings?.Invoke();
@@ -269,7 +272,9 @@ public sealed class DownloadQueue : IAsyncDisposable
             var data = new DownloadTaskData(Guid.NewGuid(), item, quality, destination, CreatedAt: DateTimeOffset.UtcNow,
                 OutputFileName: fileName, FormatId: formatId, AudioOutput: output, OutputFileNameTemplate: queuedTemplate,
                 DanmakuFormatOverride: danmakuFormatOverride,
-                DanmakuShowBvidIntroOverride: danmakuShowBvidIntroOverride);
+                DanmakuShowBvidIntroOverride: danmakuShowBvidIntroOverride,
+                DanmakuIncludeRegularOverride: danmakuIncludeRegularOverride,
+                DanmakuIncludeAdvancedOverride: danmakuIncludeAdvancedOverride);
             if (await CommitAsync(async () =>
             {
                 lock (sync)
@@ -742,9 +747,12 @@ public sealed class DownloadQueue : IAsyncDisposable
                 ? item.DanmakuFormatOverride ?? downloadSettings?.BiliDanmaku ?? BiliDanmakuFormat.Disabled
                 : BiliDanmakuFormat.Disabled;
             var baseDanmakuStyle = downloadSettings?.EffectiveDanmakuStyle ?? DanmakuStyleSettings.Default;
-            var danmakuStyle = item.DanmakuShowBvidIntroOverride is { } showBvid
-                ? baseDanmakuStyle with { ShowSourceBvidIntro = showBvid }
-                : baseDanmakuStyle;
+            var danmakuStyle = baseDanmakuStyle with
+            {
+                ShowSourceBvidIntro = item.DanmakuShowBvidIntroOverride ?? baseDanmakuStyle.ShowSourceBvidIntro,
+                IncludeRegularDanmaku = item.DanmakuIncludeRegularOverride ?? baseDanmakuStyle.IncludeRegularDanmaku,
+                IncludeAdvancedDanmaku = item.DanmakuIncludeAdvancedOverride ?? baseDanmakuStyle.IncludeAdvancedDanmaku,
+            };
             var wantBvidIntroOnly = isBiliVideo && danmakuFormat == BiliDanmakuFormat.Disabled &&
                 item.DanmakuShowBvidIntroOverride == true && !string.IsNullOrWhiteSpace(item.Item.Bvid);
             var effectiveDanmakuFormat = wantBvidIntroOnly ? BiliDanmakuFormat.BurnMp4 : danmakuFormat;
@@ -946,7 +954,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 else
                 {
                     Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 96), Message = "正在拉取全片 B 站弹幕…" });
-                    var segResult = await FetchOptionalAsync(token => media.GetDanmakuCommentsAsync(item.Item, token), ct);
+                    var segResult = await FetchOptionalAsync(token => media.GetDanmakuCommentsAsync(item.Item, danmakuStyle.IncludeAdvancedDanmaku, token), ct);
                     if (segResult.Content is { Count: > 0 } segList)
                     {
                         var withIntro = DanmakuLayoutEngine.WithSourceBvidIntro(segList, item.Item.Bvid, danmakuStyle);
@@ -970,7 +978,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             if (item.Item.X == null || item.AudioOutput != null)
                 await UpdateAsync(id, revision, t => t with
                 {
-                    State = DownloadState.Merging, Progress = burnDanmaku ? 4 : 20,
+                    State = DownloadState.Merging, Progress = burnDanmaku ? 1 : 20,
                     Message = burnDanmaku ? "合并音视频准备烧录弹幕…" : item.AudioOutput == null ? "合并音视频" : "处理音频"
                 });
             if (item.AudioOutput is { } export) await AudioExporter.ExportAsync(executable, videoFiles, export, item.Item, temporary, ct, coverRequests);
@@ -982,7 +990,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 {
                     Report(id, revision, t => t with
                     {
-                        Progress = fraction is { } value ? Math.Max(t.Progress, 8 + Math.Clamp(value, 0, 1) * 88) : Math.Max(t.Progress, 8),
+                        Progress = fraction is { } value ? Math.Max(t.Progress, 2 + Math.Clamp(value, 0, 1) * 95) : Math.Max(t.Progress, 2),
                         Message = fraction is { } pct
                             ? (hardware
                                 ? $"正在 GPU 硬件烧录弹幕 ({(int)Math.Round(Math.Clamp(pct, 0, 1) * 100)}%)…"
@@ -999,7 +1007,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                     try
                     {
                         await mergeVideo(executable, videoFiles, audioFile, preMerged, ct);
-                        Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 8), Message = "正在 GPU 硬件烧录弹幕…" });
+                        Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 2), Message = "正在 GPU 硬件烧录弹幕…" });
                         burnedNatively = await danmakuMuxer.TryNativeBurnAsync(preMerged, temporary, fetchedComments, danmakuStyle, progress, ct);
                     }
                     catch (OperationCanceledException) { throw; }
@@ -1023,7 +1031,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             else if (item.Item.X == null) await mergeVideo(executable, videoFiles, audioFile, temporary, ct);
             ct.ThrowIfCancellationRequested();
             if (item.Item.X == null || item.AudioOutput != null)
-                Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 96), Message = "正在保存文件…" });
+                Report(id, revision, t => t with { Progress = Math.Max(t.Progress, burnDanmaku ? 98 : 96), Message = "正在保存文件…" });
             var filename = item.Item.Netease != null
                 ? NeteaseFileName(item, actualQuality, downloadSettings?.FileNameTemplate)
                 : item.OutputFileName ?? (item.Item.ExternalPlatform != null ? FileNaming.Render(item.Item,
@@ -1144,8 +1152,29 @@ public sealed class DownloadQueue : IAsyncDisposable
             : Task.FromResult(default(OptionalContent<string>));
         var format = item.DanmakuFormatOverride ?? preferences.BiliDanmaku;
         var externalDanmaku = !item.Item.UsesBridge && format is BiliDanmakuFormat.Xml or BiliDanmakuFormat.Ass;
+        var baseStyle = preferences.EffectiveDanmakuStyle;
+        var effectiveStyle = baseStyle with
+        {
+            ShowSourceBvidIntro = item.DanmakuShowBvidIntroOverride ?? baseStyle.ShowSourceBvidIntro,
+            IncludeRegularDanmaku = item.DanmakuIncludeRegularOverride ?? baseStyle.IncludeRegularDanmaku,
+            IncludeAdvancedDanmaku = item.DanmakuIncludeAdvancedOverride ?? baseStyle.IncludeAdvancedDanmaku,
+        };
         var danmaku = externalDanmaku
-            ? FetchOptionalAsync(token => media.GetDanmakuAsync(item.Item, format, token), ct)
+            ? FetchOptionalAsync(async token =>
+            {
+                if (format == BiliDanmakuFormat.Ass)
+                {
+                    var comments = await media.GetDanmakuCommentsAsync(item.Item, effectiveStyle.IncludeAdvancedDanmaku, token);
+                    if (comments is { Count: > 0 })
+                    {
+                        var withIntro = DanmakuLayoutEngine.WithSourceBvidIntro(comments, item.Item.Bvid, effectiveStyle);
+                        var placed = DanmakuLayoutEngine.Layout(withIntro, 1280, 720, effectiveStyle);
+                        if (placed.Count > 0)
+                            return System.Text.Encoding.UTF8.GetBytes(DanmakuLayoutEngine.ToStyledAss(placed, 1280, 720, effectiveStyle));
+                    }
+                }
+                return await media.GetDanmakuAsync(item.Item, format, token);
+            }, ct)
             : Task.FromResult(inVideoComments);
         await Task.WhenAll(subtitles, danmaku);
         return new(Subtitles: await subtitles, Danmaku: await danmaku,
@@ -1716,13 +1745,13 @@ public sealed class DownloadQueue : IAsyncDisposable
 
         var executable = ffmpeg();
         await danmakuMuxer.CheckCapabilitiesAsync(executable, BiliDanmakuFormat.BurnMp4, ct).ConfigureAwait(false);
-        if (onProgress != null) await onProgress(0.05, "正在拉取全片 B 站弹幕…").ConfigureAwait(false);
+        if (onProgress != null) await onProgress(0.01, "正在拉取全片 B 站弹幕…").ConfigureAwait(false);
 
         var baseStyle = settings?.Invoke()?.EffectiveDanmakuStyle ?? DanmakuStyleSettings.Default;
         var style = showBvidIntroOverride is { } showBvid
             ? baseStyle with { ShowSourceBvidIntro = showBvid }
             : baseStyle;
-        var rawComments = await media.GetDanmakuCommentsAsync(task.Item, ct).ConfigureAwait(false) ?? [];
+        var rawComments = await media.GetDanmakuCommentsAsync(task.Item, style.IncludeAdvancedDanmaku, ct).ConfigureAwait(false) ?? [];
         var comments = DanmakuLayoutEngine.WithSourceBvidIntro(rawComments, task.Item.Bvid, style);
         if (comments.Count == 0)
             throw new BiliException("未能获取到该视频的弹幕。");
@@ -1750,12 +1779,15 @@ public sealed class DownloadQueue : IAsyncDisposable
             Func<double?, bool, Task> burnProgress = async (frac, hw) =>
             {
                 if (onProgress == null) return;
-                var p = frac is { } v ? 0.10 + Math.Clamp(v, 0, 1) * 0.86 : 0.10;
+                var clamped = frac is { } v ? Math.Clamp(v, 0, 1) : 0.0;
+                var p = 0.02 + clamped * 0.96;
+                var burnPct = (int)Math.Round(clamped * 100);
                 var msg = hw
-                    ? $"正在 GPU 硬件烧录弹幕 ({(int)Math.Round(p * 100)}%)…"
-                    : $"正在烧录弹幕 ({(int)Math.Round(p * 100)}%)…";
+                    ? $"正在 GPU 硬件烧录弹幕 ({burnPct}%)…"
+                    : $"正在烧录弹幕 ({burnPct}%)…";
                 await onProgress(p, msg).ConfigureAwait(false);
             };
+            if (onProgress != null) await onProgress(0.02, "正在准备 GPU 硬件烧录弹幕…").ConfigureAwait(false);
 
             var burnedNatively = false;
             if (danmakuMuxer.HasNativeGpuBurn)
@@ -1779,7 +1811,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                 await danmakuMuxer.MuxAsync(executable, BiliDanmakuFormat.BurnMp4, [task.FilePath], null, assBytes, work, staging, burnProgress, ct).ConfigureAwait(false);
             }
 
-            if (onProgress != null) await onProgress(0.97, overwriteOriginal ? "正在覆盖原视频…" : "正在保存带弹幕视频…").ConfigureAwait(false);
+            if (onProgress != null) await onProgress(0.98, overwriteOriginal ? "正在覆盖原视频…" : "正在保存带弹幕视频…").ConfigureAwait(false);
             if (overwriteOriginal)
             {
                 var siblingTmp = Path.Combine(dir, $".{stem}.danmaku-{Guid.NewGuid():N}.tmp");

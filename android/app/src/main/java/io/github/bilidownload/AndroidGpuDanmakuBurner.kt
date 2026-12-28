@@ -1,6 +1,7 @@
 package io.github.bilidownload
 
 import android.graphics.Bitmap
+import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -12,10 +13,12 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import kotlin.math.abs
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -147,9 +150,7 @@ internal object AndroidGpuDanmakuBurner {
             val displayHeight = ((if (swapAxes) rawWidth else rawHeight) / 2) * 2
             if (displayWidth <= 0 || displayHeight <= 0) throw BiliException("视频分辨率无效。")
 
-            val durationUs = if (srcVideoFmt.containsKey(MediaFormat.KEY_DURATION)) {
-                srcVideoFmt.getLong(MediaFormat.KEY_DURATION)
-            } else 0L
+            val durationUs = resolveDurationUs(inputMp4, srcVideoFmt, audioFormat)
             val frameRate = when {
                 srcVideoFmt.containsKey(MediaFormat.KEY_FRAME_RATE) ->
                     runCatching { srcVideoFmt.getInteger(MediaFormat.KEY_FRAME_RATE) }
@@ -170,17 +171,19 @@ internal object AndroidGpuDanmakuBurner {
                 containerAudioBitrateBps = containerAudioBitrate,
                 hasAudio = audioTrackIndex >= 0,
             )
+            // Pre-layout all danmaku in exact display coordinates
+            val placed = DanmakuLayoutEngine.layout(comments, displayWidth, displayHeight, style)
+            if (placed.isEmpty()) throw BiliException("没有可渲染的弹幕内容。")
+
+            val burnProfile = detectBurnProfile(placed)
             val targetBitrate = computeTargetBitrate(
                 width = displayWidth,
                 height = displayHeight,
                 fps = frameRate,
                 sourceVideoBitrateBps = measuredSourceVideoBitrate,
                 sourceMime = srcVideoMime,
+                profile = burnProfile,
             )
-
-            // Pre-layout all danmaku in exact display coordinates
-            val placed = DanmakuLayoutEngine.layout(comments, displayWidth, displayHeight, style)
-            if (placed.isEmpty()) throw BiliException("没有可渲染的弹幕内容。")
 
             // Setup hardware H.264 encoder (prefer High Profile + VBR + 3s GOP for crisp danmaku at compact size)
             fun buildEncFormat(preferHighProfile: Boolean): MediaFormat =
@@ -265,6 +268,7 @@ internal object AndroidGpuDanmakuBurner {
             val frameScratchPath = Path()
             val frameScratchMatrix = GraphicsMatrix()
             val frameFontMetrics = Paint.FontMetrics()
+            val frameCamera = Camera()
 
             val outMuxer = MediaMuxer(outputMp4.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = outMuxer
@@ -286,8 +290,12 @@ internal object AndroidGpuDanmakuBurner {
             var decoderDone = false
             var encoderDone = false
             var lastProgressMs = 0L
+            var firstPtsUs = -1L
             var cursor = 0
-            val activeBuffer = ArrayList<PlacedDanmaku>(64)
+            val activeBuffer = ArrayList<Pair<Int, PlacedDanmaku>>(64)
+            val basPathCache = HashMap<Int, Pair<Path, Int>>()
+            val basEvictKeys = ArrayList<Int>(16)
+            onProgress(0f)
 
             fun drainEncoder(endOfStream: Boolean) {
                 if (endOfStream) enc.signalEndOfInputStream()
@@ -381,8 +389,15 @@ internal object AndroidGpuDanmakuBurner {
                             var i = cursor
                             while (i < placed.size && placed[i].startMs <= ptsMs) {
                                 val item = placed[i]
-                                if (item.endMs > ptsMs) activeBuffer += item
+                                if (item.endMs > ptsMs) activeBuffer += i to item
                                 i++
+                            }
+                            if (basPathCache.isNotEmpty()) {
+                                basEvictKeys.clear()
+                                for ((k, v) in basPathCache) {
+                                    if (v.second <= ptsMs) basEvictKeys += k
+                                }
+                                for (k in basEvictKeys) basPathCache.remove(k)
                             }
 
                             gl.drawVideoFrame(mvpMatrix, stMatrix)
@@ -392,6 +407,8 @@ internal object AndroidGpuDanmakuBurner {
                                     active = activeBuffer,
                                     ptsMs = ptsMs,
                                     scale = overlayScale,
+                                    displayWidth = displayWidth,
+                                    displayHeight = displayHeight,
                                     strokePaint = strokePaint,
                                     fillPaint = fillPaint,
                                     boldTypeface = boldTypeface,
@@ -399,16 +416,20 @@ internal object AndroidGpuDanmakuBurner {
                                     scratchPath = frameScratchPath,
                                     scratchMatrix = frameScratchMatrix,
                                     fontMetrics = frameFontMetrics,
+                                    camera = frameCamera,
+                                    basPathCache = basPathCache,
                                 )
                                 gl.uploadAndDrawOverlay(bmp, identityMatrix)
                             }
                             gl.swapBuffers(decInfo.presentationTimeUs * 1000L)
 
                             if (durationUs > 0L) {
+                                if (firstPtsUs < 0L) firstPtsUs = decInfo.presentationTimeUs
                                 val now = SystemClock.elapsedRealtime()
-                                if (now - lastProgressMs >= 160L) {
+                                if (now - lastProgressMs >= 100L) {
                                     lastProgressMs = now
-                                    onProgress((decInfo.presentationTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.98f))
+                                    val relUs = (decInfo.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)
+                                    onProgress((relUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.99f))
                                 }
                             }
                         }
@@ -511,22 +532,43 @@ internal object AndroidGpuDanmakuBurner {
         scratchPath: Path = Path(),
         scratchMatrix: GraphicsMatrix = GraphicsMatrix(),
         fontMetrics: Paint.FontMetrics = Paint.FontMetrics(),
+        opacityOverride: Float = item.opacity,
+        camera: Camera? = null,
     ) {
-        val alphaInt = (item.opacity * 255f).roundToInt().coerceIn(0, 255)
+        val alphaInt = (opacityOverride.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        if (alphaInt <= 1) return
         val typeface = if (item.bold) boldTypeface else normalTypeface
+        val effectiveOutline = if (item.hasOutline) outlinePx else 0f
         strokePaint.typeface = typeface
         strokePaint.textSize = fontPx
-        strokePaint.strokeWidth = max(1.4f, outlinePx * 2f)
+        strokePaint.strokeWidth = max(1.4f, effectiveOutline * 2f)
         strokePaint.color = Color.argb((alphaInt * 0.92f).roundToInt().coerceIn(0, 255), 0, 0, 0)
 
-        var textX = x
-        if (item.isHighLike) {
+        val hasAdvancedTransform = item.isAdvanced && (abs(item.rotateZDeg) > 0.01f || abs(item.rotateYDeg) > 0.01f)
+        if (hasAdvancedTransform) {
+            canvas.save()
+            canvas.translate(x, topY)
+            if (abs(item.rotateZDeg) > 0.01f) {
+                canvas.rotate(item.rotateZDeg)
+            }
+            if (abs(item.rotateYDeg) > 0.01f && camera != null) {
+                camera.save()
+                camera.rotateY(item.rotateYDeg)
+                camera.applyToCanvas(canvas)
+                camera.restore()
+            }
+        }
+        val drawX = if (hasAdvancedTransform) 0f else x
+        val drawY = if (hasAdvancedTransform) 0f else topY
+
+        var textX = drawX
+        if (!item.isAdvanced && item.isHighLike) {
             val iconSize = fontPx * 0.92f
             val iconScale = iconSize / 24f
-            val iconTop = topY + fontPx * 0.08f
+            val iconTop = drawY + fontPx * 0.08f
             scratchMatrix.reset()
             scratchMatrix.setScale(iconScale, iconScale)
-            scratchMatrix.postTranslate(x, iconTop)
+            scratchMatrix.postTranslate(drawX, iconTop)
             thumbsUpBasePath.transform(scratchMatrix, scratchPath)
 
             fillPaint.shader = null
@@ -538,7 +580,7 @@ internal object AndroidGpuDanmakuBurner {
             )
             canvas.drawPath(scratchPath, strokePaint)
             canvas.drawPath(scratchPath, fillPaint)
-            textX = x + DanmakuLayoutEngine.highLikeIconAdvancePx(fontPx)
+            textX = drawX + DanmakuLayoutEngine.highLikeIconAdvancePx(fontPx)
         }
 
         fillPaint.typeface = typeface
@@ -584,17 +626,131 @@ internal object AndroidGpuDanmakuBurner {
         }
 
         fillPaint.getFontMetrics(fontMetrics)
-        val baselineY = topY - fontMetrics.top
-        canvas.drawText(item.text, textX, baselineY, strokePaint)
-        canvas.drawText(item.text, textX, baselineY, fillPaint)
+        val baseLineY = drawY - fontMetrics.top
+        if (item.isAdvanced && item.text.indexOf('\n') >= 0) {
+            val lineStep = fontPx * 1.22f
+            val lines = item.text.split('\n')
+            for (idx in lines.indices) {
+                val line = lines[idx]
+                val ly = baseLineY + idx * lineStep
+                if (effectiveOutline > 0.01f) canvas.drawText(line, textX, ly, strokePaint)
+                canvas.drawText(line, textX, ly, fillPaint)
+            }
+        } else {
+            if (effectiveOutline > 0.01f) canvas.drawText(item.text, textX, baseLineY, strokePaint)
+            canvas.drawText(item.text, textX, baseLineY, fillPaint)
+        }
         fillPaint.shader = null
+        if (hasAdvancedTransform) {
+            canvas.restore()
+        }
+    }
+
+    private fun buildAndroidPath(svgPathData: String): Path? {
+        val segs = SvgPathParser.parse(svgPathData)
+        if (segs.isEmpty()) return null
+        val path = Path().apply { fillType = Path.FillType.WINDING }
+        for (s in segs) {
+            when (s.command) {
+                SvgPathParser.CMD_MOVE -> path.moveTo(s.x1, s.y1)
+                SvgPathParser.CMD_LINE -> path.lineTo(s.x1, s.y1)
+                SvgPathParser.CMD_CUBIC -> path.cubicTo(s.x1, s.y1, s.x2, s.y2, s.x3, s.y3)
+                SvgPathParser.CMD_QUAD -> path.quadTo(s.x1, s.y1, s.x2, s.y2)
+                SvgPathParser.CMD_CLOSE -> path.close()
+            }
+        }
+        return path
+    }
+
+    private fun drawBasPathItem(
+        canvas: Canvas,
+        placedIdx: Int,
+        item: PlacedDanmaku,
+        ptsMs: Int,
+        scale: Float,
+        displayWidth: Int,
+        displayHeight: Int,
+        strokePaint: Paint,
+        fillPaint: Paint,
+        camera: Camera,
+        basPathCache: MutableMap<Int, Pair<Path, Int>>,
+    ) {
+        val bp = item.basPath ?: return
+        val st = item.sampleBasState(ptsMs)
+        if (st.alpha <= 0.005f) return
+        val path = basPathCache[placedIdx]?.first ?: buildAndroidPath(bp.svgPathData)?.also {
+            basPathCache[placedIdx] = it to item.endMs
+        } ?: return
+
+        val w = displayWidth.toFloat()
+        val h = displayHeight.toFloat()
+        var renderW = if (bp.widthValue > 0f) {
+            if (bp.widthPercent) bp.widthValue * w else bp.widthValue * (w / 1280f)
+        } else 0f
+        var renderH = if (bp.heightValue > 0f) {
+            if (bp.heightPercent) bp.heightValue * h else bp.heightValue * (h / 720f)
+        } else 0f
+        val vbScaleX: Float
+        val vbScaleY: Float
+        if (bp.viewBoxWidth > 0f && bp.viewBoxHeight > 0f) {
+            if (renderW > 0f && renderH <= 0f) renderH = renderW * (bp.viewBoxHeight / bp.viewBoxWidth)
+            else if (renderH > 0f && renderW <= 0f) renderW = renderH * (bp.viewBoxWidth / bp.viewBoxHeight)
+            else if (renderW <= 0f && renderH <= 0f) { renderW = w; renderH = h }
+            vbScaleX = renderW / bp.viewBoxWidth
+            vbScaleY = renderH / bp.viewBoxHeight
+        } else {
+            vbScaleX = w / 1280f
+            vbScaleY = h / 720f
+        }
+
+        canvas.save()
+        canvas.translate(st.x * scale, st.y * scale)
+        if (abs(st.rotateZDeg) > 0.01f) canvas.rotate(st.rotateZDeg)
+        if (abs(st.rotateYDeg) > 0.01f) {
+            camera.save()
+            camera.rotateY(st.rotateYDeg)
+            camera.applyToCanvas(canvas)
+            camera.restore()
+        }
+        val sx = vbScaleX * st.scale * scale
+        val sy = vbScaleY * st.scale * scale
+        canvas.scale(sx, sy)
+        if (bp.viewBoxX != 0f || bp.viewBoxY != 0f) {
+            canvas.translate(-bp.viewBoxX, -bp.viewBoxY)
+        }
+        val fillAlphaInt = ((st.alpha * bp.fillAlpha).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        if (fillAlphaInt > 1) {
+            fillPaint.shader = null
+            fillPaint.color = Color.argb(
+                fillAlphaInt,
+                (bp.fillColorRgb ushr 16) and 0xFF,
+                (bp.fillColorRgb ushr 8) and 0xFF,
+                bp.fillColorRgb and 0xFF,
+            )
+            canvas.drawPath(path, fillPaint)
+        }
+        val strokeAlphaInt = ((st.alpha * bp.borderAlpha).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        if (bp.borderWidth > 0.01f && strokeAlphaInt > 1) {
+            val avgScale = max(0.001f, (abs(sx) + abs(sy)) * 0.5f)
+            strokePaint.strokeWidth = (bp.borderWidth * scale) / avgScale
+            strokePaint.color = Color.argb(
+                strokeAlphaInt,
+                (bp.borderColorRgb ushr 16) and 0xFF,
+                (bp.borderColorRgb ushr 8) and 0xFF,
+                bp.borderColorRgb and 0xFF,
+            )
+            canvas.drawPath(path, strokePaint)
+        }
+        canvas.restore()
     }
 
     private fun drawDanmakuOverlay(
         canvas: Canvas,
-        active: List<PlacedDanmaku>,
+        active: List<Pair<Int, PlacedDanmaku>>,
         ptsMs: Int,
         scale: Float,
+        displayWidth: Int,
+        displayHeight: Int,
         strokePaint: Paint,
         fillPaint: Paint,
         boldTypeface: Typeface,
@@ -602,14 +758,57 @@ internal object AndroidGpuDanmakuBurner {
         scratchPath: Path,
         scratchMatrix: GraphicsMatrix,
         fontMetrics: Paint.FontMetrics,
+        camera: Camera,
+        basPathCache: MutableMap<Int, Pair<Path, Int>>,
     ) {
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        for (item in active) {
+        for ((placedIdx, item) in active) {
+            if (item.basPath != null) {
+                drawBasPathItem(
+                    canvas = canvas,
+                    placedIdx = placedIdx,
+                    item = item,
+                    ptsMs = ptsMs,
+                    scale = scale,
+                    displayWidth = displayWidth,
+                    displayHeight = displayHeight,
+                    strokePaint = strokePaint,
+                    fillPaint = fillPaint,
+                    camera = camera,
+                    basPathCache = basPathCache,
+                )
+                continue
+            }
+            if (item.basText != null) {
+                val st = item.sampleBasState(ptsMs)
+                if (st.alpha <= 0.005f) continue
+                drawDanmakuItem(
+                    canvas = canvas,
+                    item = item.copy(rotateZDeg = st.rotateZDeg, rotateYDeg = st.rotateYDeg),
+                    x = st.x * scale,
+                    topY = st.y * scale,
+                    fontPx = item.fontPx * st.scale * scale,
+                    outlinePx = item.outlinePx * scale,
+                    strokePaint = strokePaint,
+                    fillPaint = fillPaint,
+                    boldTypeface = boldTypeface,
+                    normalTypeface = normalTypeface,
+                    scratchPath = scratchPath,
+                    scratchMatrix = scratchMatrix,
+                    fontMetrics = fontMetrics,
+                    opacityOverride = st.alpha,
+                    camera = camera,
+                )
+                continue
+            }
+            val op = item.currentOpacity(ptsMs)
+            if (op <= 0.005f) continue
+            val (px, py) = item.currentPosition(ptsMs)
             drawDanmakuItem(
                 canvas = canvas,
                 item = item,
-                x = item.currentX(ptsMs) * scale,
-                topY = item.topY * scale,
+                x = px * scale,
+                topY = py * scale,
                 fontPx = item.fontPx * scale,
                 outlinePx = item.outlinePx * scale,
                 strokePaint = strokePaint,
@@ -619,7 +818,30 @@ internal object AndroidGpuDanmakuBurner {
                 scratchPath = scratchPath,
                 scratchMatrix = scratchMatrix,
                 fontMetrics = fontMetrics,
+                opacityOverride = op,
+                camera = camera,
             )
+        }
+    }
+
+    private fun resolveDurationUs(inputMp4: File, videoFormat: MediaFormat, audioFormat: MediaFormat?): Long {
+        if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
+            val v = runCatching { videoFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+            if (v > 0L) return v
+        }
+        if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+            val a = runCatching { audioFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+            if (a > 0L) return a
+        }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(inputMp4.path)
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (ms > 0L) ms * 1000L else 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -643,12 +865,33 @@ internal object AndroidGpuDanmakuBurner {
         return (totalBps - audioBps).coerceAtLeast(0L)
     }
 
+    internal fun detectBurnProfile(placed: List<PlacedDanmaku>): DanmakuBurnProfile {
+        if (placed.isEmpty()) return DanmakuBurnProfile.None
+        var hasRegular = false
+        var hasAdvanced = false
+        for (item in placed) {
+            if (item.isAdvanced || item.isBas) {
+                hasAdvanced = true
+            } else if (!(item.startMs == 0 && item.isFixed && item.text.startsWith("原视频："))) {
+                hasRegular = true
+            }
+            if (hasRegular && hasAdvanced) return DanmakuBurnProfile.RegularAndAdvanced
+        }
+        return when {
+            hasRegular && hasAdvanced -> DanmakuBurnProfile.RegularAndAdvanced
+            hasRegular -> DanmakuBurnProfile.RegularOnly
+            hasAdvanced -> DanmakuBurnProfile.AdvancedOnly
+            else -> DanmakuBurnProfile.BvidIntroOnly
+        }
+    }
+
     internal fun computeTargetBitrate(
         width: Int,
         height: Int,
         fps: Int,
         sourceVideoBitrateBps: Long,
         sourceMime: String? = null,
+        profile: DanmakuBurnProfile = DanmakuBurnProfile.RegularOnly,
     ): Int {
         val safeW = width.coerceAtLeast(16).toDouble()
         val safeH = height.coerceAtLeast(16).toDouble()
@@ -656,16 +899,55 @@ internal object AndroidGpuDanmakuBurner {
         // Sublinear FPS scaling: 60fps needs ~1.41x of 30fps, not 2.0x.
         val fpsScale = sqrt(safeFps / 30.0)
         val refBps = (safeW * safeH * 30.0 * fpsScale * 0.055).roundToLong()
-        val minBps = (refBps * 0.35).roundToLong().coerceIn(500_000L, 3_500_000L)
-        val maxBps = (refBps * 2.20).roundToLong().coerceIn(3_000_000L, 22_000_000L)
+        val minRatio: Double
+        val minLow: Long
+        val minHigh: Long
+        val maxRatio: Double
+        val maxHigh: Long
+        val fallbackScale: Double
+        when (profile) {
+            DanmakuBurnProfile.BvidIntroOnly -> {
+                minRatio = 0.16; minLow = 250_000L; minHigh = 1_600_000L
+                maxRatio = 2.00; maxHigh = 20_000_000L; fallbackScale = 0.85
+            }
+            DanmakuBurnProfile.AdvancedOnly -> {
+                minRatio = 0.28; minLow = 400_000L; minHigh = 2_800_000L
+                maxRatio = 2.15; maxHigh = 22_000_000L; fallbackScale = 0.96
+            }
+            DanmakuBurnProfile.RegularAndAdvanced -> {
+                minRatio = 0.40; minLow = 600_000L; minHigh = 4_000_000L
+                maxRatio = 2.35; maxHigh = 24_000_000L; fallbackScale = 1.06
+            }
+            else -> {
+                minRatio = 0.35; minLow = 500_000L; minHigh = 3_500_000L
+                maxRatio = 2.20; maxHigh = 22_000_000L; fallbackScale = 1.00
+            }
+        }
+        val minBps = (refBps * minRatio).roundToLong().coerceIn(minLow, minHigh)
+        val maxBps = (refBps * maxRatio).roundToLong().coerceIn(3_000_000L, maxHigh)
         if (sourceVideoBitrateBps <= 0L) {
-            return refBps.coerceIn(minBps, maxBps).toInt()
+            return (refBps * fallbackScale).roundToLong().coerceIn(minBps, maxBps).toInt()
         }
         val mime = sourceMime?.lowercase().orEmpty()
         val codecFactor = when {
-            mime.contains("hevc") || mime.contains("h265") -> 1.18
-            mime.contains("av01") || mime.contains("av1") || mime.contains("vp9") -> 1.22
-            else -> 1.05
+            mime.contains("hevc") || mime.contains("h265") -> when (profile) {
+                DanmakuBurnProfile.BvidIntroOnly -> 1.12
+                DanmakuBurnProfile.AdvancedOnly -> 1.16
+                DanmakuBurnProfile.RegularAndAdvanced -> 1.24
+                else -> 1.18
+            }
+            mime.contains("av01") || mime.contains("av1") || mime.contains("vp9") -> when (profile) {
+                DanmakuBurnProfile.BvidIntroOnly -> 1.16
+                DanmakuBurnProfile.AdvancedOnly -> 1.20
+                DanmakuBurnProfile.RegularAndAdvanced -> 1.28
+                else -> 1.22
+            }
+            else -> when (profile) {
+                DanmakuBurnProfile.BvidIntroOnly -> 1.00
+                DanmakuBurnProfile.AdvancedOnly -> 1.03
+                DanmakuBurnProfile.RegularAndAdvanced -> 1.10
+                else -> 1.05
+            }
         }
         return (sourceVideoBitrateBps.toDouble() * codecFactor).roundToLong()
             .coerceIn(minBps, maxBps)

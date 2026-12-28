@@ -549,6 +549,7 @@ public sealed partial class SettingsPage : Page
         DanmakuBoldCheck.IsChecked = n.Bold;
         DanmakuMergeDupCheck.IsChecked = n.MergeDuplicates;
         DanmakuBvidIntroCheck.IsChecked = n.ShowSourceBvidIntro;
+        DanmakuAdvancedCheck.IsChecked = n.IncludeAdvancedDanmaku;
         DanmakuAreaBox.SelectedValue = n.DisplayAreaRatio switch
         {
             <= 0.37f => "0.25",
@@ -571,7 +572,8 @@ public sealed partial class SettingsPage : Page
             Bold: DanmakuBoldCheck.IsChecked != false,
             MergeDuplicates: DanmakuMergeDupCheck.IsChecked != false,
             MinWeight: (int)Math.Round(DanmakuWeightSlider.Value),
-            ShowSourceBvidIntro: DanmakuBvidIntroCheck.IsChecked != false).Normalize();
+            ShowSourceBvidIntro: DanmakuBvidIntroCheck.IsChecked != false,
+            IncludeAdvancedDanmaku: DanmakuAdvancedCheck.IsChecked != false).Normalize();
     }
 
     private CancellationTokenSource? sliderAnimCts;
@@ -616,22 +618,38 @@ public sealed partial class SettingsPage : Page
             });
         }
         var samples = DanmakuLayoutEngine.SamplePreviewComments();
-        var previewSource = DanmakuLayoutEngine.WithSourceBvidIntro(samples, DanmakuLayoutEngine.SamplePreviewBvid, style);
+        var withIntro = DanmakuLayoutEngine.WithSourceBvidIntro(samples, DanmakuLayoutEngine.SamplePreviewBvid, style);
+        var previewSource = DanmakuLayoutEngine.WithSampleAdvancedPreview(withIntro, style);
         var placed = DanmakuLayoutEngine.Layout(previewSource, 1920, 1080, style);
-        var basePlacedCount = placed.Count(p => p.Text != $"原视频：{DanmakuLayoutEngine.SamplePreviewBvid}");
+        var basePlacedCount = placed.Count(p => !p.IsAdvanced && p.Text != $"原视频：{DanmakuLayoutEngine.SamplePreviewBvid}");
         if (DanmakuPreviewCountText != null)
-            DanmakuPreviewCountText.Text = $"实时预览 16:9  {basePlacedCount}/{samples.Count} 条";
+            DanmakuPreviewCountText.Text = style.IncludeAdvancedDanmaku
+                ? $"实时预览 16:9  {basePlacedCount}/{samples.Count} 条 + 高级"
+                : $"实时预览 16:9  {basePlacedCount}/{samples.Count} 条";
         const double scaleX = cw / 1920.0;
         const double scaleY = ch / 1080.0;
         var scale = Math.Min(scaleX, scaleY);
         foreach (var item in placed)
         {
-            var x = item.IsFixed
-                ? item.StartX * scaleX
-                : ((item.CurrentX(2600) + 1920f) % 1920f - item.WidthPx * 0.25f) * scaleX;
-            var y = item.TopY * scaleY;
+            double x;
+            double y;
+            if (item.IsAdvanced)
+            {
+                var (px, py) = item.CurrentPosition(2600);
+                x = px * scaleX;
+                y = py * scaleY;
+            }
+            else
+            {
+                x = item.IsFixed
+                    ? item.StartX * scaleX
+                    : ((item.CurrentX(2600) + 1920f) % 1920f - item.WidthPx * 0.25f) * scaleX;
+                y = item.TopY * scaleY;
+            }
             var fs = Math.Max(5.0, item.FontPx * scale);
-            var a = (byte)Math.Clamp((int)Math.Round(item.Opacity * 255), 0, 255);
+            var effectiveOpacity = item.CurrentOpacity(2600);
+            if (effectiveOpacity <= 0.005f) continue;
+            var a = (byte)Math.Clamp((int)Math.Round(effectiveOpacity * 255), 0, 255);
             var textX = x;
 
             if (item.IsHighLike)
@@ -676,16 +694,23 @@ public sealed partial class SettingsPage : Page
                 mainBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(a, r, g, b));
             }
 
-            var shadowBlock = new TextBlock
+            var rotate = item.IsAdvanced && MathF.Abs(item.RotateZDeg) > 0.01f
+                ? new RotateTransform { Angle = item.RotateZDeg }
+                : null;
+            if (!item.IsAdvanced || item.HasOutline)
             {
-                Text = item.Text,
-                FontSize = fs,
-                FontWeight = item.Bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
-                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(a * 0.9), 0, 0, 0)),
-            };
-            Canvas.SetLeft(shadowBlock, textX + Math.Max(1.0, item.OutlinePx * 0.6));
-            Canvas.SetTop(shadowBlock, y + Math.Max(1.0, item.OutlinePx * 0.6));
-            DanmakuPreviewCanvas.Children.Add(shadowBlock);
+                var shadowBlock = new TextBlock
+                {
+                    Text = item.Text,
+                    FontSize = fs,
+                    FontWeight = item.Bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
+                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(a * 0.9), 0, 0, 0)),
+                    RenderTransform = rotate == null ? null : new RotateTransform { Angle = item.RotateZDeg },
+                };
+                Canvas.SetLeft(shadowBlock, textX + Math.Max(1.0, item.OutlinePx * 0.6));
+                Canvas.SetTop(shadowBlock, y + Math.Max(1.0, item.OutlinePx * 0.6));
+                DanmakuPreviewCanvas.Children.Add(shadowBlock);
+            }
 
             var mainBlock = new TextBlock
             {
@@ -693,6 +718,7 @@ public sealed partial class SettingsPage : Page
                 FontSize = fs,
                 FontWeight = item.Bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
                 Foreground = mainBrush,
+                RenderTransform = rotate,
             };
             Canvas.SetLeft(mainBlock, textX);
             Canvas.SetTop(mainBlock, y);

@@ -404,6 +404,299 @@ public sealed class BiliDanmakuTests
         }
     }
 
+    [Fact]
+    public void Mode7AdvancedDanmakuParsesProtobufSpecialDmsXmlMotionAndAss()
+    {
+        // 1) DmWebViewReply field 6 (specialDms)
+        var specialUrl = "https://i0.hdslb.com/bfs/dm/special-sample.so";
+        var urlBytes = Encoding.UTF8.GetBytes(specialUrl);
+        byte[] viewReply = [0x08, 0x00, 0x22, 0x02, 0x10, 0x03, 0x32, (byte)urlBytes.Length, .. urlBytes];
+        var meta = DanmakuProtobuf.ParseViewReply(viewReply);
+        Assert.Equal(0, meta.State);
+        Assert.Equal(3, meta.TotalSegments);
+        Assert.Equal(specialUrl, Assert.Single(meta.SpecialDms!));
+
+        // 2) Mode 7 DanmakuElem with normalized coords, fade, rotateZ/Y, move delay, outline=false, font, SVG path, literal newline
+        var jsonPayload = "[\"0.1\",\"0.2\",\"1-0\",4.0,\"第一行\n第二行\",-15,30,\"0.8\",\"0.6\",2000,500,false,\"SimHei\",false,\"M0.1,0.2L0.5,0.2L0.5,0.6\"]";
+        var contentBytes = Encoding.UTF8.GetBytes(jsonPayload);
+        static byte[] Varint(int v)
+        {
+            var buf = new List<byte>();
+            var u = (uint)v;
+            while (u >= 0x80) { buf.Add((byte)((u & 0x7F) | 0x80)); u >>= 7; }
+            buf.Add((byte)u);
+            return [.. buf];
+        }
+        byte[] elem =
+        [
+            0x08, 0xE7, 0x07, // id = 999
+            0x10, 0xE8, 0x07, // progress = 1000ms
+            0x18, 0x07,       // mode = 7 (Advanced)
+            0x20, 40,         // fontsize = 40
+            0x28, 0xFF, 0x99, 0x99, 0x03, // rgb
+            0x3A, .. Varint(contentBytes.Length), .. contentBytes,
+            0x48, 0,          // weight = 0 (must NOT be dropped by MinWeight!)
+        ];
+        byte[] segReply = [0x0A, .. Varint(elem.Length), .. elem];
+        var parsed = Assert.Single(DanmakuProtobuf.ParseSegReply(segReply));
+        Assert.Equal(DanmakuMotion.Advanced, parsed.Motion);
+        Assert.Equal("第一行\n第二行", parsed.Text);
+        Assert.NotNull(parsed.Advanced);
+        Assert.True(parsed.Advanced!.NormalizedCoords);
+        Assert.Equal(-15f, parsed.Advanced.RotateZDeg, 2);
+        Assert.Equal(30f, parsed.Advanced.RotateYDeg, 2);
+        Assert.False(parsed.Advanced.HasOutline);
+        Assert.Equal("SimHei", parsed.Advanced.FontFamily);
+        Assert.Equal(3, parsed.Advanced.PathPoints!.Count);
+
+        // 3) Toggle OFF excludes advanced danmaku completely
+        var offPlaced = DanmakuLayoutEngine.Layout([parsed], 1920, 1080, new DanmakuStyleSettings(IncludeAdvancedDanmaku: false));
+        Assert.Empty(offPlaced);
+
+        // 4) Toggle ON lays out advanced danmaku even with MinWeight=10, and interpolates path & opacity
+        var onStyle = new DanmakuStyleSettings(Opacity: 0.8f, MinWeight: 10, IncludeAdvancedDanmaku: true);
+        var placed = Assert.Single(DanmakuLayoutEngine.Layout([parsed], 1000, 1000, onStyle));
+        Assert.True(placed.IsAdvanced);
+        Assert.Equal(1000, placed.StartMs);
+        Assert.Equal(5000, placed.EndMs);
+        // Before move delay (1000 + 500 = 1500ms) -> stays at start (100, 200)
+        var (xBefore, yBefore) = placed.CurrentPosition(1200);
+        Assert.Equal(100f, xBefore, 1);
+        Assert.Equal(200f, yBefore, 1);
+        // Halfway through 2000ms move (1500 + 1000 = 2500ms) along equal-length L-path -> corner (500, 200)
+        var (xMid, yMid) = placed.CurrentPosition(2500);
+        Assert.Equal(500f, xMid, 1);
+        Assert.Equal(200f, yMid, 1);
+        // Opacity fades from 0.8 to 0 over 4000ms -> 0.4 at 3000ms
+        Assert.Equal(0.4f, placed.CurrentOpacity(3000), 2);
+
+        // 5) ASS export emits layer 2, \frz, \fry, \bord0, \fnSimHei, \N, and multi-segment \move
+        var ass = DanmakuLayoutEngine.ToStyledAss([placed], 1000, 1000, onStyle);
+        Assert.Contains("Dialogue: 2,", ass);
+        Assert.Contains("\\frz15", ass);
+        Assert.Contains("\\fry-30", ass);
+        Assert.Contains("\\bord0", ass);
+        Assert.Contains("\\fnSimHei", ass);
+        Assert.Contains("第一行\\N第二行", ass);
+        Assert.Contains("\\move(100,200,500,200)", ass);
+        Assert.Contains("\\move(500,200,500,600)", ass);
+
+        // 6) XML Mode 7 fallback parsing
+        var xml = "<i><d p=\"2.5,7,36,16777215,0,0,0,0\">[100,150,\"0.9-0.3\",3.0,\"XML高级/n换行\",12]</d></i>";
+        var xmlParsed = Assert.Single(BiliDanmaku.ParseXmlComments(Xml(xml))!);
+        Assert.Equal(DanmakuMotion.Advanced, xmlParsed.Motion);
+        Assert.Equal("XML高级\n换行", xmlParsed.Text);
+        Assert.False(xmlParsed.Advanced!.NormalizedCoords);
+
+        // 7) Legacy settings JSON without IncludeAdvancedDanmaku defaults to true
+        var legacySettings = System.Text.Json.JsonSerializer.Deserialize<DanmakuStyleSettings>("{\"Opacity\":0.85,\"FontScale\":1.0}");
+        Assert.NotNull(legacySettings);
+        Assert.True(legacySettings!.IncludeAdvancedDanmaku);
+
+        // 8) Comma-separated font list & 3-tier Mode 7 stage inference
+        var multiFont = DanmakuProtobuf.ParseAdvancedSpec("[1,765,\"1-1\",1.7,\"初音ミク\",0,0,850,1,1400,0,1,\"SimHei, \\\"Microsoft JhengHei\\\"\",0]");
+        Assert.NotNull(multiFont);
+        Assert.Equal("SimHei", multiFont.Value.Spec.FontFamily);
+        var staged = Assert.Single(DanmakuLayoutEngine.Layout([new DanmakuComment(77, 500, DanmakuMotion.Advanced, 110, 0x019899, multiFont.Value.Text, Advanced: multiFont.Value.Spec)], 1920, 1080));
+        // 850 on 1280 stage -> 850/1280*1920 = 1275 (stays inside 1920 width instead of flying off-screen!)
+        Assert.InRange(staged.EndX, 1270f, 1280f);
+    }
+
+    [Fact]
+    public void Mode9BasPathAndTextParseTimelineSvgCommandsAndRespectToggle()
+    {
+        var basScript = """
+            // Bad Apple style BAS path + text
+            let empty0 = path {
+                d = ""
+                viewBox = "0 0 4800 3600"
+                width = 100%
+                alpha = 0
+            }
+            set empty0 {} 0ms
+            then set empty0 { alpha = 0.95 } 0ms
+            then set empty0 {} 66ms
+
+            let p44 = path {
+                d = "M 0 1800 l 0 1800 859 0 c 14 -53 28 -137 32 -187 12 -180 53 -335 120 -459 z"
+                viewBox = "0 0 4800 3600"
+                width = 100%
+                alpha = 0
+            }
+            set p44 {} 1000ms
+            then set p44 { alpha = 0.95 } 0ms
+            then set p44 {} 66ms
+            then set p44 { alpha = 0 } 34ms
+
+            def text title1 {
+                content = "Bad Apple!!"
+                x = 50%
+                y = 10%
+                fontSize = 36
+                color = 0xFF6699
+                alpha = 0
+            }
+            set title1 { alpha = 1 } 500ms
+            then set title1 { x = 60%, alpha = 0 } 500ms
+            """;
+
+        var parsed = BasDanmakuParser.ParseScript(12345L, 3000, basScript);
+        // Empty path skipped; p44 + title1 emitted
+        Assert.Equal(2, parsed.Count);
+        var pathComment = Assert.Single(parsed, c => c.Motion == DanmakuMotion.BasPath);
+        Assert.Equal(4000, pathComment.TimeMs); // 3000 + 1000ms invisible delay trimmed!
+        Assert.NotNull(pathComment.BasPath);
+        Assert.Equal(4800f, pathComment.BasPath!.ViewBoxWidth);
+        Assert.Equal(3600f, pathComment.BasPath.ViewBoxHeight);
+
+        var segs = SvgPathParser.Parse(pathComment.BasPath.SvgPathData);
+        Assert.Equal(6, segs.Count); // M, L, L (implicit pair), C, C (implicit 6-tuple), Z
+        Assert.Equal(SvgPathParser.CmdMove, segs[0].Command);
+        Assert.Equal(SvgPathParser.CmdLine, segs[1].Command);
+        Assert.Equal(SvgPathParser.CmdLine, segs[2].Command);
+        Assert.Equal(SvgPathParser.CmdCubic, segs[3].Command);
+        Assert.Equal(SvgPathParser.CmdCubic, segs[4].Command);
+        Assert.Equal(SvgPathParser.CmdClose, segs[5].Command);
+
+        // Toggle OFF drops BAS completely
+        Assert.Empty(DanmakuLayoutEngine.Layout(parsed, 1440, 1080, new DanmakuStyleSettings(IncludeAdvancedDanmaku: false)));
+
+        // Toggle ON places both and samples keyframes accurately
+        var placed = DanmakuLayoutEngine.Layout(parsed, 1440, 1080, new DanmakuStyleSettings(Opacity: 1.0f, IncludeAdvancedDanmaku: true));
+        Assert.Equal(2, placed.Count);
+        var placedPath = Assert.Single(placed, p => p.BasPath != null);
+        Assert.Equal(4000, placedPath.StartMs);
+        Assert.Equal(4100, placedPath.EndMs);
+        Assert.Equal(0.95f, placedPath.SampleBasState(4030).Alpha, 2);
+        Assert.InRange(placedPath.SampleBasState(4083).Alpha, 0.40f, 0.55f);
+
+        var ass = DanmakuLayoutEngine.ToStyledAss(placed, 1440, 1080);
+        Assert.Contains("Bad Apple!!", ass);
+
+        // Regular-only vs Advanced-only split selection (with BV intro preserved!)
+        var mixed = DanmakuLayoutEngine.WithSourceBvidIntro(
+        [
+            new DanmakuComment(1, 500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "普通弹幕", Weight: 8),
+            parsed[0], // BasPath
+        ], "BV1ZxtSzdEPn", new DanmakuStyleSettings(ShowSourceBvidIntro: true));
+        var advOnly = DanmakuLayoutEngine.Layout(mixed, 1440, 1080,
+            new DanmakuStyleSettings(ShowSourceBvidIntro: true, IncludeRegularDanmaku: false, IncludeAdvancedDanmaku: true));
+        Assert.Equal(2, advOnly.Count);
+        Assert.Contains(advOnly, p => p.Text == "原视频：BV1ZxtSzdEPn");
+        Assert.Contains(advOnly, p => p.BasPath != null);
+        Assert.DoesNotContain(advOnly, p => p.Text == "普通弹幕");
+
+        var regOnly = DanmakuLayoutEngine.Layout(mixed, 1440, 1080,
+            new DanmakuStyleSettings(ShowSourceBvidIntro: false, IncludeRegularDanmaku: true, IncludeAdvancedDanmaku: false));
+        Assert.Contains(regOnly, p => p.Text == "普通弹幕");
+        Assert.DoesNotContain(regOnly, p => p.BasPath != null);
+    }
+
+    [Fact]
+    public void BurnSizePredictionUsesPlayInfoMetadataAndSelectionSummary()
+    {
+        // 1) Normal 1080p30 AVC DASH stream (600s, 2 Mbps video + 128 kbps AAC)
+        using var dashDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "dash": {
+            "duration": 600,
+            "video": [
+              { "id": 80, "codecid": 7, "codecs": "avc1.640028", "width": 1920, "height": 1080, "frameRate": "30.000", "bandwidth": 2000000, "baseUrl": "https://cdn.example/v1080.m4s" },
+              { "id": 64, "codecid": 7, "codecs": "avc1.64001F", "width": 1280, "height": 720, "frameRate": "16000/672", "bandwidth": 400000, "baseUrl": "https://cdn.example/v720.m4s" }
+            ],
+            "audio": [
+              { "id": 30280, "codecs": "mp4a.40.2", "bandwidth": 128000, "baseUrl": "https://cdn.example/a.m4s" }
+            ]
+          }
+        }
+        """);
+        var variants = BiliClient.Variants(dashDoc.RootElement);
+        var v1080 = Assert.Single(variants, v => v.Quality == 80);
+        Assert.NotNull(v1080.EstimatedBytes);
+        Assert.NotNull(v1080.BurnSource);
+
+        var burnBvid = v1080.EstimateBurn(DanmakuBurnProfile.BvidIntroOnly)!.Value;
+        var burnAdv = v1080.EstimateBurn(DanmakuBurnProfile.AdvancedOnly)!.Value;
+        var burnReg = v1080.EstimateBurn(DanmakuBurnProfile.RegularOnly)!.Value;
+        var burnBoth = v1080.EstimateBurn(DanmakuBurnProfile.RegularAndAdvanced)!.Value;
+
+        // Per-profile strict progression: BV intro stays very close to raw, then Advanced < Regular < Regular+Advanced
+        Assert.InRange(burnBvid.NominalBytes, v1080.EstimatedBytes!.Value, (long)(v1080.EstimatedBytes.Value * 1.03));
+        Assert.True(burnBvid.NominalBytes < burnAdv.NominalBytes);
+        Assert.True(burnAdv.NominalBytes < burnReg.NominalBytes);
+        Assert.True(burnReg.NominalBytes < burnBoth.NominalBytes);
+        Assert.InRange(burnReg.NominalBytes, 165_000_000L, 175_000_000L);
+        Assert.True(burnReg.MinBytes < burnReg.NominalBytes && burnReg.NominalBytes < burnReg.MaxBytes);
+        Assert.Contains("BV号烧录约", v1080.BurnDisplayLabel(DanmakuBurnProfile.BvidIntroOnly, gpuBurnAvailable: true));
+        Assert.Contains("全弹幕烧录约", v1080.BurnDisplayLabel(DanmakuBurnProfile.RegularAndAdvanced, gpuBurnAvailable: true));
+        Assert.Contains("烧录不定", v1080.BurnDisplayLabel(DanmakuBurnProfile.RegularOnly, gpuBurnAvailable: false));
+
+        // 2) Low-bitrate static 720p stream: BV-intro uses much lower floor than full danmaku
+        var v720 = Assert.Single(variants, v => v.Quality == 64);
+        var v720Bvid = v720.EstimateBurn(DanmakuBurnProfile.BvidIntroOnly)!.Value;
+        var v720Reg = v720.EstimateBurn(DanmakuBurnProfile.RegularOnly)!.Value;
+        var v720Both = v720.EstimateBurn(DanmakuBurnProfile.RegularAndAdvanced)!.Value;
+        Assert.True(v720Bvid.NominalBytes < v720Reg.NominalBytes && v720Reg.NominalBytes < v720Both.NominalBytes);
+        Assert.True(v720Reg.NominalBytes > v720.EstimatedBytes!.Value);
+        Assert.InRange(MediaSize.ParseFrameRate("16000/672", 64), 23.8, 23.9);
+        Assert.Equal(60.0, MediaSize.ParseFrameRate("bad", 116));
+
+        // 3) Progressive durl stream infers dimensions/fps from quality and estimates burn size per profile
+        using var durlDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "quality": 80,
+          "timelength": 120000,
+          "durl": [
+            { "url": "https://cdn.example/p1.flv", "size": 30000000, "length": 120000 }
+          ]
+        }
+        """);
+        var durlVariant = Assert.Single(BiliClient.Variants(durlDoc.RootElement));
+        var durlBvid = durlVariant.EstimateBurn(DanmakuBurnProfile.BvidIntroOnly)!.Value;
+        var durlReg = durlVariant.EstimateBurn(DanmakuBurnProfile.RegularOnly)!.Value;
+        Assert.InRange(durlReg.NominalBytes, 28_000_000L, 38_000_000L);
+        Assert.True(durlBvid.NominalBytes < durlReg.NominalBytes);
+
+        // 4) ResolveBurnProfile predicts only danmaku burn modes (not BV-intro-only); runtime DetectProfile still handles all 4 modes
+        var biliItem = new MediaItem("video:1", "Demo", "", "", MediaKind.Video, 1, "BV1xx411c7mD", 100, 0, 1, "");
+        var ytItem = new MediaItem("yt:1", "YT", "", "", MediaKind.Video, 0, "", 0, 0, 1, "", YoutubeId: "abc");
+        Assert.Equal(DanmakuBurnProfile.None, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.Disabled, false, false));
+        Assert.Equal(DanmakuBurnProfile.None, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.BurnMp4, false, false));
+        Assert.Equal(DanmakuBurnProfile.RegularOnly, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.Disabled, true, false));
+        Assert.Equal(DanmakuBurnProfile.AdvancedOnly, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.BurnMp4, false, true));
+        Assert.Equal(DanmakuBurnProfile.RegularAndAdvanced, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.BurnMp4, true, true));
+        Assert.Equal(DanmakuBurnProfile.None, MediaSize.ResolveBurnProfile(biliItem, BiliDanmakuFormat.EmbedMkv, true, true));
+        Assert.Equal(DanmakuBurnProfile.None, MediaSize.ResolveBurnProfile(ytItem, BiliDanmakuFormat.BurnMp4, true, true));
+
+        var introOnlyPlaced = DanmakuLayoutEngine.Layout(
+            DanmakuLayoutEngine.WithSourceBvidIntro([], "BV1xx411c7mD"), 1920, 1080);
+        Assert.Equal(DanmakuBurnProfile.BvidIntroOnly, DanmakuBurnBitrate.DetectProfile(introOnlyPlaced));
+
+        var advWithIntroPlaced = DanmakuLayoutEngine.Layout(
+            DanmakuLayoutEngine.WithSourceBvidIntro(
+                [new DanmakuComment(2, 500, DanmakuMotion.Advanced, 28, 0xFFFFFF, "高级", Advanced: new AdvancedDanmakuSpec(0.5f, 0.5f, 0.5f, 0.5f, true, 1f, 1f, 3000))],
+                "BV1xx411c7mD"),
+            1920, 1080);
+        Assert.Equal(DanmakuBurnProfile.AdvancedOnly, DanmakuBurnBitrate.DetectProfile(advWithIntroPlaced));
+
+        // 5) Range & selection summary formatting (per-profile prefixes & non-GPU FFmpeg fallback)
+        Assert.Equal("100.0–120.0 MiB", MediaSize.FormatRange(100L * 1048576, 120L * 1048576));
+        Assert.Equal("920 KiB–1.2 MiB", MediaSize.FormatRange(920L * 1024, (long)(1.2 * 1048576)));
+        var bvidSummary = MediaSize.FormatSelectionSummary([
+            new SelectionSizeEntry(NormalBytes: v1080.EstimatedBytes, BurnEstimate: burnBvid, BurnProfile: DanmakuBurnProfile.BvidIntroOnly),
+        ]);
+        Assert.StartsWith("仅烧录 BV 号约 ", bvidSummary);
+        Assert.Contains("–", bvidSummary);
+        var bothSummary = MediaSize.FormatSelectionSummary([
+            new SelectionSizeEntry(NormalBytes: v1080.EstimatedBytes, BurnEstimate: burnBoth, BurnProfile: DanmakuBurnProfile.RegularAndAdvanced),
+        ]);
+        Assert.StartsWith("普通+高级弹幕烧录约 ", bothSummary);
+        var ffmpegSummary = MediaSize.FormatSelectionSummary([
+            new SelectionSizeEntry(NormalBytes: v1080.EstimatedBytes, BurnEstimate: burnReg, BurnProfile: DanmakuBurnProfile.RegularOnly, BurnUnpredictable: true),
+        ]);
+        Assert.Contains("FFmpeg 质量模式烧录大小不定", ffmpegSummary);
+    }
+
     private static MemoryStream Xml(string source) => new(Encoding.UTF8.GetBytes(source));
 
     private sealed class DanmakuHandler(byte[] body) : HttpMessageHandler

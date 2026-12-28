@@ -351,12 +351,12 @@ public sealed partial class BiliClient : IMediaService, IDisposable
             dash.TryGetProperty("video", out var videos) && videos.ValueKind == JsonValueKind.Array &&
             videos.EnumerateArray().Any(Eligible))
             return videos.EnumerateArray().Where(Eligible)
-                .Select(v => new MediaVariant((int)v.Num("id"), QualityLabel((int)v.Num("id")), (int)v.Num("height"), "H.264", MediaSize.Estimate(data, v)))
+                .Select(v => new MediaVariant((int)v.Num("id"), QualityLabel((int)v.Num("id")), (int)v.Num("height"), "H.264", MediaSize.Estimate(data, v), BurnSource: MediaSize.ExtractDashBurnSource(data, v)))
                 .DistinctBy(v => v.Quality).OrderBy(v => v.Quality).ToArray();
         if (data.TryGetProperty("durl", out var durl) && durl.ValueKind == JsonValueKind.Array && durl.GetArrayLength() > 0 &&
             durl.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Object &&
                 (!requireSource || HasSource(ProgressivePart(row, "")))) && data.Num("quality") is > 0 and <= int.MaxValue)
-            return [new((int)data.Num("quality"), QualityLabel((int)data.Num("quality")), 0, "H.264", MediaSize.Progressive(durl))];
+            return [new((int)data.Num("quality"), QualityLabel((int)data.Num("quality")), 0, "H.264", MediaSize.Progressive(durl), BurnSource: MediaSize.ExtractProgressiveBurnSource(data, durl, (int)data.Num("quality")))];
         throw new BiliException("没有可导出的兼容视频流，请检查登录状态和观看权限。");
     }
 

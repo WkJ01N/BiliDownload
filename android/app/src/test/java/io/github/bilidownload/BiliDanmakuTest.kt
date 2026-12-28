@@ -417,5 +417,184 @@ class BiliDanmakuTest {
         assertNull(origKept.danmakuVideoFileSizeBytes)
     }
 
+    @Test
+    fun mode7AdvancedDanmakuParsesProtobufSpecialDmsXmlMotionAndAss() {
+        // 1) DmWebViewReply field 6 (specialDms)
+        val specialUrl = "https://i0.hdslb.com/bfs/dm/special-sample.so"
+        val urlBytes = specialUrl.toByteArray(Charsets.UTF_8)
+        val viewReply = byteArrayOf(0x08, 0x00, 0x22, 0x02, 0x10, 0x03, 0x32, urlBytes.size.toByte()) + urlBytes
+        val meta = DanmakuProtobuf.parseViewReply(viewReply)
+        assertEquals(0, meta.state)
+        assertEquals(3, meta.totalSegments)
+        assertEquals(listOf(specialUrl), meta.specialDms)
+
+        // 2) Mode 7 DanmakuElem with normalized coords, fade, rotateZ/Y, move delay, outline=false, font, SVG path, literal newline
+        val jsonPayload = "[\"0.1\",\"0.2\",\"1-0\",4.0,\"第一行\n第二行\",-15,30,\"0.8\",\"0.6\",2000,500,false,\"SimHei\",false,\"M0.1,0.2L0.5,0.2L0.5,0.6\"]"
+        val contentBytes = jsonPayload.toByteArray(Charsets.UTF_8)
+        fun varint(v: Int): ByteArray {
+            val out = ArrayList<Byte>()
+            var u = v
+            while (u >= 0x80) { out += ((u and 0x7F) or 0x80).toByte(); u = u ushr 7 }
+            out += u.toByte()
+            return out.toByteArray()
+        }
+        val elem = byteArrayOf(
+            0x08, 0xE7.toByte(), 0x07, // id = 999
+            0x10, 0xE8.toByte(), 0x07, // progress = 1000ms
+            0x18, 0x07,                // mode = 7
+            0x20, 40,                  // fontsize = 40
+            0x28, 0xFF.toByte(), 0x99.toByte(), 0x99.toByte(), 0x03,
+            0x3A,
+        ) + varint(contentBytes.size) + contentBytes + byteArrayOf(0x48, 0)
+        val segReply = byteArrayOf(0x0A) + varint(elem.size) + elem
+        val parsed = DanmakuProtobuf.parseSegReply(segReply).single()
+        assertEquals(DanmakuMotion.Advanced, parsed.motion)
+        assertEquals("第一行\n第二行", parsed.text)
+        val spec = parsed.advanced!!
+        assertTrue(spec.normalizedCoords)
+        assertEquals(-15f, spec.rotateZDeg, 0.01f)
+        assertEquals(30f, spec.rotateYDeg, 0.01f)
+        assertFalse(spec.hasOutline)
+        assertEquals("SimHei", spec.fontFamily)
+        assertEquals(3, spec.pathPoints!!.size)
+
+        // 3) Toggle OFF excludes advanced danmaku
+        assertTrue(DanmakuLayoutEngine.layout(listOf(parsed), 1920, 1080, DanmakuStyleSettings(includeAdvancedDanmaku = false)).isEmpty())
+
+        // 4) Toggle ON lays out advanced danmaku even at minWeight=10, and interpolates path & opacity
+        val onStyle = DanmakuStyleSettings(opacity = 0.8f, minWeight = 10, includeAdvancedDanmaku = true)
+        val placed = DanmakuLayoutEngine.layout(listOf(parsed), 1000, 1000, onStyle).single()
+        assertTrue(placed.isAdvanced)
+        assertEquals(1000, placed.startMs)
+        assertEquals(5000, placed.endMs)
+        val (xBefore, yBefore) = placed.currentPosition(1200)
+        assertEquals(100f, xBefore, 0.5f)
+        assertEquals(200f, yBefore, 0.5f)
+        val (xMid, yMid) = placed.currentPosition(2500)
+        assertEquals(500f, xMid, 0.5f)
+        assertEquals(200f, yMid, 0.5f)
+        assertEquals(0.4f, placed.currentOpacity(3000), 0.02f)
+
+        // 5) ASS export emits layer 2, \frz, \fry, \bord0, \fnSimHei, \N, and multi-segment \move
+        val ass = DanmakuLayoutEngine.toStyledAss(listOf(placed), 1000, 1000, onStyle)
+        assertTrue(ass.contains("Dialogue: 2,"))
+        assertTrue(ass.contains("\\frz15"))
+        assertTrue(ass.contains("\\fry-30"))
+        assertTrue(ass.contains("\\bord0"))
+        assertTrue(ass.contains("\\fnSimHei"))
+        assertTrue(ass.contains("第一行\\N第二行"))
+        assertTrue(ass.contains("\\move(100,200,500,200)"))
+        assertTrue(ass.contains("\\move(500,200,500,600)"))
+
+        // 6) XML Mode 7 parsing
+        val xml = "<i><d p=\"2.5,7,36,16777215,0,0,0,0\">[100,150,\"0.9-0.3\",3.0,\"XML高级/n换行\",12]</d></i>"
+        val xmlParsed = BiliDanmaku.parseXmlComments(xml.toByteArray(Charsets.UTF_8))!!.single()
+        assertEquals(DanmakuMotion.Advanced, xmlParsed.motion)
+        assertEquals("XML高级\n换行", xmlParsed.text)
+        assertFalse(xmlParsed.advanced!!.normalizedCoords)
+
+        // 7) Comma-separated font list & 3-tier Mode 7 stage inference
+        val multiFont = DanmakuProtobuf.parseAdvancedSpec("[1,765,\"1-1\",1.7,\"初音ミク\",0,0,850,1,1400,0,1,\"SimHei, \\\"Microsoft JhengHei\\\"\",0]")!!
+        assertEquals("SimHei", multiFont.second.fontFamily)
+        val staged = DanmakuLayoutEngine.layout(
+            listOf(DanmakuComment(77, 500, DanmakuMotion.Advanced, 110, 0x019899, multiFont.first, advanced = multiFont.second)),
+            1920,
+            1080,
+        ).single()
+        assertTrue(staged.endX in 1270f..1280f)
+    }
+
+    @Test
+    fun mode9BasPathAndTextParseTimelineSvgCommandsAndRespectToggle() {
+        val basScript = """
+            // Bad Apple style BAS path + text
+            let empty0 = path {
+                d = ""
+                viewBox = "0 0 4800 3600"
+                width = 100%
+                alpha = 0
+            }
+            set empty0 {} 0ms
+            then set empty0 { alpha = 0.95 } 0ms
+            then set empty0 {} 66ms
+
+            let p44 = path {
+                d = "M 0 1800 l 0 1800 859 0 c 14 -53 28 -137 32 -187 12 -180 53 -335 120 -459 z"
+                viewBox = "0 0 4800 3600"
+                width = 100%
+                alpha = 0
+            }
+            set p44 {} 1000ms
+            then set p44 { alpha = 0.95 } 0ms
+            then set p44 {} 66ms
+            then set p44 { alpha = 0 } 34ms
+
+            def text title1 {
+                content = "Bad Apple!!"
+                x = 50%
+                y = 10%
+                fontSize = 36
+                color = 0xFF6699
+                alpha = 0
+            }
+            set title1 { alpha = 1 } 500ms
+            then set title1 { x = 60%, alpha = 0 } 500ms
+        """.trimIndent()
+
+        val parsed = BasDanmakuParser.parseScript(12345L, 3000, basScript)
+        assertEquals(2, parsed.size)
+        val pathComment = parsed.single { it.motion == DanmakuMotion.BasPath }
+        assertEquals(4000, pathComment.timeMs)
+        assertEquals(4800f, pathComment.basPath!!.viewBoxWidth, 0.01f)
+        assertEquals(3600f, pathComment.basPath!!.viewBoxHeight, 0.01f)
+
+        val segs = SvgPathParser.parse(pathComment.basPath!!.svgPathData)
+        assertEquals(6, segs.size)
+        assertEquals(SvgPathParser.CMD_MOVE, segs[0].command)
+        assertEquals(SvgPathParser.CMD_LINE, segs[1].command)
+        assertEquals(SvgPathParser.CMD_LINE, segs[2].command)
+        assertEquals(SvgPathParser.CMD_CUBIC, segs[3].command)
+        assertEquals(SvgPathParser.CMD_CUBIC, segs[4].command)
+        assertEquals(SvgPathParser.CMD_CLOSE, segs[5].command)
+
+        assertTrue(DanmakuLayoutEngine.layout(parsed, 1440, 1080, DanmakuStyleSettings(includeAdvancedDanmaku = false)).isEmpty())
+
+        val placed = DanmakuLayoutEngine.layout(parsed, 1440, 1080, DanmakuStyleSettings(opacity = 1.0f, includeAdvancedDanmaku = true))
+        assertEquals(2, placed.size)
+        val placedPath = placed.single { it.basPath != null }
+        assertEquals(4000, placedPath.startMs)
+        assertEquals(4100, placedPath.endMs)
+        assertEquals(0.95f, placedPath.sampleBasState(4030).alpha, 0.02f)
+        assertTrue(placedPath.sampleBasState(4083).alpha in 0.40f..0.55f)
+
+        val ass = DanmakuLayoutEngine.toStyledAss(placed, 1440, 1080)
+        assertTrue(ass.contains("Bad Apple!!"))
+
+        // Regular-only vs Advanced-only split selection (with BV intro preserved)
+        val mixed = DanmakuLayoutEngine.withSourceBvidIntro(
+            listOf(
+                DanmakuComment(1, 500, DanmakuMotion.Scroll, 25, 0xFFFFFF, "普通弹幕", weight = 8),
+                pathComment,
+            ),
+            "BV1ZxtSzdEPn",
+            DanmakuStyleSettings(showSourceBvidIntro = true),
+        )
+        val advOnly = DanmakuLayoutEngine.layout(
+            mixed, 1440, 1080,
+            DanmakuStyleSettings(showSourceBvidIntro = true, includeRegularDanmaku = false, includeAdvancedDanmaku = true),
+        )
+        assertEquals(2, advOnly.size)
+        assertTrue(advOnly.any { it.text == "原视频：BV1ZxtSzdEPn" })
+        assertTrue(advOnly.any { it.basPath != null })
+        assertFalse(advOnly.any { it.text == "普通弹幕" })
+
+        val regOnly = DanmakuLayoutEngine.layout(
+            mixed, 1440, 1080,
+            DanmakuStyleSettings(showSourceBvidIntro = false, includeRegularDanmaku = true, includeAdvancedDanmaku = false),
+        )
+        assertTrue(regOnly.any { it.text == "普通弹幕" })
+        assertFalse(regOnly.any { it.basPath != null })
+    }
+
     private fun String.dialogues(): List<String> = lineSequence().filter { it.startsWith("Dialogue: ") }.toList()
 }

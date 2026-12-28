@@ -1052,6 +1052,8 @@
                                 Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
                       <CheckBox x:Name="DanmakuBvidIntroCheck" Content="默认开启片头原视频 BV 号弹幕" IsChecked="True"
                                 Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
+                      <CheckBox x:Name="DanmakuAdvancedCheck" Content="支持高级弹幕（Mode 7 / BAS 矢量动画）" IsChecked="True"
+                                Checked="DanmakuStyleCheck_Changed" Unchecked="DanmakuStyleCheck_Changed"/>
                       <Button Content="恢复默认样式" Style="{StaticResource SaltCompactButtonStyle}" Click="ResetDanmakuStyle_Click"/>
                     </controls:SaltWrapPanel>
                   </StackPanel>

@@ -131,7 +131,9 @@ internal static unsafe class WindowsGpuDanmakuBurner
         ID2D1GradientStopCollection* vipStops = null;
         ID2D1LinearGradientBrush* vipBrush = null;
         IDWriteFactory* dwriteFactory = null;
-        var formatCache = new Dictionary<(int FontPx, bool Bold), nint>();
+        var formatCache = new Dictionary<(int FontPx, bool Bold, string FontFamily), nint>();
+        var basGeomCache = new Dictionary<int, (nint Geom, int EndMs)>();
+        var basEvictKeys = new List<int>(16);
         var success = false;
 
         try
@@ -250,12 +252,13 @@ internal static unsafe class WindowsGpuDanmakuBurner
                 CheckHr(PInvoke.MFCreateSinkWriterFromURL(pOutput, null, writerAttrs, &writer), "MFCreateSinkWriterFromURL");
             }
 
-            // Output video stream: H.264 (matched to measured source bitrate for compact size + crisp danmaku)
+            // Output video stream: H.264 (matched to measured source bitrate & burn profile for compact size + crisp danmaku)
             var inputBytes = new FileInfo(inputMp4).Length;
             var measuredSourceBitrate = DanmakuBurnBitrate.MeasureSourceVideoBitrateBps(
                 inputBytes, duration100ns / 10L, srcBitrate, srcAudioBitrate, hasAudio);
             var fps = fpsDen > 0 ? (double)fpsNum / fpsDen : 30.0;
-            var targetBitrate = DanmakuBurnBitrate.ComputeTargetBitrate(width, height, fps, measuredSourceBitrate, srcCodecName);
+            var burnProfile = DanmakuBurnBitrate.DetectProfile(placed);
+            var targetBitrate = DanmakuBurnBitrate.ComputeTargetBitrate(width, height, fps, measuredSourceBitrate, srcCodecName, burnProfile);
             CheckHr(PInvoke.MFCreateMediaType(&outVideoType), "MFCreateMediaType(outVideo)");
             CheckHr(outVideoType->SetGUID(PInvoke.MF_MT_MAJOR_TYPE, PInvoke.MFMediaType_Video), "OutMajorVideo");
             CheckHr(outVideoType->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_H264), "OutSubtypeH264");
@@ -422,17 +425,18 @@ internal static unsafe class WindowsGpuDanmakuBurner
             if (defaultSampleDur <= 0) defaultSampleDur = 333_333;
             uint videoFrameIdx = 0;
 
-            var fontFamily = string.IsNullOrWhiteSpace(style.FontFamily) ? "Microsoft YaHei UI" : style.FontFamily;
+            var defaultFontFamily = string.IsNullOrWhiteSpace(style.FontFamily) ? "Microsoft YaHei UI" : style.FontFamily;
 
-            IDWriteTextFormat* GetOrCreateFormat(int fontPx, bool bold)
+            IDWriteTextFormat* GetOrCreateFormat(int fontPx, bool bold, string? customFamily = null)
             {
-                var key = (fontPx, bold);
+                var family = string.IsNullOrWhiteSpace(customFamily) ? defaultFontFamily : customFamily.Trim();
+                var key = (fontPx, bold, family);
                 if (formatCache.TryGetValue(key, out var existing)) return (IDWriteTextFormat*)existing;
                 IDWriteTextFormat* fmt = null;
-                fixed (char* pFont = fontFamily)
+                fixed (char* pFont = family)
                 fixed (char* pLocale = "zh-CN")
                 {
-                    CheckHr(dwriteFactory->CreateTextFormat(
+                    var hr = dwriteFactory->CreateTextFormat(
                         pFont,
                         null,
                         bold ? DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
@@ -440,19 +444,38 @@ internal static unsafe class WindowsGpuDanmakuBurner
                         DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL,
                         fontPx,
                         pLocale,
-                        &fmt), "CreateTextFormat");
+                        &fmt);
+                    if (hr.Failed && !string.Equals(family, defaultFontFamily, StringComparison.Ordinal))
+                    {
+                        return GetOrCreateFormat(fontPx, bold, null);
+                    }
+                    CheckHr(hr, "CreateTextFormat");
                 }
                 fmt->SetWordWrapping(DWRITE_WORD_WRAPPING.DWRITE_WORD_WRAPPING_NO_WRAP);
                 formatCache[key] = (nint)fmt;
                 return fmt;
             }
 
+            static D2D_MATRIX_3X2_F MakeIdentityTransform() => new()
+            {
+                Anonymous = new D2D_MATRIX_3X2_F._Anonymous_e__Union
+                {
+                    Anonymous1 = new D2D_MATRIX_3X2_F._Anonymous_e__Union._Anonymous1_e__Struct
+                    {
+                        m11 = 1f, m12 = 0f,
+                        m21 = 0f, m22 = 1f,
+                        dx = 0f, dy = 0f,
+                    }
+                }
+            };
+
             CheckHr(writer->BeginWriting(), "BeginWriting");
             progress?.Invoke(0.0, true).GetAwaiter().GetResult();
 
             var cursor = 0;
-            var activeBuffer = new List<PlacedDanmaku>(64);
+            var activeBuffer = new List<(int Index, PlacedDanmaku Item)>(64);
             var lastProgressTick = Environment.TickCount64;
+            long firstPts100ns = -1;
             var videoDone = false;
             var audioDone = !hasAudio;
             var dxgiBufIid = typeof(IMFDXGIBuffer).GUID;
@@ -498,7 +521,21 @@ internal static unsafe class WindowsGpuDanmakuBurner
                     activeBuffer.Clear();
                     for (var i = cursor; i < placed.Count && placed[i].StartMs <= ptsMs; i++)
                     {
-                        if (placed[i].EndMs > ptsMs) activeBuffer.Add(placed[i]);
+                        if (placed[i].EndMs > ptsMs) activeBuffer.Add((i, placed[i]));
+                    }
+                    if (basGeomCache.Count > 0)
+                    {
+                        basEvictKeys.Clear();
+                        foreach (var kv in basGeomCache)
+                        {
+                            if (kv.Value.EndMs <= ptsMs) basEvictKeys.Add(kv.Key);
+                        }
+                        foreach (var key in basEvictKeys)
+                        {
+                            var ptr = basGeomCache[key].Geom;
+                            if (ptr != 0) ((ID2D1PathGeometry*)ptr)->Release();
+                            basGeomCache.Remove(key);
+                        }
                     }
 
                     IMFMediaBuffer* srcBuf = null;
@@ -580,24 +617,149 @@ internal static unsafe class WindowsGpuDanmakuBurner
                         if (activeBuffer.Count > 0)
                         {
                             d2dRt->BeginDraw();
+                            var identity = MakeIdentityTransform();
                             for (var k = 0; k < activeBuffer.Count; k++)
                             {
-                                var dm = activeBuffer[k];
-                                var fontPx = Math.Clamp((int)Math.Round(dm.FontPx), 12, 128);
-                                var fmt = GetOrCreateFormat(fontPx, dm.Bold);
-                                var x = dm.CurrentX(ptsMs);
-                                var y = dm.TopY;
-                                var alpha = dm.Opacity;
-                                var outline = dm.OutlinePx;
+                                var (placedIdx, dm) = activeBuffer[k];
+                                if (dm.BasPath is { } bp)
+                                {
+                                    var st = dm.SampleBasState(ptsMs);
+                                    if (st.Alpha <= 0.005f) continue;
+                                    ID2D1PathGeometry* geom = null;
+                                    if (basGeomCache.TryGetValue(placedIdx, out var cached))
+                                    {
+                                        geom = (ID2D1PathGeometry*)cached.Geom;
+                                    }
+                                    else
+                                    {
+                                        geom = CreateBasPathGeometry(d2dFactory, bp.SvgPathData);
+                                        if (geom != null) basGeomCache[placedIdx] = ((nint)geom, dm.EndMs);
+                                    }
+                                    if (geom == null) continue;
+
+                                    float renderW = bp.WidthValue > 0f
+                                        ? (bp.WidthPercent ? bp.WidthValue * width : bp.WidthValue * (width / 1280f))
+                                        : 0f;
+                                    float renderH = bp.HeightValue > 0f
+                                        ? (bp.HeightPercent ? bp.HeightValue * height : bp.HeightValue * (height / 720f))
+                                        : 0f;
+                                    float vbScaleX, vbScaleY;
+                                    if (bp.ViewBoxWidth > 0f && bp.ViewBoxHeight > 0f)
+                                    {
+                                        if (renderW > 0f && renderH <= 0f) renderH = renderW * (bp.ViewBoxHeight / bp.ViewBoxWidth);
+                                        else if (renderH > 0f && renderW <= 0f) renderW = renderH * (bp.ViewBoxWidth / bp.ViewBoxHeight);
+                                        else if (renderW <= 0f && renderH <= 0f) { renderW = width; renderH = height; }
+                                        vbScaleX = renderW / bp.ViewBoxWidth;
+                                        vbScaleY = renderH / bp.ViewBoxHeight;
+                                    }
+                                    else
+                                    {
+                                        vbScaleX = width / 1280f;
+                                        vbScaleY = height / 720f;
+                                    }
+                                    var cosY = MathF.Cos(st.RotateYDeg * (MathF.PI / 180f));
+                                    if (MathF.Abs(cosY) < 0.005f) continue;
+                                    var sx = vbScaleX * st.Scale * cosY;
+                                    var sy = vbScaleY * st.Scale;
+                                    var radZ = st.RotateZDeg * (MathF.PI / 180f);
+                                    var cosZ = MathF.Cos(radZ);
+                                    var sinZ = MathF.Sin(radZ);
+                                    var offX = -bp.ViewBoxX * sx;
+                                    var offY = -bp.ViewBoxY * sy;
+                                    var basXform = new D2D_MATRIX_3X2_F
+                                    {
+                                        Anonymous = new D2D_MATRIX_3X2_F._Anonymous_e__Union
+                                        {
+                                            Anonymous1 = new D2D_MATRIX_3X2_F._Anonymous_e__Union._Anonymous1_e__Struct
+                                            {
+                                                m11 = sx * cosZ, m12 = sx * sinZ,
+                                                m21 = -sy * sinZ, m22 = sy * cosZ,
+                                                dx = st.X + offX * cosZ - offY * sinZ,
+                                                dy = st.Y + offX * sinZ + offY * cosZ,
+                                            }
+                                        }
+                                    };
+                                    d2dRt->SetTransform(&basXform);
+                                    var fillOp = Math.Clamp(st.Alpha * bp.FillAlpha, 0f, 1f);
+                                    if (fillOp > 0.005f)
+                                    {
+                                        var fillCol = ColorFromRgb(bp.FillColorRgb, fillOp);
+                                        fillBrush->SetColor(&fillCol);
+                                        d2dRt->FillGeometry((ID2D1Geometry*)geom, (ID2D1Brush*)fillBrush, null);
+                                    }
+                                    var strokeOp = Math.Clamp(st.Alpha * bp.BorderAlpha, 0f, 1f);
+                                    if (bp.BorderWidth > 0.01f && strokeOp > 0.005f)
+                                    {
+                                        var borderCol = ColorFromRgb(bp.BorderColorRgb, strokeOp);
+                                        strokeBrush->SetColor(&borderCol);
+                                        var avgScale = MathF.Max(0.001f, (MathF.Abs(sx) + MathF.Abs(sy)) * 0.5f);
+                                        d2dRt->DrawGeometry((ID2D1Geometry*)geom, (ID2D1Brush*)strokeBrush, bp.BorderWidth / avgScale, null);
+                                    }
+                                    d2dRt->SetTransform(&identity);
+                                    continue;
+                                }
+
+                                float alpha;
+                                float x, y;
+                                float rotZ = dm.RotateZDeg;
+                                float rotY = dm.RotateYDeg;
+                                float scaleMult = 1f;
+                                if (dm.BasText != null)
+                                {
+                                    var st = dm.SampleBasState(ptsMs);
+                                    alpha = st.Alpha;
+                                    x = st.X;
+                                    y = st.Y;
+                                    rotZ = st.RotateZDeg;
+                                    rotY = st.RotateYDeg;
+                                    scaleMult = st.Scale;
+                                }
+                                else
+                                {
+                                    alpha = dm.CurrentOpacity(ptsMs);
+                                    (x, y) = dm.CurrentPosition(ptsMs);
+                                }
+                                if (alpha <= 0.005f) continue;
+
+                                var fontPx = Math.Clamp((int)Math.Round(dm.FontPx * scaleMult), 8, 240);
+                                var fmt = GetOrCreateFormat(fontPx, dm.Bold, dm.FontFamily);
+                                var outline = dm.HasOutline ? dm.OutlinePx : 0f;
 
                                 var dark = new D2D1_COLOR_F { r = 0f, g = 0f, b = 0f, a = Math.Clamp(alpha * 0.92f, 0f, 1f) };
                                 strokeBrush->SetColor(&dark);
 
-                                var textX = x;
-                                if (dm.IsHighLike && thumbsUpGeom != null)
+                                var hasAdvancedTransform = dm.IsAdvanced &&
+                                    (MathF.Abs(rotZ) > 0.01f || MathF.Abs(rotY) > 0.01f);
+                                var drawX = hasAdvancedTransform ? 0f : x;
+                                var drawY = hasAdvancedTransform ? 0f : y;
+
+                                if (hasAdvancedTransform)
+                                {
+                                    var scaleX = MathF.Cos(rotY * (MathF.PI / 180f));
+                                    if (MathF.Abs(scaleX) < 0.005f) continue;
+                                    var radZ = rotZ * (MathF.PI / 180f);
+                                    var cosZ = MathF.Cos(radZ);
+                                    var sinZ = MathF.Sin(radZ);
+                                    var advXform = new D2D_MATRIX_3X2_F
+                                    {
+                                        Anonymous = new D2D_MATRIX_3X2_F._Anonymous_e__Union
+                                        {
+                                            Anonymous1 = new D2D_MATRIX_3X2_F._Anonymous_e__Union._Anonymous1_e__Struct
+                                            {
+                                                m11 = scaleX * cosZ, m12 = scaleX * sinZ,
+                                                m21 = -sinZ, m22 = cosZ,
+                                                dx = x, dy = y,
+                                            }
+                                        }
+                                    };
+                                    d2dRt->SetTransform(&advXform);
+                                }
+
+                                var textX = drawX;
+                                if (!dm.IsAdvanced && dm.IsHighLike && thumbsUpGeom != null)
                                 {
                                     var iconScale = (fontPx * 0.92f) / 24f;
-                                    var iconTop = y + fontPx * 0.08f;
+                                    var iconTop = drawY + fontPx * 0.08f;
                                     var xform = new D2D_MATRIX_3X2_F
                                     {
                                         Anonymous = new D2D_MATRIX_3X2_F._Anonymous_e__Union
@@ -606,7 +768,7 @@ internal static unsafe class WindowsGpuDanmakuBurner
                                             {
                                                 m11 = iconScale, m12 = 0f,
                                                 m21 = 0f, m22 = iconScale,
-                                                dx = x, dy = iconTop,
+                                                dx = drawX, dy = iconTop,
                                             }
                                         }
                                     };
@@ -615,28 +777,16 @@ internal static unsafe class WindowsGpuDanmakuBurner
                                     d2dRt->SetTransform(&xform);
                                     d2dRt->DrawGeometry((ID2D1Geometry*)thumbsUpGeom, (ID2D1Brush*)strokeBrush, Math.Max(1.6f, outline * 2f / Math.Max(0.2f, iconScale)), null);
                                     d2dRt->FillGeometry((ID2D1Geometry*)thumbsUpGeom, (ID2D1Brush*)fillBrush, null);
-                                    var identity = new D2D_MATRIX_3X2_F
-                                    {
-                                        Anonymous = new D2D_MATRIX_3X2_F._Anonymous_e__Union
-                                        {
-                                            Anonymous1 = new D2D_MATRIX_3X2_F._Anonymous_e__Union._Anonymous1_e__Struct
-                                            {
-                                                m11 = 1f, m12 = 0f,
-                                                m21 = 0f, m22 = 1f,
-                                                dx = 0f, dy = 0f,
-                                            }
-                                        }
-                                    };
                                     d2dRt->SetTransform(&identity);
-                                    textX = x + DanmakuLayoutEngine.HighLikeIconAdvancePx(fontPx);
+                                    textX = drawX + DanmakuLayoutEngine.HighLikeIconAdvancePx(fontPx);
                                 }
 
                                 ID2D1Brush* activeFillBrush;
                                 if (dm.IsVipGradual && vipBrush != null)
                                 {
-                                    var textSpan = Math.Max(fontPx * 2.5f, dm.WidthPx - (textX - x));
-                                    vipBrush->SetStartPoint(new D2D_POINT_2F { x = textX, y = y });
-                                    vipBrush->SetEndPoint(new D2D_POINT_2F { x = textX + textSpan, y = y });
+                                    var textSpan = Math.Max(fontPx * 2.5f, dm.WidthPx - (textX - drawX));
+                                    vipBrush->SetStartPoint(new D2D_POINT_2F { x = textX, y = drawY });
+                                    vipBrush->SetEndPoint(new D2D_POINT_2F { x = textX + textSpan, y = drawY });
                                     activeFillBrush = (ID2D1Brush*)vipBrush;
                                 }
                                 else
@@ -646,26 +796,40 @@ internal static unsafe class WindowsGpuDanmakuBurner
                                     activeFillBrush = (ID2D1Brush*)fillBrush;
                                 }
 
+                                var lineCount = 1;
+                                if (dm.IsAdvanced)
+                                {
+                                    for (var ci = 0; ci < dm.Text.Length; ci++)
+                                        if (dm.Text[ci] == '\n') lineCount++;
+                                }
                                 var textLen = (uint)dm.Text.Length;
                                 var rectRight = textX + dm.WidthPx + fontPx * 2f;
-                                var rectBottom = y + fontPx * 1.6f;
+                                var rectBottom = drawY + lineCount * fontPx * 1.45f + fontPx * 0.4f;
 
                                 fixed (char* pText = dm.Text)
                                 {
-                                    // 4-direction crisp outline on GPU (monochrome so color Emoji gets clean dark border)
-                                    var r1 = new D2D_RECT_F { left = textX - outline, top = y - outline, right = rectRight - outline, bottom = rectBottom - outline };
-                                    var r2 = new D2D_RECT_F { left = textX + outline, top = y - outline, right = rectRight + outline, bottom = rectBottom - outline };
-                                    var r3 = new D2D_RECT_F { left = textX - outline, top = y + outline, right = rectRight - outline, bottom = rectBottom + outline };
-                                    var r4 = new D2D_RECT_F { left = textX + outline, top = y + outline, right = rectRight + outline, bottom = rectBottom + outline };
                                     const D2D1_DRAW_TEXT_OPTIONS strokeOpts = D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NO_SNAP;
                                     const D2D1_DRAW_TEXT_OPTIONS fillOpts = D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NO_SNAP;
-                                    d2dRt->DrawText(pText, textLen, fmt, &r1, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
-                                    d2dRt->DrawText(pText, textLen, fmt, &r2, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
-                                    d2dRt->DrawText(pText, textLen, fmt, &r3, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
-                                    d2dRt->DrawText(pText, textLen, fmt, &r4, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                    if (outline > 0.01f)
+                                    {
+                                        // 4-direction crisp outline on GPU (monochrome so color Emoji gets clean dark border)
+                                        var r1 = new D2D_RECT_F { left = textX - outline, top = drawY - outline, right = rectRight - outline, bottom = rectBottom - outline };
+                                        var r2 = new D2D_RECT_F { left = textX + outline, top = drawY - outline, right = rectRight + outline, bottom = rectBottom - outline };
+                                        var r3 = new D2D_RECT_F { left = textX - outline, top = drawY + outline, right = rectRight - outline, bottom = rectBottom + outline };
+                                        var r4 = new D2D_RECT_F { left = textX + outline, top = drawY + outline, right = rectRight + outline, bottom = rectBottom + outline };
+                                        d2dRt->DrawText(pText, textLen, fmt, &r1, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                        d2dRt->DrawText(pText, textLen, fmt, &r2, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                        d2dRt->DrawText(pText, textLen, fmt, &r3, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                        d2dRt->DrawText(pText, textLen, fmt, &r4, (ID2D1Brush*)strokeBrush, strokeOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                    }
 
-                                    var rMain = new D2D_RECT_F { left = textX, top = y, right = rectRight, bottom = rectBottom };
+                                    var rMain = new D2D_RECT_F { left = textX, top = drawY, right = rectRight, bottom = rectBottom };
                                     d2dRt->DrawText(pText, textLen, fmt, &rMain, activeFillBrush, fillOpts, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                                }
+
+                                if (hasAdvancedTransform)
+                                {
+                                    d2dRt->SetTransform(&identity);
                                 }
                             }
                             CheckHr(d2dRt->EndDraw(null, null), "D2D EndDraw");
@@ -723,11 +887,13 @@ internal static unsafe class WindowsGpuDanmakuBurner
 
                     if (duration100ns > 0 && progress != null)
                     {
+                        if (firstPts100ns < 0) firstPts100ns = timestamp100ns;
                         var now = Environment.TickCount64;
-                        if (now - lastProgressTick >= 160)
+                        if (now - lastProgressTick >= 100)
                         {
                             lastProgressTick = now;
-                            var frac = Math.Clamp((double)timestamp100ns / duration100ns, 0.0, 0.99);
+                            var rel = Math.Max(0L, timestamp100ns - firstPts100ns);
+                            var frac = Math.Clamp((double)rel / duration100ns, 0.0, 0.99);
                             progress(frac, true).GetAwaiter().GetResult();
                         }
                     }
@@ -745,6 +911,11 @@ internal static unsafe class WindowsGpuDanmakuBurner
         }
         finally
         {
+            foreach (var entry in basGeomCache.Values)
+            {
+                if (entry.Geom != 0) ((ID2D1PathGeometry*)entry.Geom)->Release();
+            }
+            basGeomCache.Clear();
             foreach (var ptr in formatCache.Values)
             {
                 if (ptr != 0) ((IDWriteTextFormat*)ptr)->Release();
@@ -795,6 +966,86 @@ internal static unsafe class WindowsGpuDanmakuBurner
         b = (rgb & 0xFF) / 255f,
         a = alpha,
     };
+
+    private static ID2D1PathGeometry* CreateBasPathGeometry(ID2D1Factory* factory, string svgPathData)
+    {
+        var segs = SvgPathParser.Parse(svgPathData);
+        if (segs.Count == 0) return null;
+        ID2D1PathGeometry* geom = null;
+        ID2D1GeometrySink* sink = null;
+        try
+        {
+            if (factory->CreatePathGeometry(&geom).Failed || geom == null) return null;
+            if (geom->Open(&sink).Failed || sink == null) { Release(ref geom); return null; }
+            sink->SetFillMode(D2D1_FILL_MODE.D2D1_FILL_MODE_WINDING);
+            var figureOpen = false;
+            for (var i = 0; i < segs.Count; i++)
+            {
+                var s = segs[i];
+                switch (s.Command)
+                {
+                    case SvgPathParser.CmdMove:
+                        if (figureOpen) sink->EndFigure(D2D1_FIGURE_END.D2D1_FIGURE_END_OPEN);
+                        sink->BeginFigure(new D2D_POINT_2F { x = s.X1, y = s.Y1 }, D2D1_FIGURE_BEGIN.D2D1_FIGURE_BEGIN_FILLED);
+                        figureOpen = true;
+                        break;
+                    case SvgPathParser.CmdLine:
+                        if (!figureOpen)
+                        {
+                            sink->BeginFigure(new D2D_POINT_2F { x = s.X1, y = s.Y1 }, D2D1_FIGURE_BEGIN.D2D1_FIGURE_BEGIN_FILLED);
+                            figureOpen = true;
+                        }
+                        else
+                        {
+                            sink->AddLine(new D2D_POINT_2F { x = s.X1, y = s.Y1 });
+                        }
+                        break;
+                    case SvgPathParser.CmdCubic:
+                        if (figureOpen)
+                        {
+                            var bez = new D2D1_BEZIER_SEGMENT
+                            {
+                                point1 = new D2D_POINT_2F { x = s.X1, y = s.Y1 },
+                                point2 = new D2D_POINT_2F { x = s.X2, y = s.Y2 },
+                                point3 = new D2D_POINT_2F { x = s.X3, y = s.Y3 },
+                            };
+                            sink->AddBezier(&bez);
+                        }
+                        break;
+                    case SvgPathParser.CmdQuad:
+                        if (figureOpen)
+                        {
+                            var qbez = new D2D1_QUADRATIC_BEZIER_SEGMENT
+                            {
+                                point1 = new D2D_POINT_2F { x = s.X1, y = s.Y1 },
+                                point2 = new D2D_POINT_2F { x = s.X2, y = s.Y2 },
+                            };
+                            sink->AddQuadraticBezier(&qbez);
+                        }
+                        break;
+                    case SvgPathParser.CmdClose:
+                        if (figureOpen)
+                        {
+                            sink->EndFigure(D2D1_FIGURE_END.D2D1_FIGURE_END_CLOSED);
+                            figureOpen = false;
+                        }
+                        break;
+                }
+            }
+            if (figureOpen) sink->EndFigure(D2D1_FIGURE_END.D2D1_FIGURE_END_OPEN);
+            if (sink->Close().Failed) { Release(ref geom); return null; }
+            return geom;
+        }
+        catch (Exception)
+        {
+            Release(ref geom);
+            return null;
+        }
+        finally
+        {
+            Release(ref sink);
+        }
+    }
 
     private static ID2D1PathGeometry* CreateThumbsUpGeometry(ID2D1Factory* factory)
     {

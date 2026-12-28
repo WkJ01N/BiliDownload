@@ -328,15 +328,17 @@ class DownloadEngine(private val context: Application) {
                             preferences.getString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, null),
                         )
                     val baseDanmakuStyle = DanmakuStyleSettings.load(preferences)
-                    val danmakuStyle = entry.danmakuShowBvidIntroOverride?.let {
-                        baseDanmakuStyle.copy(showSourceBvidIntro = it)
-                    } ?: baseDanmakuStyle
+                    val danmakuStyle = baseDanmakuStyle.copy(
+                        showSourceBvidIntro = entry.danmakuShowBvidIntroOverride ?: baseDanmakuStyle.showSourceBvidIntro,
+                        includeRegularDanmaku = entry.danmakuIncludeRegularOverride ?: baseDanmakuStyle.includeRegularDanmaku,
+                        includeAdvancedDanmaku = entry.danmakuIncludeAdvancedOverride ?: baseDanmakuStyle.includeAdvancedDanmaku,
+                    )
                     val isBiliVideo = entry.item.cid > 0 && !entry.item.usesBridge
                     val wantBvidIntroOnly = isBiliVideo && format == BiliDanmakuFormat.Off &&
                         entry.danmakuShowBvidIntroOverride == true && entry.item.bvid.isNotBlank()
                     val rawBurnComments = if (isBiliVideo && format == BiliDanmakuFormat.BurnMp4) {
                         update("Downloading", 0.96f, "正在拉取全片 B 站弹幕…")
-                        optional { BiliApplication.api.getDanmakuComments(entry.item) }
+                        optional { BiliApplication.api.getDanmakuComments(entry.item, includeSpecialDms = danmakuStyle.includeAdvancedDanmaku) }
                     } else null
                     val burnComments = when {
                         !rawBurnComments.isNullOrEmpty() ->
@@ -363,7 +365,8 @@ class DownloadEngine(private val context: Application) {
                         danmakuStyle = danmakuStyle,
                         onSaved = { uri, actualName, sizeBytes -> complete(uri, actualName, fileSizeBytes = sizeBytes) },
                         onBurnProgress = { frac ->
-                            update("Merging", 0.08f + frac.coerceIn(0f, 1f) * 0.88f, "正在 GPU 硬件烧录弹幕 (${(frac * 100f).toInt().coerceIn(0, 100)}%)")
+                            val pct = (frac.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
+                            update("Merging", 0.02f + frac.coerceIn(0f, 1f) * 0.95f, "正在 GPU 硬件烧录弹幕 ($pct%)")
                         },
                     ) { stageFrac, message -> update("Merging", stageFrac, message) }
                 } else {
@@ -519,7 +522,7 @@ class DownloadEngine(private val context: Application) {
         val mp4 = if (audio == null && video != null && canSaveMp4Directly(video)) {
             video
         } else {
-            status(if (hasBurn) 0.04f else 0.15f, "合并音视频")
+            status(if (hasBurn) 0.01f else 0.15f, "合并音视频")
             val staging = File(work, "merged.mp4")
             val streamCopied = if (video != null && audio != null) {
                 try {
@@ -533,7 +536,7 @@ class DownloadEngine(private val context: Application) {
         var burnedMp4: File? = null
         var fallbackSidecars = sidecars
         if (hasBurn) {
-            status(0.08f, "正在 GPU 硬件烧录弹幕…")
+            status(0.02f, "正在 GPU 硬件烧录弹幕…")
             val burnedTarget = File(work, "burned-danmaku.mp4")
             val ok = try {
                 AndroidGpuDanmakuBurner.burn(mp4, burnedTarget, burnDanmakuComments!!, danmakuStyle, onBurnProgress)
@@ -564,7 +567,7 @@ class DownloadEngine(private val context: Application) {
         val publishedSidecars = if (mkv == null) fallbackSidecars else fallbackSidecars.filterNot { it.format == SidecarFormat.DanmakuAss }
         val finalFile = burnedMp4 ?: mkv ?: mp4
         val finalSize = finalFile.length().takeIf { it > 0L }
-        status(0.96f, "保存视频")
+        status(if (hasBurn) 0.98f else 0.96f, "保存视频")
         return publisher.publish(finalFile, name, mime, null, null, tree, publishedSidecars, collectionDirectory) { uri ->
             onSaved(uri, name, finalSize)
         }
@@ -582,13 +585,13 @@ class DownloadEngine(private val context: Application) {
         if (entry.item.cid <= 0) throw BiliException("该视频不是 B 站视频，无法拉取弹幕。")
         val baseStyle = DanmakuStyleSettings.load(preferences)
         val style = showBvidIntroOverride?.let { baseStyle.copy(showSourceBvidIntro = it) } ?: baseStyle
-        onProgress(0.05f, "正在拉取全片 B 站弹幕…")
-        val rawComments = BiliApplication.api.getDanmakuComments(entry.item).orEmpty()
+        onProgress(0.01f, "正在拉取全片 B 站弹幕…")
+        val rawComments = BiliApplication.api.getDanmakuComments(entry.item, includeSpecialDms = style.includeAdvancedDanmaku).orEmpty()
         val comments = DanmakuLayoutEngine.withSourceBvidIntro(rawComments, entry.item.bvid, style)
         if (comments.isEmpty()) throw BiliException("未能获取到该视频的弹幕。")
         val work = File(downloadCache, "postburn-${entry.id.take(8)}-${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            onProgress(0.08f, "正在读取本地视频…")
+            onProgress(0.02f, "正在读取本地视频…")
             val inputCopy = File(work, "source.mp4")
             withContext(Dispatchers.IO) {
                 val totalBytes = runCatching {
@@ -610,20 +613,22 @@ class DownloadEngine(private val context: Application) {
                                 if (now - lastReportMs >= 100L) {
                                     lastReportMs = now
                                     val copyFrac = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    onProgress(0.08f + copyFrac * 0.07f, "正在读取本地视频…")
+                                    onProgress(0.02f + copyFrac * 0.02f, "正在读取本地视频…")
                                 }
                             }
                         }
                     }
                 } ?: throw BiliException("无法读取本地视频文件，请确认文件未被移动或删除。")
             }
-            onProgress(0.15f, "正在 GPU 硬件烧录弹幕…")
+            onProgress(0.04f, "正在 GPU 硬件烧录弹幕…")
             val outputBurned = File(work, "burned.mp4")
             AndroidGpuDanmakuBurner.burn(inputCopy, outputBurned, comments, style) { frac ->
-                onProgress(0.15f + frac * 0.80f, "正在 GPU 硬件烧录弹幕…")
+                val clamped = frac.coerceIn(0f, 1f)
+                val pct = (clamped * 100f).toInt().coerceIn(0, 100)
+                onProgress(0.04f + clamped * 0.94f, "正在 GPU 硬件烧录弹幕 ($pct%)…")
             }
             val burnedSizeBytes = outputBurned.length().takeIf { it > 0L }
-            onProgress(0.97f, if (overwriteOriginal) "正在覆盖原视频…" else "正在保存带弹幕视频…")
+            onProgress(0.98f, if (overwriteOriginal) "正在覆盖原视频…" else "正在保存带弹幕视频…")
             val resultUri = if (overwriteOriginal) {
                 overwriteVideoUri(srcUri, outputBurned, entry)
             } else {

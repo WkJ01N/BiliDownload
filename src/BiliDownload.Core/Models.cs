@@ -30,8 +30,15 @@ public record MediaItem(string Id, string Title, string PartTitle, string Cover,
 }
 public record MediaCatalog(string Title, IReadOnlyList<MediaItem> Items, string? TargetItemId = null, PlaylistCursor? More = null,
     IReadOnlyList<MediaVariant>? InitialVariants = null, IReadOnlyList<AudioTrack>? InitialAudio = null);
-public record MediaVariant(int Quality, string Label, int Height, string Codec, long? EstimatedBytes = null, string? FormatId = null) {
+public record MediaVariant(int Quality, string Label, int Height, string Codec, long? EstimatedBytes = null, string? FormatId = null, BurnSizeSource? BurnSource = null) {
     public string DisplayLabel => Label + "  " + MediaSize.Format(EstimatedBytes);
+    public BurnSizeEstimate? EstimateBurn(DanmakuBurnProfile profile) => BurnSource?.Estimate(profile);
+    public string BurnDisplayLabel(DanmakuBurnProfile profile, bool gpuBurnAvailable) {
+        var prefix = MediaSize.BurnProfileBadgePrefix(profile);
+        return gpuBurnAvailable
+            ? Label + "  " + (EstimateBurn(profile) is { } b ? $"{prefix}约 {MediaSize.Format(b.NominalBytes)}" : $"{prefix}大小未知")
+            : Label + "  " + (EstimatedBytes is > 0 ? $"原片 {MediaSize.Format(EstimatedBytes)} · 烧录不定" : "烧录大小不定");
+    }
 }
 public record StreamPart(string Key, string Url, string[] Backups);
 public record DownloadPlan(MediaVariant Variant, IReadOnlyList<StreamPart> Video, StreamPart? Audio);
@@ -54,7 +61,9 @@ public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Dire
     BiliDanmakuFormat? DanmakuFormatOverride = null,
     bool? DanmakuShowBvidIntroOverride = null,
     string? DanmakuFilePath = null,
-    long? DanmakuFileSizeBytes = null)
+    long? DanmakuFileSizeBytes = null,
+    bool? DanmakuIncludeRegularOverride = null,
+    bool? DanmakuIncludeAdvancedOverride = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }
@@ -187,4 +196,6 @@ public interface IMediaService
         Task.FromResult<byte[]?>(null);
     Task<IReadOnlyList<DanmakuComment>?> GetDanmakuCommentsAsync(MediaItem item, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<DanmakuComment>?>(null);
+    Task<IReadOnlyList<DanmakuComment>?> GetDanmakuCommentsAsync(MediaItem item, bool includeSpecialDms, CancellationToken ct = default) =>
+        GetDanmakuCommentsAsync(item, ct);
 }

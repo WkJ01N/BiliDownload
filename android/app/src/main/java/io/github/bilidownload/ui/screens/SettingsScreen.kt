@@ -1370,6 +1370,20 @@ internal fun SettingsScreen(
                                 )
                                 SaltSwitch(checked = danmakuStyle.showSourceBvidIntro)
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    dmHaptics.perform(AppHapticKind.Toggle)
+                                    onDanmakuStyleChange(danmakuStyle.copy(includeAdvancedDanmaku = !danmakuStyle.includeAdvancedDanmaku))
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("支持高级弹幕（Mode 7 / BAS 矢量动画）", style = MaterialTheme.typography.bodyMedium)
+                                    Text("解析并渲染 B 站 Mode 7 定位特效与 Mode 9 BAS 矢量动画", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                SaltSwitch(checked = danmakuStyle.includeAdvancedDanmaku)
+                            }
                         }
                     }
                 }
@@ -2178,8 +2192,11 @@ private fun SettingsMotionHeader(
 private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
     val accent = MaterialTheme.colorScheme.primary
     val sampleComments = remember { DanmakuLayoutEngine.samplePreviewComments() }
-    val previewSource = remember(sampleComments, style.showSourceBvidIntro) {
-        DanmakuLayoutEngine.withSourceBvidIntro(sampleComments, DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID, style)
+    val previewSource = remember(sampleComments, style.showSourceBvidIntro, style.includeAdvancedDanmaku) {
+        DanmakuLayoutEngine.withSampleAdvancedPreview(
+            DanmakuLayoutEngine.withSourceBvidIntro(sampleComments, DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID, style),
+            style,
+        )
     }
     val placed = remember(style, previewSource) { DanmakuLayoutEngine.layout(previewSource, 1920, 1080, style) }
     val strokePaint = remember {
@@ -2199,6 +2216,7 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
     val scratchPath = remember { android.graphics.Path() }
     val scratchMatrix = remember { android.graphics.Matrix() }
     val fontMetrics = remember { android.graphics.Paint.FontMetrics() }
+    val previewCamera = remember { android.graphics.Camera() }
 
     Box(
         modifier = Modifier
@@ -2231,12 +2249,20 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
                 for (item in placed) {
-                    val x = if (item.isFixed) {
-                        item.startX * scaleX
+                    val x: Float
+                    val y: Float
+                    if (item.isAdvanced) {
+                        val (px, py) = item.currentPosition(previewTimeMs)
+                        x = px * scaleX
+                        y = py * scaleY
                     } else {
-                        ((item.currentX(previewTimeMs) + 1920f) % 1920f - item.widthPx * 0.25f) * scaleX
+                        x = if (item.isFixed) {
+                            item.startX * scaleX
+                        } else {
+                            ((item.currentX(previewTimeMs) + 1920f) % 1920f - item.widthPx * 0.25f) * scaleX
+                        }
+                        y = item.topY * scaleY
                     }
-                    val y = item.topY * scaleY
                     AndroidGpuDanmakuBurner.drawDanmakuItem(
                         canvas = native,
                         item = item,
@@ -2251,13 +2277,19 @@ private fun DanmakuStylePreviewCard(style: DanmakuStyleSettings) {
                         scratchPath = scratchPath,
                         scratchMatrix = scratchMatrix,
                         fontMetrics = fontMetrics,
+                        opacityOverride = item.currentOpacity(previewTimeMs),
+                        camera = previewCamera,
                     )
                 }
             }
         }
-        val basePlacedCount = placed.count { it.text != "原视频：${DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID}" }
+        val basePlacedCount = placed.count { !it.isAdvanced && it.text != "原视频：${DanmakuLayoutEngine.SAMPLE_PREVIEW_BVID}" }
         Text(
-            text = "实时预览 16:9  $basePlacedCount/${sampleComments.size} 条",
+            text = if (style.includeAdvancedDanmaku) {
+                "实时预览 16:9  $basePlacedCount/${sampleComments.size} 条 + 高级"
+            } else {
+                "实时预览 16:9  $basePlacedCount/${sampleComments.size} 条"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = Color.White.copy(alpha = 0.62f),
             modifier = Modifier
