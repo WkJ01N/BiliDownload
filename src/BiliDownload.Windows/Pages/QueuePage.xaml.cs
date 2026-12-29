@@ -33,7 +33,7 @@ public sealed partial class QueuePage : Page
     private CancellationTokenSource? fileCheckLifetime;
     private bool checkingFiles;
     private bool fileCheckRequested;
-    private int queueTipIndex = Random.Shared.Next(PageFooters.QueueTips.Count);
+    private int queueTipIndex = PageFooters.PickInitialQueueTipIndex(App.Services.Settings.ClickableTipDismissCount);
     private int queueKaomojiIndex = Random.Shared.Next(PageFooters.QueueKaomojis.Count);
     private int completedKaomojiIndex = Random.Shared.Next(PageFooters.CompletedKaomojis.Count);
 
@@ -378,7 +378,10 @@ public sealed partial class QueuePage : Page
 
     private void QueueTips_Click(object sender, RoutedEventArgs e)
     {
-        queueTipIndex = PageFooters.NextDistinctIndex(queueTipIndex, PageFooters.QueueTips.Count);
+        var hintClicks = PageFooters.IsClickableHintTip(queueTipIndex)
+            ? App.Services.RecordClickableTipClicked()
+            : App.Services.Settings.ClickableTipDismissCount;
+        queueTipIndex = PageFooters.NextQueueTipIndex(queueTipIndex, hintClicks);
         queueKaomojiIndex = PageFooters.NextDistinctIndex(queueKaomojiIndex, PageFooters.QueueKaomojis.Count);
         var tip = PageFooters.QueueTips[queueTipIndex];
         var face = PageFooters.QueueKaomojis[queueKaomojiIndex];

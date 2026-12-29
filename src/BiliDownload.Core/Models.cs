@@ -90,7 +90,8 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     string DismissedUpdateVersion = "",
     DanmakuStyleSettings? DanmakuStyle = null,
     bool ScrubberSoftBlur = true,
-    string PerformancePreset = "Balanced")
+    string PerformancePreset = "Balanced",
+    int ClickableTipDismissCount = 0)
 {
     [JsonIgnore]
     public NetworkSettings EffectiveNetwork => Network ?? NetworkSettings.Default;

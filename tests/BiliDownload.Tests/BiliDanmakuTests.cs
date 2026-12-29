@@ -278,12 +278,34 @@ public sealed class BiliDanmakuTests
     [Fact]
     public async Task UserEditedTipsCatalogAndCustomAccentPortableBackupValidateCleanly()
     {
-        Assert.Equal(17, PageFooters.QueueTips.Count);
+        Assert.Equal(31, PageFooters.QueueTips.Count);
         Assert.All(PageFooters.QueueTips, tip =>
         {
             Assert.False(string.IsNullOrWhiteSpace(tip));
             Assert.DoesNotContain("·", tip);
         });
+        Assert.Equal("这里是可以点的哟", PageFooters.QueueTips[PageFooters.ClickableHintTipIndex]);
+        Assert.True(PageFooters.IsClickableHintTip(PageFooters.ClickableHintTipIndex));
+        Assert.False(PageFooters.IsClickableHintTip(0));
+        Assert.Equal(1.0, PageFooters.QueueTipWeight(PageFooters.ClickableHintTipIndex, 0), 3);
+        Assert.Equal(0.20, PageFooters.QueueTipWeight(PageFooters.ClickableHintTipIndex, 1), 3);
+        Assert.Equal(0.10, PageFooters.QueueTipWeight(PageFooters.ClickableHintTipIndex, 5), 3);
+        Assert.Equal(1.0, PageFooters.QueueTipWeight(0, 5), 3);
+
+        var rng0 = new Random(42);
+        var rng1 = new Random(42);
+        var hitsBefore = 0;
+        var hitsAfter = 0;
+        for (var i = 0; i < 4000; i++)
+        {
+            var next0 = PageFooters.NextQueueTipIndex(0, 0, rng0);
+            Assert.NotEqual(0, next0);
+            if (PageFooters.IsClickableHintTip(next0)) hitsBefore++;
+            var next1 = PageFooters.NextQueueTipIndex(0, 2, rng1);
+            Assert.NotEqual(0, next1);
+            if (PageFooters.IsClickableHintTip(next1)) hitsAfter++;
+        }
+        Assert.True(hitsAfter < hitsBefore / 3, $"Expected clickable hint hits to drop sharply: before={hitsBefore}, after={hitsAfter}");
 
         var settings = new AppSettings("D:\\Downloads", AccentColor: "Custom:#33AACC", ScrubberSoftBlur: false, PerformancePreset: "Low");
         var backup = PortableBackup.Create(settings, []);

@@ -127,6 +127,14 @@ public sealed class AppServices : IAsyncDisposable
             SaveSettings(Settings with { HomeGuideExpanded = expanded });
     }
 
+    public int RecordClickableTipClicked()
+    {
+        var next = Math.Min(10, Math.Max(0, Settings.ClickableTipDismissCount) + 1);
+        if (settingsStore.CanSaveAutomatically && Settings.ClickableTipDismissCount != next)
+            SaveSettings(Settings with { ClickableTipDismissCount = next });
+        return next;
+    }
+
     public void SaveSettings(AppSettings settings)
     {
         settings = settings with

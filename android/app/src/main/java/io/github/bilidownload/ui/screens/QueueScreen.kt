@@ -1,5 +1,6 @@
 package io.github.bilidownload.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -648,8 +650,13 @@ internal fun QueueScreen(
 @Composable
 private fun QueueTipsFooter() {
     val haptics = LocalAppHaptics.current
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var clickableHintClicks by remember(prefs) {
+        mutableIntStateOf(prefs.getInt(PageFooters.CLICKABLE_TIP_CLICKS_PREF_KEY, 0).coerceAtLeast(0))
+    }
     var tipIndex by remember {
-        mutableIntStateOf(kotlin.random.Random.nextInt(PageFooters.queueTips.size))
+        mutableIntStateOf(PageFooters.pickInitialQueueTipIndex(clickableHintClicks))
     }
     var kaomojiIndex by remember {
         mutableIntStateOf(kotlin.random.Random.nextInt(PageFooters.queueKaomojis.size))
@@ -667,7 +674,15 @@ private fun QueueTipsFooter() {
                 .clip(RoundedCornerShape(12.dp))
                 .clickable {
                     haptics.perform(AppHapticKind.SubtleTick)
-                    tipIndex = PageFooters.nextDistinctIndex(tipIndex, PageFooters.queueTips.size)
+                    val nextClicks = if (PageFooters.isClickableHintTip(tipIndex)) {
+                        (clickableHintClicks + 1).coerceAtMost(10).also { updated ->
+                            clickableHintClicks = updated
+                            prefs.edit().putInt(PageFooters.CLICKABLE_TIP_CLICKS_PREF_KEY, updated).apply()
+                        }
+                    } else {
+                        clickableHintClicks
+                    }
+                    tipIndex = PageFooters.nextQueueTipIndex(tipIndex, nextClicks)
                     kaomojiIndex = PageFooters.nextDistinctIndex(kaomojiIndex, PageFooters.queueKaomojis.size)
                 }
                 .padding(horizontal = 16.dp, vertical = 8.dp),

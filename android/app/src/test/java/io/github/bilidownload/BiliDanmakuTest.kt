@@ -288,8 +288,29 @@ class BiliDanmakuTest {
 
     @Test
     fun customAccentGeneratorPerformancePresetsAndTipsCatalogWork() {
-        assertEquals(17, PageFooters.queueTips.size)
+        assertEquals(31, PageFooters.queueTips.size)
         assertTrue(PageFooters.queueTips.all { it.isNotBlank() && '·' !in it })
+        assertEquals("这里是可以点的哟", PageFooters.queueTips[PageFooters.clickableHintTipIndex])
+        assertTrue(PageFooters.isClickableHintTip(PageFooters.clickableHintTipIndex))
+        assertFalse(PageFooters.isClickableHintTip(0))
+        assertEquals(1.0, PageFooters.queueTipWeight(PageFooters.clickableHintTipIndex, 0), 0.001)
+        assertEquals(0.20, PageFooters.queueTipWeight(PageFooters.clickableHintTipIndex, 1), 0.001)
+        assertEquals(0.10, PageFooters.queueTipWeight(PageFooters.clickableHintTipIndex, 5), 0.001)
+        assertEquals(1.0, PageFooters.queueTipWeight(0, 5), 0.001)
+
+        val rng0 = kotlin.random.Random(42)
+        val rng1 = kotlin.random.Random(42)
+        var hitsBefore = 0
+        var hitsAfter = 0
+        repeat(4000) {
+            val next0 = PageFooters.nextQueueTipIndex(0, 0, rng0)
+            assertTrue(next0 != 0)
+            if (PageFooters.isClickableHintTip(next0)) hitsBefore++
+            val next1 = PageFooters.nextQueueTipIndex(0, 2, rng1)
+            assertTrue(next1 != 0)
+            if (PageFooters.isClickableHintTip(next1)) hitsAfter++
+        }
+        assertTrue("Expected clickable hint hits to drop sharply: before=$hitsBefore, after=$hitsAfter", hitsAfter < hitsBefore / 3)
 
         // Official Bilibili Pink #FB7299
         assertEquals(androidx.compose.ui.graphics.Color(0xFFFB7299), AccentPreset.Pink.swatchColor)
