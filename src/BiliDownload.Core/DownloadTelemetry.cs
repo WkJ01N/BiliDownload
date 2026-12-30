@@ -27,7 +27,7 @@ public sealed record DownloadTelemetry(double BytesPerSecond, TimeSpan? Remainin
             >= 60 => FormattableString.Invariant($"{seconds / 60}m {seconds % 60}s"),
             _ => FormattableString.Invariant($"{seconds}s")
         };
-        return speed + " · 剩余 " + time;
+        return speed + "  剩余 " + time;
     }
 }
 

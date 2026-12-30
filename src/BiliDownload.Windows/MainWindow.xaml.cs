@@ -84,6 +84,7 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Root_DragOver), true);
         Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Root_DragLeave), true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Root_Drop), true);
+        UiMotion.EnableTapOutsideAnyTextInputUnfocus(Root);
         VersionBadgeText.Text = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.5.2";
         TitleRegion.SizeChanged += (_, e) => VersionBadge.Visibility =
             e.NewSize.Width - TitleRegion.Padding.Left - TitleRegion.Padding.Right >= 176 ? Visibility.Visible : Visibility.Collapsed;
@@ -119,7 +120,7 @@ public sealed partial class MainWindow : Window
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         taskbarProgress = new(hwnd, DispatcherQueue);
         queueRefreshTimer = DispatcherQueue.CreateTimer();
-        queueRefreshTimer.Interval = TimeSpan.FromMilliseconds(180);
+        queueRefreshTimer.Interval = TimeSpan.FromMilliseconds(50);
         queueRefreshTimer.IsRepeating = false;
         queueRefreshTimer.Tick += RefreshQueue_OnTick;
         App.Services.Queue.Changed += ScheduleQueueRefresh;

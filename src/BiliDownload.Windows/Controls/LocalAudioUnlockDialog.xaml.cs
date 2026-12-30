@@ -176,9 +176,9 @@ public sealed partial class LocalAudioUnlockDialog : UserControl
     private static LocalAudioUnlockRow ToRow(LocalUnlockFileResult result, bool unlock)
     {
         var outcome = result.Success
-            ? $"{(unlock ? "已解锁" : "已转码")} · {DisplayName(result.OutputPath!)}"
+            ? $"{(unlock ? "已解锁" : "已转码")}：{DisplayName(result.OutputPath!)}"
             : "失败";
-        if (!string.IsNullOrWhiteSpace(result.Message)) outcome += $" · {result.Message}";
+        if (!string.IsNullOrWhiteSpace(result.Message)) outcome += $"（{result.Message}）";
         return new(DisplayName(result.SourcePath), result.SourcePath, outcome);
     }
 

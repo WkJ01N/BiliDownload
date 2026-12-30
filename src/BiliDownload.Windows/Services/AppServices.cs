@@ -52,7 +52,9 @@ public sealed class AppServices : IAsyncDisposable
         activeYoutube ??= ComponentPackages.FirstOrDefault(p => p.Id == "youtube" && Components.InstalledPath(p) != null);
         var youtube = new YoutubeEngine(() => activeYoutube == null ? null : Components.InstalledPath(activeYoutube),
             Path.Combine(AppContext.BaseDirectory, "Assets", "youtube_bridge.py"), () => ReadCookies(false), () => ReadCookies(true),
-            proxy: target => Network().BridgeProxyFor(target));
+            proxy: target => Network().BridgeProxyFor(target),
+            platformCookies: ReadExternalCookies,
+            network: Network);
         Media = new(Bili, youtube, () => Settings.ExpandRelatedItems, Netease, network: Network);
         var danmakuMuxer = new DanmakuMuxer(
             nativeGpuAvailable: () => WindowsGpuDanmakuBurner.IsAvailable,
@@ -92,7 +94,56 @@ public sealed class AppServices : IAsyncDisposable
         if (IsYoutubeActive(package)) { File.Delete(ActiveYoutubeFile); activeYoutube = null; }
     }
     private string SessionFile(bool x) => Path.Combine(DataDirectory, x ? "x-session.dat" : "youtube-session.dat");
+    private string SessionProfileFile(bool x) => Path.Combine(DataDirectory, x ? "x-profile.json" : "youtube-profile.json");
+    private sealed record PlatformSavedProfile(string? Username);
     public bool HasSession(bool x) => File.Exists(SessionFile(x));
+    public string? GetSessionUsername(bool x)
+    {
+        if (!HasSession(x)) return null;
+        try
+        {
+            var path = SessionProfileFile(x);
+            if (!File.Exists(path)) return null;
+            var profile = JsonSerializer.Deserialize<PlatformSavedProfile>(File.ReadAllText(path));
+            return PlatformProfileProbe.CleanUsername(profile?.Username);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+    public void SaveSessionUsername(bool x, string? username)
+    {
+        var path = SessionProfileFile(x);
+        var clean = PlatformProfileProbe.CleanUsername(username);
+        try
+        {
+            if (clean == null)
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return;
+            }
+            var json = JsonSerializer.Serialize(new PlatformSavedProfile(clean));
+            File.WriteAllText(path + ".tmp", json);
+            File.Move(path + ".tmp", path, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+    public async Task<string?> RefreshPlatformUsernameAsync(bool x, CancellationToken ct = default)
+    {
+        if (!HasSession(x)) return null;
+        string? cookies;
+        try { cookies = ReadCookies(x); }
+        catch (BiliException) { return null; }
+        if (string.IsNullOrWhiteSpace(cookies)) return null;
+        Func<NetworkSettings> network = () => Settings.EffectiveNetwork;
+        var username = x
+            ? await PlatformProfileProbe.FetchXUsernameAsync(cookies, network, ct).ConfigureAwait(false)
+            : await PlatformProfileProbe.FetchYoutubeUsernameAsync(cookies, network, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(username) && HasSession(x))
+            SaveSessionUsername(x, username);
+        return username;
+    }
     private string? ReadCookies(bool x)
     {
         try { return HasSession(x) ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(SessionFile(x)), null, DataProtectionScope.CurrentUser)) : null; }
@@ -104,14 +155,111 @@ public sealed class AppServices : IAsyncDisposable
         var input = File.ReadAllText(path);
         SaveSessionCookies(input, x);
     }
-    public void SaveSessionCookies(string netscapeInput, bool x)
+    public void SaveSessionCookies(string netscapeInput, bool x, string? username = null)
     {
         var text = x ? YoutubeCookies.FilterX(netscapeInput) : YoutubeCookies.Filter(netscapeInput);
         var target = SessionFile(x);
         File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(text), null, DataProtectionScope.CurrentUser));
         File.Move(target + ".tmp", target, true);
+        SaveSessionUsername(x, username);
     }
-    public void ClearSession(bool x) => File.Delete(SessionFile(x));
+    public void ClearSession(bool x)
+    {
+        if (File.Exists(SessionFile(x))) File.Delete(SessionFile(x));
+        SaveSessionUsername(x, null);
+    }
+
+    private string ExternalSessionFile(BridgePlatform platform) =>
+        Path.Combine(DataDirectory, $"{platform.ToString().ToLowerInvariant()}-session.dat");
+
+    private string ExternalSessionProfileFile(BridgePlatform platform) =>
+        Path.Combine(DataDirectory, $"{platform.ToString().ToLowerInvariant()}-profile.json");
+
+    public bool HasExternalSession(BridgePlatform platform) =>
+        ExternalMediaLink.SupportsLoginSession(platform) && File.Exists(ExternalSessionFile(platform));
+
+    public string? GetExternalSessionUsername(BridgePlatform platform)
+    {
+        if (!HasExternalSession(platform)) return null;
+        try
+        {
+            var path = ExternalSessionProfileFile(platform);
+            if (!File.Exists(path)) return null;
+            var profile = JsonSerializer.Deserialize<PlatformSavedProfile>(File.ReadAllText(path));
+            return PlatformProfileProbe.CleanUsername(profile?.Username);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public void SaveExternalSessionUsername(BridgePlatform platform, string? username)
+    {
+        var path = ExternalSessionProfileFile(platform);
+        var clean = PlatformProfileProbe.CleanUsername(username);
+        try
+        {
+            if (clean == null)
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return;
+            }
+            var json = JsonSerializer.Serialize(new PlatformSavedProfile(clean));
+            File.WriteAllText(path + ".tmp", json);
+            File.Move(path + ".tmp", path, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public async Task<string?> RefreshExternalPlatformUsernameAsync(BridgePlatform platform, CancellationToken ct = default)
+    {
+        if (!HasExternalSession(platform)) return null;
+        var cookies = ReadExternalCookies(platform);
+        if (string.IsNullOrWhiteSpace(cookies)) return null;
+        Func<NetworkSettings> network = () => Settings.EffectiveNetwork;
+        var username = await PlatformProfileProbe.FetchExternalUsernameAsync(platform, cookies, network, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(username) && HasExternalSession(platform))
+            SaveExternalSessionUsername(platform, username);
+        return username;
+    }
+
+    public string? ReadExternalCookies(BridgePlatform platform)
+    {
+        if (!HasExternalSession(platform)) return null;
+        try
+        {
+            return Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                File.ReadAllBytes(ExternalSessionFile(platform)), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public void ImportExternalSession(BridgePlatform platform, string path)
+    {
+        if (new FileInfo(path).Length > YoutubeCookies.MaximumBytes)
+            throw new BiliException("会话文件超过 128 KiB，请仅导出该平台的记录。");
+        SaveExternalSessionCookies(platform, File.ReadAllText(path));
+    }
+
+    public void SaveExternalSessionCookies(BridgePlatform platform, string netscapeInput, string? username = null)
+    {
+        var text = YoutubeCookies.FilterExternal(platform, netscapeInput);
+        var target = ExternalSessionFile(platform);
+        File.WriteAllBytes(target + ".tmp", ProtectedData.Protect(Encoding.UTF8.GetBytes(text), null, DataProtectionScope.CurrentUser));
+        File.Move(target + ".tmp", target, true);
+        SaveExternalSessionUsername(platform, username);
+    }
+
+    public void ClearExternalSession(BridgePlatform platform)
+    {
+        var target = ExternalSessionFile(platform);
+        if (File.Exists(target)) File.Delete(target);
+        SaveExternalSessionUsername(platform, null);
+    }
     public event Action? NetworkSettingsChanged;
     public event Action? ClipboardSettingsChanged;
 

@@ -28,7 +28,7 @@ internal sealed class DroppedFiles
             if (audio.Count > 0) labels.Add($"{audio.Count} 个普通音频");
             if (labels.Count == 0) labels.Add("未找到链接文件或受支持的音频");
             if (Truncated) labels.Add("仅显示部分结果");
-            return string.Join(" · ", labels);
+            return string.Join("、", labels);
         }
     }
 

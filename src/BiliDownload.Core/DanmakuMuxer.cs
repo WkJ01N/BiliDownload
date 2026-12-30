@@ -128,10 +128,10 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
             {
                 ct.ThrowIfCancellationRequested();
                 DeleteScratch(output);
-                var hardware = encoder != SoftwareEncoder;
                 var burn = format == BiliDanmakuFormat.BurnMp4;
-                var reporter = burn && progress != null ? new BurnProgress(progress, hardware) : null;
-                if (reporter != null) await progress!(null, hardware);
+                var hardware = burn && encoder != SoftwareEncoder;
+                var reporter = progress != null ? new BurnProgress(progress, hardware) : null;
+                if (reporter != null && burn) await progress!(null, hardware);
                 var args = BuildArguments(format, videos, audio, output, encoder);
                 try
                 {
@@ -177,7 +177,7 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
     internal static List<string> BuildArguments(BiliDanmakuFormat format, IReadOnlyList<string> videos, string? audio, string output, string encoder)
     {
         var burn = format == BiliDanmakuFormat.BurnMp4;
-        var args = new List<string> { "-hide_banner", "-loglevel", burn ? "info" : "error", "-nostdin", "-y", "-protocol_whitelist", "file" };
+        var args = new List<string> { "-hide_banner", "-loglevel", "info", "-nostdin", "-y", "-protocol_whitelist", "file" };
         if (videos.Count == 1) args.AddRange(["-i", Path.GetFullPath(videos[0])]);
         else args.AddRange(["-f", "concat", "-safe", "1", "-i", ConcatFile]);
         if (audio != null) args.AddRange(["-protocol_whitelist", "file", "-i", Path.GetFullPath(audio)]);
@@ -201,7 +201,8 @@ public sealed class DanmakuMuxer : IDanmakuMuxer
         else
         {
             args.AddRange(["-map", audio == null ? "1:s:0" : "2:s:0", "-c", "copy", "-metadata:s:s:0", "language=chi",
-                "-metadata:s:s:0", "title=B站弹幕", "-disposition:s:0", "default", "-f", "matroska", output]);
+                "-metadata:s:s:0", "title=B站弹幕", "-disposition:s:0", "default",
+                "-nostats", "-stats_period", "0.5", "-progress", "pipe:1", "-f", "matroska", output]);
         }
         return args;
     }

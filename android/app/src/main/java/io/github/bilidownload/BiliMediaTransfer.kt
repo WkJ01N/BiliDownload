@@ -56,6 +56,7 @@ internal suspend fun transferBiliMediaUrl(
     val previous = loadCheckpoint(key, metadata)
     val cachedBytes = file.length()
     if (cachedBytes > 0 && previous?.total == cachedBytes) {
+        onBytes(cachedBytes, cachedBytes)
         progress(1f)
         return
     }
@@ -152,7 +153,7 @@ internal suspend fun transferBiliMediaUrl(
                     count += read
                     transfer.report(read.toLong(), taskBytes?.minus(count)?.takeIf { it >= 0 })
                     val now = System.currentTimeMillis()
-                    if (now - lastProgressMs >= 180L) {
+                    if (now - lastProgressMs >= 80L) {
                         lastProgressMs = now
                         onBytes(count, total)
                         progress(if (total != null && total > 0) count.toFloat() / total else 0f)

@@ -322,7 +322,6 @@ class MainActivity : ComponentActivity() {
         var theme by rememberSaveable { mutableStateOf(prefs.getString("theme", "Default")!!) }
         var accent by rememberSaveable { mutableStateOf(prefs.getString("accent", "Pink") ?: "Pink") }
         var listDensity by rememberSaveable { mutableStateOf(prefs.getString("listDensity", "Standard") ?: "Standard") }
-        var showSettingsDescriptions by rememberSaveable { mutableStateOf(prefs.getBoolean("showSettingsDescriptions", false)) }
         var pageAnimStyle by rememberSaveable { mutableStateOf(prefs.getString("pageAnimStyle", "SharedAxis") ?: "SharedAxis") }
         var pageAnimDurationMs by rememberSaveable { mutableIntStateOf(prefs.getInt("pageAnimDurationMs", 340).coerceIn(200, 520)) }
         var pageAnimDamping by rememberSaveable { mutableFloatStateOf(prefs.getFloat("pageAnimDamping", 0.90f).coerceIn(0.72f, 1.0f)) }
@@ -422,6 +421,15 @@ class MainActivity : ComponentActivity() {
             val youtube = BiliApplication.youtube
             val ytAccount by youtube.session.account.collectAsStateWithLifecycle()
             val xAccount by youtube.xSession.account.collectAsStateWithLifecycle()
+            val douyinAccount by youtube.douyinSession.account.collectAsStateWithLifecycle()
+            val xhsAccount by youtube.xiaohongshuSession.account.collectAsStateWithLifecycle()
+            val instagramAccount by youtube.instagramSession.account.collectAsStateWithLifecycle()
+            val pixivAccount by youtube.pixivSession.account.collectAsStateWithLifecycle()
+            val osuAccount by youtube.osuSession.account.collectAsStateWithLifecycle()
+            val niconicoAccount by youtube.niconicoSession.account.collectAsStateWithLifecycle()
+            val facebookAccount by youtube.facebookSession.account.collectAsStateWithLifecycle()
+            val tiktokAccount by youtube.tiktokSession.account.collectAsStateWithLifecycle()
+            val twitchAccount by youtube.twitchSession.account.collectAsStateWithLifecycle()
             val netease = BiliApplication.netease
             val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
             var searchMode by rememberSaveable { mutableStateOf(false) }
@@ -971,15 +979,111 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(ytAccount.loggedIn, ytAccount.username, currentTab, settingsSubPage) {
+                if (currentTab == 3 && settingsSubPage == "Accounts" && ytAccount.loggedIn &&
+                    PlatformProfileProbe.cleanUsername(ytAccount.username) == null
+                ) {
+                    val cookies = withContext(Dispatchers.IO) { youtube.session.get() }
+                    if (cookies.isNotBlank()) {
+                        val name = PlatformProfileProbe.fetchYoutubeUsername(cookies)
+                        if (!name.isNullOrBlank()) youtube.session.updateProfile(name)
+                    }
+                }
+            }
+
+            LaunchedEffect(xAccount.loggedIn, xAccount.username, currentTab, settingsSubPage) {
+                if (currentTab == 3 && settingsSubPage == "Accounts" && xAccount.loggedIn) {
+                    val normalized = PlatformProfileProbe.normalizeXUsername(xAccount.username)
+                    if (normalized != null && normalized != xAccount.username) {
+                        youtube.xSession.updateProfile(normalized)
+                    } else if (normalized == null) {
+                        val cookies = withContext(Dispatchers.IO) { youtube.xSession.get() }
+                        if (cookies.isNotBlank()) {
+                            val name = PlatformProfileProbe.fetchXUsername(cookies)
+                            if (!name.isNullOrBlank()) youtube.xSession.updateProfile(name)
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(
+                currentTab, settingsSubPage,
+                douyinAccount.loggedIn, douyinAccount.username,
+                xhsAccount.loggedIn, xhsAccount.username,
+                instagramAccount.loggedIn, instagramAccount.username,
+                pixivAccount.loggedIn, pixivAccount.username,
+                osuAccount.loggedIn, osuAccount.username,
+                niconicoAccount.loggedIn, niconicoAccount.username,
+                facebookAccount.loggedIn, facebookAccount.username,
+                tiktokAccount.loggedIn, tiktokAccount.username,
+                twitchAccount.loggedIn, twitchAccount.username,
+            ) {
+                if (currentTab != 3 || settingsSubPage != "Accounts") return@LaunchedEffect
+                val targets = listOf(
+                    Triple(BridgePlatform.Douyin, douyinAccount, youtube.douyinSession),
+                    Triple(BridgePlatform.Xiaohongshu, xhsAccount, youtube.xiaohongshuSession),
+                    Triple(BridgePlatform.Instagram, instagramAccount, youtube.instagramSession),
+                    Triple(BridgePlatform.Pixiv, pixivAccount, youtube.pixivSession),
+                    Triple(BridgePlatform.Osu, osuAccount, youtube.osuSession),
+                    Triple(BridgePlatform.NicoNico, niconicoAccount, youtube.niconicoSession),
+                    Triple(BridgePlatform.Facebook, facebookAccount, youtube.facebookSession),
+                    Triple(BridgePlatform.TikTok, tiktokAccount, youtube.tiktokSession),
+                    Triple(BridgePlatform.Twitch, twitchAccount, youtube.twitchSession),
+                )
+                for ((platform, acc, sess) in targets) {
+                    if (acc.loggedIn && PlatformProfileProbe.cleanUsername(acc.username) == null) {
+                        if (!acc.username.isNullOrBlank()) sess.updateProfile("")
+                        launch {
+                            val cookies = withContext(Dispatchers.IO) { sess.get() }
+                            if (cookies.isNotBlank()) {
+                                val name = PlatformProfileProbe.fetchExternalUsername(platform, cookies)
+                                if (!name.isNullOrBlank()) sess.updateProfile(name)
+                            }
+                        }
+                    }
+                }
+            }
+
             var importingX by rememberSaveable { mutableStateOf(false) }
+            var importingExternal by rememberSaveable { mutableStateOf<String?>(null) }
             val cookiePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) scope.launch {
+                    val targetExternal = importingExternal?.let(BridgePlatform::fromWire)
+                    val targetIsX = importingX
                     try {
-                        youtube.import(uri, importingX)
-                        invalidateParseCache()
-                        sizeCache.clear(); audioCache.clear(); detailAttempt++
-                        message = "会话已导入，可返回重试。"
-                        messageIsError = false
+                        if (targetExternal != null) {
+                            youtube.importExternal(uri, targetExternal)
+                            invalidateParseCache()
+                            sizeCache.clear(); audioCache.clear(); detailAttempt++
+                            message = "${targetExternal.label} 会话已导入，可返回重试。"
+                            messageIsError = false
+                            scope.launch {
+                                val targetSession = youtube.externalSession(targetExternal) ?: return@launch
+                                val cookies = withContext(Dispatchers.IO) { targetSession.get() }
+                                if (cookies.isNotBlank()) {
+                                    val name = PlatformProfileProbe.fetchExternalUsername(targetExternal, cookies)
+                                    if (!name.isNullOrBlank()) targetSession.updateProfile(name)
+                                }
+                            }
+                        } else {
+                            youtube.import(uri, targetIsX)
+                            invalidateParseCache()
+                            sizeCache.clear(); audioCache.clear(); detailAttempt++
+                            message = "会话已导入，可返回重试。"
+                            messageIsError = false
+                            scope.launch {
+                                val targetSession = if (targetIsX) youtube.xSession else youtube.session
+                                val cookies = withContext(Dispatchers.IO) { targetSession.get() }
+                                if (cookies.isNotBlank()) {
+                                    val name = if (targetIsX) {
+                                        PlatformProfileProbe.fetchXUsername(cookies)
+                                    } else {
+                                        PlatformProfileProbe.fetchYoutubeUsername(cookies)
+                                    }
+                                    if (!name.isNullOrBlank()) targetSession.updateProfile(name)
+                                }
+                            }
+                        }
                     } catch (e: Exception) {
                         message = if (e is BiliException) e.message.orEmpty() else "无法导入会话文件。"
                         messageIsError = true
@@ -988,7 +1092,13 @@ class MainActivity : ComponentActivity() {
             }
 
             fun importCookieFile(isX: Boolean) {
+                importingExternal = null
                 importingX = isX
+                cookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
+            }
+
+            fun importExternalCookieFile(platform: BridgePlatform) {
+                importingExternal = platform.wire
                 cookiePicker.launch(arrayOf("text/*", "application/octet-stream"))
             }
 
@@ -1243,6 +1353,25 @@ class MainActivity : ComponentActivity() {
                         LoginOutcome.Success -> { message = "网易云音乐登录成功，可返回重试。"; messageIsError = false }
                         LoginOutcome.Failed -> { message = result.message ?: "网易云音乐登录失败，请重试。"; messageIsError = true }
                         LoginOutcome.Canceled -> Unit
+                    }
+                    LoginPlatform.Douyin, LoginPlatform.Xiaohongshu, LoginPlatform.Instagram, LoginPlatform.Pixiv,
+                    LoginPlatform.Osu, LoginPlatform.NicoNico, LoginPlatform.Facebook, LoginPlatform.TikTok, LoginPlatform.Twitch -> {
+                        val name = when (pendingPlatform) {
+                            LoginPlatform.Douyin -> "抖音"
+                            LoginPlatform.Xiaohongshu -> "小红书"
+                            LoginPlatform.Instagram -> "Instagram"
+                            LoginPlatform.Pixiv -> "Pixiv"
+                            LoginPlatform.Osu -> "osu!"
+                            LoginPlatform.NicoNico -> "NicoNico"
+                            LoginPlatform.Facebook -> "Facebook"
+                            LoginPlatform.TikTok -> "TikTok"
+                            else -> "Twitch"
+                        }
+                        when (result.outcome) {
+                            LoginOutcome.Success -> { message = "$name 会话已保存，可返回重试。"; messageIsError = false }
+                            LoginOutcome.Failed -> { message = result.message ?: "$name 登录失败，请重试。"; messageIsError = true }
+                            LoginOutcome.Canceled -> Unit
+                        }
                     }
                     LoginPlatform.Bilibili -> {
                         if (currentTab == 3 && result.outcome == LoginOutcome.Success) {
@@ -1701,7 +1830,7 @@ class MainActivity : ComponentActivity() {
                     ui = PortableUiSettings(
                         autoJumpToQueueOnDownload = autoJumpQueueOnDownload,
                         autoJumpToCompletedOnFinish = autoJumpCompletedOnFinish,
-                        showSettingDescriptions = showSettingsDescriptions,
+                        showSettingDescriptions = false,
                         showHomeQuickFab = quickFabEnabled,
                     ),
                 )
@@ -1730,7 +1859,6 @@ class MainActivity : ComponentActivity() {
                     settings.ui?.let { ui ->
                         putBoolean("autoJumpQueueOnDownload", ui.autoJumpToQueueOnDownload)
                         putBoolean("autoJumpCompletedOnFinish", ui.autoJumpToCompletedOnFinish)
-                        putBoolean("showSettingsDescriptions", ui.showSettingDescriptions)
                         putBoolean("quickFabEnabled", ui.showHomeQuickFab)
                     }
                 }
@@ -1749,7 +1877,6 @@ class MainActivity : ComponentActivity() {
                 settings.ui?.let { ui ->
                     autoJumpQueueOnDownload = ui.autoJumpToQueueOnDownload
                     autoJumpCompletedOnFinish = ui.autoJumpToCompletedOnFinish
-                    showSettingsDescriptions = ui.showSettingDescriptions
                     quickFabEnabled = ui.showHomeQuickFab
                 }
                 BiliApplication.engine.configureDownloads {
@@ -3289,7 +3416,7 @@ class MainActivity : ComponentActivity() {
                                             kind = searchKind,
                                             collections = searchCollections,
                                             expandedTitle = expandedSearchCollection?.let {
-                                                if (searchKind == NeteaseSearchKind.Artist) "${it.title} · 热门歌曲" else it.title
+                                                if (searchKind == NeteaseSearchKind.Artist) "${it.title} 热门歌曲" else it.title
                                             },
                                             noResults = searchFinished && searchOffset == null && searchCollections.isEmpty() && media.isEmpty(),
                                         ),
@@ -3596,7 +3723,6 @@ class MainActivity : ComponentActivity() {
                                     theme = theme,
                                     accent = accent,
                                     listDensity = listDensity,
-                                    showSettingsDescriptions = showSettingsDescriptions,
                                     pageAnimStyle = pageAnimStyle,
                                     pageAnimDurationMs = pageAnimDurationMs,
                                     pageAnimDamping = pageAnimDamping,
@@ -3633,6 +3759,25 @@ class MainActivity : ComponentActivity() {
                                     directory = directory,
                                     namingDraft = namingDraft,
                                     onLogin = { launchLogin(LoginPlatform.Bilibili) },
+                                    onRefreshBiliAccount = {
+                                        scope.launch {
+                                            try {
+                                                val nav = BiliApplication.api.api("https://api.bilibili.com/x/web-interface/nav")
+                                                val loggedIn = nav.optBoolean("isLogin")
+                                                message = if (loggedIn) {
+                                                    "Bilibili 登录状态正常（${nav.optString("uname").ifBlank { "已登录" }}）"
+                                                } else {
+                                                    "登录后可下载高画质与大会员视频"
+                                                }
+                                                messageIsError = false
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                message = if (e is BiliException) e.message.orEmpty() else "暂时无法验证登录状态，请检查网络。"
+                                                messageIsError = true
+                                            }
+                                        }
+                                    },
                                     onLogout = {
                                         BiliApplication.session.clear()
                                         android.webkit.CookieManager.getInstance().removeAllCookies(null)
@@ -3656,6 +3801,15 @@ class MainActivity : ComponentActivity() {
                                         message = "X 账号已退出"; messageIsError = false
                                     },
                                     neteaseAccount = neteaseAccount,
+                                    douyinAccount = douyinAccount,
+                                    xhsAccount = xhsAccount,
+                                    instagramAccount = instagramAccount,
+                                    pixivAccount = pixivAccount,
+                                    osuAccount = osuAccount,
+                                    niconicoAccount = niconicoAccount,
+                                    facebookAccount = facebookAccount,
+                                    tiktokAccount = tiktokAccount,
+                                    twitchAccount = twitchAccount,
                                     onLoginNetease = { launchLogin(LoginPlatform.Netease) },
                                     onImportNeteaseCookies = { importNeteaseCookies() },
                                     onClearNeteaseSession = {
@@ -3663,6 +3817,28 @@ class MainActivity : ComponentActivity() {
                                         invalidateParseCache()
                                         sizeCache.clear(); audioCache.clear(); detailAttempt++
                                         message = "网易云账号已退出"; messageIsError = false
+                                    },
+                                    onLoginExternal = { platform ->
+                                        val target = when (platform) {
+                                            BridgePlatform.Douyin -> LoginPlatform.Douyin
+                                            BridgePlatform.Xiaohongshu -> LoginPlatform.Xiaohongshu
+                                            BridgePlatform.Instagram -> LoginPlatform.Instagram
+                                            BridgePlatform.Pixiv -> LoginPlatform.Pixiv
+                                            BridgePlatform.Osu -> LoginPlatform.Osu
+                                            BridgePlatform.NicoNico -> LoginPlatform.NicoNico
+                                            BridgePlatform.Facebook -> LoginPlatform.Facebook
+                                            BridgePlatform.TikTok -> LoginPlatform.TikTok
+                                            BridgePlatform.Twitch -> LoginPlatform.Twitch
+                                            else -> null
+                                        }
+                                        if (target != null) launchLogin(target)
+                                    },
+                                    onImportExternalCookies = { platform -> importExternalCookieFile(platform) },
+                                    onClearExternalSession = { platform ->
+                                        youtube.externalSession(platform)?.clear()
+                                        invalidateParseCache()
+                                        sizeCache.clear(); audioCache.clear(); detailAttempt++
+                                        message = "${platform.label} 会话已移除"; messageIsError = false
                                     },
                                     onOpenComponentDialog = { requestComponent("settings") },
                                     onUninstallLegacy = { legacy ->
@@ -3674,10 +3850,6 @@ class MainActivity : ComponentActivity() {
                                     onThemeChange = { value -> theme = value; prefs.edit { putString("theme", value) } },
                                     onAccentChange = { value -> accent = value; prefs.edit { putString("accent", value) } },
                                     onListDensityChange = { value -> listDensity = value; prefs.edit { putString("listDensity", value) } },
-                                    onShowSettingsDescriptionsChange = { checked ->
-                                        showSettingsDescriptions = checked
-                                        prefs.edit { putBoolean("showSettingsDescriptions", checked) }
-                                    },
                                     onPageAnimStyleChange = { value -> pageAnimStyle = value; prefs.edit { putString("pageAnimStyle", value) } },
                                     onPageAnimDurationChange = { value -> pageAnimDurationMs = value; prefs.edit { putInt("pageAnimDurationMs", value) } },
                                     onPageAnimDampingChange = { value -> pageAnimDamping = value; prefs.edit { putFloat("pageAnimDamping", value) } },

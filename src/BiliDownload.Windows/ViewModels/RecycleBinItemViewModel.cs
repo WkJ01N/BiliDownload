@@ -27,7 +27,7 @@ public sealed class RecycleBinItemViewModel(RecycledTaskData data, int autoDelet
         get
         {
             var deleted = RecycleBinPolicy.FormatDeletedAt(Data.DeletedAt, DateTimeOffset.UtcNow);
-            return string.IsNullOrWhiteSpace(FileName) ? deleted : $"{deleted} · {FileName}";
+            return string.IsNullOrWhiteSpace(FileName) ? deleted : $"{deleted}  {FileName}";
         }
     }
 

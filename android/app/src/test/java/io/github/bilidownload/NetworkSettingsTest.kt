@@ -20,14 +20,49 @@ class NetworkSettingsTest {
     }
 
     @Test
-    fun rejectsInvalidOrCredentialBearingProxyAddresses() {
+    fun acceptsCredentialBearingProxiesAndRejectsMalformedAddresses() {
         val invalid = listOf("", "https://proxy.example", "http:///proxy.example", "http://proxy.example:",
             "http://proxy.example:0", "http://proxy.example:65536", "http://proxy.example:bad",
             "http://proxy.example/path", "http://proxy.example?query", "http://proxy.example#fragment",
-            "http://user%40proxy.example:1234", "http://proxy.example\n")
+            "http://user%40proxy.example:1234", "http://proxy.example\n", "http://:secret@proxy.example",
+            "http://a@b@proxy.example")
         invalid.forEach { assertThrows(IllegalArgumentException::class.java) { customProxy(it) } }
-        val rejected = assertThrows(IllegalArgumentException::class.java) { customProxy("http://user:secret@proxy.example") }
-        assertEquals("代理地址不能包含用户名或密码。", rejected.message)
+        val authed = customProxy("http://user:secret@proxy.example")
+        assertEquals("http://user:secret@proxy.example:80", authed.proxyAddress)
+        assertEquals("http://user:***@proxy.example:80", NetworkSettings.maskProxyAddress(authed.proxyAddress))
+        assertEquals("", NetworkSettings.stripProxyCredentials(authed.proxyAddress))
+    }
+
+    @Test
+    fun supportsOverseasRoutingPlatformOverridesAndPresets() {
+        val settings = NetworkSettings.validate(
+            mode = ProxyMode.Custom,
+            address = "http://127.0.0.1:7890",
+            realIp = "",
+            routingMode = ProxyRoutingMode.OverseasOnly,
+            platformProxies = mapOf(
+                "instagram" to "socks5h://res_user:res_pass@10.0.0.2:1080",
+                "youtube" to "direct",
+            ),
+            preferIpv4 = true,
+            connectTimeoutSeconds = 20,
+            retryCount = 4,
+            presets = listOf(ProxyPreset("Clash", ProxyMode.Custom, "http://127.0.0.1:7890", ProxyRoutingMode.OverseasOnly)),
+        )
+        assertEquals(ResolvedRouteKind.DomesticDirect, settings.resolveRoute(URI("https://api.bilibili.com/x/web-interface/nav")).kind)
+        assertEquals("", settings.bridgeProxy(URI("https://www.douyin.com/video/123")))
+        assertEquals(ResolvedRouteKind.PlatformOverride, settings.resolveRoute(URI("https://www.instagram.com/p/abc/")).kind)
+        assertEquals("socks5h://res_user:res_pass@10.0.0.2:1080", settings.bridgeProxy(URI("https://www.instagram.com/p/abc/")))
+        assertEquals(ResolvedRouteKind.PlatformDirect, settings.resolveRoute(URI("https://www.youtube.com/watch?v=123")).kind)
+        assertEquals("", settings.bridgeProxy(URI("https://www.youtube.com/watch?v=123")))
+        assertEquals("http://127.0.0.1:7890", settings.bridgeProxy(URI("https://osu.ppy.sh/home")))
+        assertEquals(20, settings.connectTimeoutSeconds)
+        assertEquals(4, settings.retryCount)
+        assertEquals(1, settings.presets.size)
+
+        val extended = NetworkSettings.validate(ProxyMode.System, "", "", connectTimeoutSeconds = 180, retryCount = 12)
+        assertEquals(180, extended.connectTimeoutSeconds)
+        assertEquals(12, extended.retryCount)
     }
 
     @Test
@@ -72,7 +107,7 @@ class NetworkSettingsTest {
         assertEquals("", legacy.proxyAddress)
         assertEquals("", legacy.neteaseRealIp)
 
-        val invalid = NetworkSettings.restore("Custom", "http://user:secret@proxy.example", "invalid")
+        val invalid = NetworkSettings.restore("Custom", "https://proxy.example", "invalid")
         assertEquals(ProxyMode.System, invalid.mode)
         assertEquals("", invalid.proxyAddress)
         assertEquals("", invalid.neteaseRealIp)

@@ -8,10 +8,10 @@ namespace BiliDownload.Tests;
 public sealed class DownloadTelemetryTests
 {
     [Theory]
-    [InlineData(4.2 * 1024 * 1024, 11.25, "4.2 MB/s · 剩余 12s")]
+    [InlineData(4.2 * 1024 * 1024, 11.25, "4.2 MB/s  剩余 12s")]
     [InlineData(1024.0, null, "1.0 KB/s")]
-    [InlineData(512.0, 60.01, "512 B/s · 剩余 1m 1s")]
-    [InlineData(1024.0, 3600.05, "1.0 KB/s · 剩余 1h 0m")]
+    [InlineData(512.0, 60.01, "512 B/s  剩余 1m 1s")]
+    [InlineData(1024.0, 3600.05, "1.0 KB/s  剩余 1h 0m")]
     [InlineData(0.0, 12.0, "0 B/s")]
     public void FormatsSpeedAndEtaIndependentlyOfLocale(double speed, double? seconds, string expected)
     {

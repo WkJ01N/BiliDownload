@@ -52,7 +52,7 @@ public sealed partial class QueuePage
     private void RefreshFilterChrome()
     {
         var count = (PageCriteria with { Query = null }).ActiveFilterCount;
-        var text = count > 0 ? $"· {count}" : "";
+        var text = count > 0 ? $"{count}" : "";
         if (QueueFilterCount.Text == text) return;
         QueueFilterCount.Text = text;
         QueueFilterCount.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;

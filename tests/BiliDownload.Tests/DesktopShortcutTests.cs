@@ -77,7 +77,7 @@ public sealed class DesktopShortcutTests
         Assert.Equal("Dark", settings.Theme);
         Assert.False(settings.AutoJumpToQueueOnDownload);
         Assert.False(settings.AutoJumpToCompletedOnFinish);
-        Assert.True(settings.ShowSettingDescriptions);
+        Assert.False(settings.ShowSettingDescriptions);
         Assert.True(settings.ShowHomeQuickFab);
         Assert.Equal(DesktopShortcut.DefaultPasteAndParse, settings.ShortcutPasteAndParse);
         Assert.Equal(DesktopShortcut.DefaultParse, settings.ShortcutParse);

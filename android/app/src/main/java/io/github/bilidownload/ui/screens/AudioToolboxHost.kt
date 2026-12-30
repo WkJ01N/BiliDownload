@@ -37,6 +37,7 @@ import io.github.bilidownload.ui.components.SaltDropdownMenu
 import io.github.bilidownload.ui.components.SaltDropdownMenuItem
 import io.github.bilidownload.ui.components.SaltTextButton
 import io.github.bilidownload.ui.components.SaltTonalButton
+import io.github.bilidownload.ui.components.saltTrackFocusedInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -149,7 +150,7 @@ private fun AudioBatch.Dialog(toolbox: AudioToolbox, scope: CoroutineScope, onDi
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     completed != null -> {
-                        Text("成功 ${completed.unlocked} 个 · 失败 ${completed.failures.size} 个")
+                        Text("成功 ${completed.unlocked} 个，失败 ${completed.failures.size} 个")
                         for (notice in completed.failures + completed.warnings) Text(notice, style = MaterialTheme.typography.bodySmall)
                     }
                     canceled -> Text("已取消，已保存的文件可在目标目录查看。")
@@ -261,11 +262,11 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 tags?.let { draft ->
-                    OutlinedTextField(draft.title, { editedTitle = it; tags = draft.copy(title = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.title, { editedTitle = it; tags = draft.copy(title = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
                         label = { Text("标题") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.artist, { editedArtist = it; tags = draft.copy(artist = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.artist, { editedArtist = it; tags = draft.copy(artist = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
                         label = { Text("歌手") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.album, { editedAlbum = it; tags = draft.copy(album = it) }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(draft.album, { editedAlbum = it; tags = draft.copy(album = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
                         label = { Text("专辑") }, singleLine = true, enabled = !saving)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         preview?.let {

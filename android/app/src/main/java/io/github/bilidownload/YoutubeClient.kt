@@ -24,6 +24,28 @@ class YoutubeClient(context: Context, val session: Session) {
     private val engine = LocalMediaEngine(context.applicationContext)
     private val contentResolver = context.applicationContext.contentResolver
     val xSession = Session(context,"x-session","BiliDownloadXSession")
+    val douyinSession = Session(context, "douyin-session", "BiliDownloadDouyinSession")
+    val xiaohongshuSession = Session(context, "xiaohongshu-session", "BiliDownloadXhsSession")
+    val instagramSession = Session(context, "instagram-session", "BiliDownloadInstagramSession")
+    val pixivSession = Session(context, "pixiv-session", "BiliDownloadPixivSession")
+    val osuSession = Session(context, "osu-session", "BiliDownloadOsuSession")
+    val niconicoSession = Session(context, "niconico-session", "BiliDownloadNicoNicoSession")
+    val facebookSession = Session(context, "facebook-session", "BiliDownloadFacebookSession")
+    val tiktokSession = Session(context, "tiktok-session", "BiliDownloadTikTokSession")
+    val twitchSession = Session(context, "twitch-session", "BiliDownloadTwitchSession")
+
+    fun externalSession(platform: BridgePlatform): Session? = when (platform) {
+        BridgePlatform.Douyin -> douyinSession
+        BridgePlatform.Xiaohongshu -> xiaohongshuSession
+        BridgePlatform.Instagram -> instagramSession
+        BridgePlatform.Pixiv -> pixivSession
+        BridgePlatform.Osu -> osuSession
+        BridgePlatform.NicoNico -> niconicoSession
+        BridgePlatform.Facebook -> facebookSession
+        BridgePlatform.TikTok -> tiktokSession
+        BridgePlatform.Twitch -> twitchSession
+        else -> null
+    }
     private data class MetadataKey(val request: String, val generation: Long, val proxy: String)
     private val previews = MetadataCache<MetadataKey, JSONObject>()
     internal fun clearCaches() = previews.clear()
@@ -40,6 +62,21 @@ class YoutubeClient(context: Context, val session: Session) {
             out.toByteArray()
         } ?: throw BiliException("无法读取会话文件。")
         (if(x) xSession else session).save(YoutubeCookies.filter(bytes.toString(Charsets.UTF_8), x=x))
+    }
+
+    suspend fun importExternal(uri: Uri, platform: BridgePlatform) = withContext(Dispatchers.IO) {
+        val target = externalSession(platform) ?: throw BiliException("${platform.label} 暂不支持会话导入。")
+        val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val n = stream.read(buffer); if (n < 0) break
+                if (out.size() + n > YoutubeCookies.MAX_BYTES) throw BiliException("会话文件超过 128 KiB，请仅导出对应网站的记录。")
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw BiliException("无法读取会话文件。")
+        target.save(YoutubeCookies.filterExternal(platform, bytes.toString(Charsets.UTF_8)))
     }
     private fun error(code: String): BiliException = when (code) {
         "SessionRequired" -> BiliException("该视频需要 YouTube 账号，请导入会话后重试。", BiliErrorKind.YoutubeSession)
@@ -80,7 +117,15 @@ class YoutubeClient(context: Context, val session: Session) {
             else -> ""
         }
         if (cookies.isNotEmpty()) request.put("cookies", cookies)
+        if (external != null && external.supportsLoginSession) {
+            val extCookies = externalSession(external)?.get().orEmpty()
+            if (extCookies.isNotEmpty()) request.put("platformCookies", extCookies)
+        }
+        val net = BiliApplication.networkSettings.current
         request.put("proxy", proxy ?: proxyFor(request))
+        if (net.preferIpv4) request.put("preferIpv4", true)
+        request.put("connectTimeout", net.connectTimeoutSeconds)
+        request.put("retryCount", net.retryCount)
         engine.run(request, directory, progress, transfer) { code ->
             if (external != null) bridgeError(external, code) else if (platform == "x") xBridgeError(code) else error(code)
         }
@@ -90,9 +135,12 @@ class YoutubeClient(context: Context, val session: Session) {
         return XContent.catalog(info,link)
     }
     private suspend fun metadata(request: JSONObject): JSONObject {
-        val generation = when (request.optString("platform")) {
-            "x" -> xSession.generation
-            "", "youtube" -> session.generation
+        val platform = request.optString("platform")
+        val external = BridgePlatform.fromWire(platform)
+        val generation = when {
+            platform == "x" -> xSession.generation
+            platform.isEmpty() || platform == "youtube" -> session.generation
+            external != null -> externalSession(external)?.generation ?: 0L
             else -> 0L
         }
         val proxy = withContext(Dispatchers.IO) { proxyFor(request) }
@@ -141,6 +189,7 @@ class YoutubeClient(context: Context, val session: Session) {
     }
     suspend fun variants(item: MediaItem): List<Variant> = when {
         item.x != null -> item.x.variants
+        item.isExternalDirectMedia || item.isExternalAudioItem || (item.externalAttachment != null && !item.externalAttachment.startsWith("entry-")) -> emptyList()
         item.externalPlatform != null -> choices(inspectExternal(item, audio = false))
         item.youtubeId != null -> choices(inspect(item.youtubeId, item.music, false))
         else -> BiliApplication.api.previewVariants(item)
@@ -149,6 +198,25 @@ class YoutubeClient(context: Context, val session: Session) {
     internal suspend fun resolve(link: BridgeLink): YoutubeCatalog {
         val audioOnly = link.platform.audioOnly
         val info = inspect(link, audio = audioOnly)
+        if (info.optString("kind") == "collection" && info.has("items")) {
+            val items = bridgeCollection(info, link)
+            if (items.isEmpty()) throw bridgeError(link.platform, "PlatformUnavailable")
+            val firstObj = info.optJSONArray("items")?.optJSONObject(0)
+            val single = items.singleOrNull()
+            val video = if (single != null && !single.isExternalDirectMedia && !single.isExternalAudioItem && firstObj != null)
+                choices(firstObj, "variants").takeIf { it.isNotEmpty() } else if (single?.isExternalDirectMedia == true) emptyList() else null
+            val audio = if (single != null && single.isExternalAudioItem && firstObj != null)
+                AudioMedia.youtube(firstObj, "variants").takeIf { it.isNotEmpty() } else null
+            val title = info.optString("title").takeIf { it.isNotBlank() }
+            return YoutubeCatalog(
+                items = items,
+                target = single?.id,
+                variants = video,
+                audio = audio,
+                defaults = items.map { it.id },
+                collectionTitle = if (items.size > 1) title else null,
+            )
+        }
         val item = bridgeItem(info, link)
         val video = choices(info, if (audioOnly) "videoVariants" else "variants").takeIf { it.isNotEmpty() }
         val audio = AudioMedia.youtube(info, if (audioOnly) "variants" else "audioVariants").takeIf { it.isNotEmpty() }
@@ -181,6 +249,24 @@ class YoutubeClient(context: Context, val session: Session) {
         val audioChoices = (if (link.music) AudioMedia.youtube(info, "variants") else AudioMedia.youtube(info, "audioVariants")).takeIf { it.isNotEmpty() }
         return YoutubeCatalog(listOf(item), item.id, variants = videoChoices, audio = audioChoices)
     }
+    internal data class ExternalDirectDownload(val file: File, val extension: String, val isUgoira: Boolean)
+
+    internal suspend fun fetchExternalDirect(
+        entry: DownloadEntry,
+        dir: File,
+        transfer: DownloadTransfer? = null,
+        progress: (Float) -> Unit,
+    ): ExternalDirectDownload = withContext(Dispatchers.IO) {
+        require(dir.canonicalFile == engine.taskDirectory(entry.id).canonicalFile)
+        val request = mediaRequest(entry.item, "fetch")
+        val result = execute(request, dir, progress, transfer)
+        val name = result.optString("file").ifBlank { throw BiliException("下载文件不完整，请重试。") }
+        val file = File(dir, name).takeIf { it.isFile && it.length() > 0 }
+            ?: throw BiliException("下载文件不完整，请重试。")
+        val ext = result.optString("extension").ifBlank { entry.item.externalExtension ?: ".jpg" }
+        ExternalDirectDownload(file, ext, result.optBoolean("ugoira", false))
+    }
+
     internal suspend fun fetch(entry: DownloadEntry, dir: File, transfer: DownloadTransfer? = null,
                                progress: (Float) -> Unit): Pair<File, File?> = withContext(Dispatchers.IO) {
         require(dir.canonicalFile == engine.taskDirectory(entry.id).canonicalFile)

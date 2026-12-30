@@ -719,6 +719,99 @@ public sealed class BiliDanmakuTests
         Assert.Contains("FFmpeg 质量模式烧录大小不定", ffmpegSummary);
     }
 
+    [Fact]
+    public void PlatformProfileProbeParsesNetscapeCookiesAndYoutubeXUsernames()
+    {
+        var netscape = """
+            # Netscape HTTP Cookie File
+            #HttpOnly_.youtube.com	TRUE	/	TRUE	0	SAPISID	abc123/xyz
+            .youtube.com	TRUE	/	TRUE	100	EXPIRED	old
+            .x.com	TRUE	/	TRUE	0	auth_token	tok999
+            .x.com	TRUE	/	TRUE	0	ct0	csrf888
+            """;
+        var cookies = PlatformProfileProbe.ParseNetscapeCookies(netscape, now: 1_700_000_000L);
+        Assert.Equal("abc123/xyz", cookies["SAPISID"]);
+        Assert.False(cookies.ContainsKey("EXPIRED"));
+        Assert.Equal("tok999", cookies["auth_token"]);
+        Assert.Equal("csrf888", cookies["ct0"]);
+
+        var hash = PlatformProfileProbe.BuildYoutubeSapisidHash("abc123/xyz", 1_700_000_000L);
+        Assert.StartsWith("SAPISIDHASH 1700000000_", hash);
+        Assert.Equal("SAPISIDHASH 1700000000_".Length + 40, hash.Length);
+
+        var ytJson = """{"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":{"accountName":{"simpleText":"Rain Forest"},"channelHandle":{"simpleText":"@rainforest"}}}}}}}]}""";
+        Assert.Equal("Rain Forest", PlatformProfileProbe.ParseYoutubeAccountMenuUsername(ytJson));
+
+        var ytRunsJson = """{"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Channel "},{"text":"One"}]}}}""";
+        Assert.Equal("Channel One", PlatformProfileProbe.ParseYoutubeAccountMenuUsername(ytRunsJson));
+
+        Assert.Equal("@rain_x", PlatformProfileProbe.ParseXAccountUsername("""{"name":"Rain","screen_name":"rain_x"}"""));
+        Assert.Equal("@rain_x", PlatformProfileProbe.ParseXAccountUsername("""{"name":"rain_x","screen_name":"rain_x"}"""));
+        Assert.Equal("@only_handle", PlatformProfileProbe.ParseXAccountUsername("""{"screen_name":"only_handle"}"""));
+        Assert.Null(PlatformProfileProbe.CleanUsername("Sign in"));
+        Assert.Null(PlatformProfileProbe.CleanUsername("登录"));
+        Assert.Null(PlatformProfileProbe.CleanUsername("Avatar image"));
+    }
+
+    [Fact]
+    public void ExternalCookieAuthDetectionRejectsGuestCookiesAndParsesAllPlatformProfiles()
+    {
+        var now = 1_700_000_000L;
+        // Douyin guest cookies (passport_csrf_token, ttwid, s_v_web_id) must NOT trigger login detection.
+        BrowserCookie[] douyinGuest =
+        [
+            new(".douyin.com", "/", true, false, 0, "passport_csrf_token", "abc1234567890"),
+            new(".douyin.com", "/", true, false, 0, "ttwid", "1%7Cguest_ttwid_token"),
+            new(".douyin.com", "/", true, false, 0, "s_v_web_id", "verify_guest_12345"),
+        ];
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Douyin, douyinGuest, now));
+        Assert.Throws<BiliException>(() => YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Douyin, douyinGuest, now));
+
+        BrowserCookie[] douyinAuthed = [.. douyinGuest, new(".douyin.com", "/", true, true, 0, "sessionid", "a1b2c3d4e5f67890")];
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Douyin, douyinAuthed, now));
+        Assert.Contains("sessionid\ta1b2c3d4e5f67890", YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Douyin, douyinAuthed, now));
+
+        // Pixiv guest PHPSESSID without "<uid>_" prefix must NOT trigger login detection.
+        BrowserCookie[] pixivGuest = [new(".pixiv.net", "/", true, true, 0, "PHPSESSID", "9f8e7d6c5b4a3210fedcba9876543210")];
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Pixiv, pixivGuest, now));
+        Assert.Throws<BiliException>(() => YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Pixiv, pixivGuest, now));
+
+        BrowserCookie[] pixivAuthed = [new(".pixiv.net", "/", true, true, 0, "PHPSESSID", "12345678_aBcDeFgHiJkLmNoPqR")];
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Pixiv, pixivAuthed, now));
+        Assert.Equal("12345678", PlatformProfileProbe.ExtractPixivUserId("12345678_aBcDeFgHiJkLmNoPqR"));
+        Assert.Null(PlatformProfileProbe.ExtractPixivUserId("9f8e7d6c5b4a3210fedcba9876543210"));
+
+        // Xiaohongshu guest cookies must NOT trigger strict detection.
+        BrowserCookie[] xhsGuest =
+        [
+            new(".xiaohongshu.com", "/", true, false, 0, "a1", "guest_a1_1234567890"),
+            new(".xiaohongshu.com", "/", true, false, 0, "webId", "guest_webid_1234567890"),
+            new(".xiaohongshu.com", "/", true, true, 0, "web_session", "030037a1234567890abcdef1234567890"),
+        ];
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Xiaohongshu, xhsGuest, now));
+        BrowserCookie[] xhsAuthed = [new(".xiaohongshu.com", "/", true, true, 0, "web_session", "040069a1234567890abcdef1234567890")];
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Xiaohongshu, xhsAuthed, now));
+
+        // Multi-platform profile parsers
+        var ytAuth = PlatformProfileProbe.BuildYoutubeAuthorizationHeader(
+            new Dictionary<string, string> { ["SAPISID"] = "s1", ["__Secure-1PAPISID"] = "s2", ["__Secure-3PAPISID"] = "s3" },
+            now);
+        Assert.NotNull(ytAuth);
+        Assert.Contains("SAPISIDHASH ", ytAuth);
+        Assert.Contains("SAPISID1PHASH ", ytAuth);
+        Assert.Contains("SAPISID3PHASH ", ytAuth);
+        Assert.Equal("@creator_handle", PlatformProfileProbe.ParseYoutubeHtmlUsername("""{"channelHandle":{"simpleText":"@creator_handle"}}"""));
+        Assert.Equal("@alice_x", PlatformProfileProbe.ParseXHomeHtmlUsername("""window.__INITIAL_STATE__={"entities":{"users":{"entities":{"987654":{"name":"Alice","screen_name":"alice_x"}}}}}""", "u%3D987654"));
+        Assert.Equal("抖音达人", PlatformProfileProbe.ParseDouyinAccountUsername("""{"message":"success","data":{"screen_name":"抖音达人","error_code":0}}"""));
+        Assert.Null(PlatformProfileProbe.ParseDouyinAccountUsername("""{"message":"error","data":{"error_code":8,"screen_name":"ignored"}}"""));
+        Assert.Equal("小红书薯队长", PlatformProfileProbe.ParseXiaohongshuAccountUsername("""{"success":true,"data":{"guest":false,"nickname":"小红书薯队长"}}"""));
+        Assert.Null(PlatformProfileProbe.ParseXiaohongshuAccountUsername("""{"success":true,"data":{"guest":true,"nickname":"游客"}}"""));
+        Assert.Equal("Jane Doe (@janedoe)", PlatformProfileProbe.ParseInstagramAccountUsername("""{"user":{"full_name":"Jane Doe","username":"janedoe"}}"""));
+        Assert.Equal("PixivArtist", PlatformProfileProbe.ParsePixivAccountUsername("""{"error":false,"body":{"user_status":{"is_logged_in":true,"user_name":"PixivArtist"}}}"""));
+        Assert.Null(PlatformProfileProbe.ParsePixivAccountUsername("""{"error":false,"body":{"user_status":{"is_logged_in":false,"user_name":"Ghost"}}}"""));
+        Assert.Equal("PixivProfileName", PlatformProfileProbe.ParsePixivAccountUsername("""{"error":false,"body":{"userId":"12345678","name":"PixivProfileName"}}"""));
+    }
+
     private static MemoryStream Xml(string source) => new(Encoding.UTF8.GetBytes(source));
 
     private sealed class DanmakuHandler(byte[] body) : HttpMessageHandler

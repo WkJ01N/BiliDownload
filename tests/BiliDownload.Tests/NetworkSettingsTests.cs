@@ -35,14 +35,54 @@ public sealed class NetworkSettingsTests
         Assert.Throws<BiliException>(() => NetworkSettings.ValidateProxyAddress(address));
 
     [Fact]
-    public void RejectsProxyCredentialsAndRecoversInvalidStoredValues()
+    public void SupportsProxyCredentialsAndRecoversInvalidStoredValues()
     {
-        const string address = "http://user:secret@proxy.example";
-        var settings = new NetworkSettings(ProxyMode.Custom, address, "223.5.5.5");
-        var error = Assert.Throws<BiliException>(() => settings.Validate());
-        Assert.Equal("代理地址不能包含用户名或密码。", error.Message);
-        Assert.Equal(new NetworkSettings(NeteaseRealIp: "223.5.5.5"), settings.RecoverStoredSettings());
+        const string authed = "http://user:secret@proxy.example";
+        var validAuthed = new NetworkSettings(ProxyMode.Custom, authed, "223.5.5.5").Validate();
+        Assert.Equal("http://user:secret@proxy.example:80", validAuthed.ProxyAddress);
+        Assert.Equal("http://user:***@proxy.example:80", NetworkSettings.MaskProxyAddress(validAuthed.ProxyAddress));
+        Assert.True(NetworkSettings.HasProxyCredentials(validAuthed.ProxyAddress));
+        Assert.Equal("", NetworkSettings.StripProxyCredentials(validAuthed.ProxyAddress));
+        Assert.Throws<BiliException>(() => NetworkSettings.ValidateProxyAddress("http://:secret@proxy.example"));
+        Assert.Throws<BiliException>(() => NetworkSettings.ValidateProxyAddress("http://a@b@proxy.example"));
+
+        var invalid = new NetworkSettings(ProxyMode.Custom, "https://proxy.example", "223.5.5.5");
+        Assert.Equal(new NetworkSettings(NeteaseRealIp: "223.5.5.5"), invalid.RecoverStoredSettings());
         Assert.Throws<BiliException>(() => new NetworkSettings(ProxyMode.Custom).Validate());
+    }
+
+    [Fact]
+    public void SupportsOverseasRoutingPlatformOverridesAndPresets()
+    {
+        var settings = new NetworkSettings(
+            Mode: ProxyMode.Custom,
+            ProxyAddress: "http://127.0.0.1:7890",
+            RoutingMode: ProxyRoutingMode.OverseasOnly,
+            PlatformProxies: new Dictionary<string, string>
+            {
+                ["instagram"] = "socks5h://res_user:res_pass@10.0.0.2:1080",
+                ["youtube"] = "direct",
+            },
+            PreferIpv4: true,
+            ConnectTimeoutSeconds: 20,
+            RetryCount: 4,
+            Presets: [new ProxyPreset("Clash", ProxyMode.Custom, "http://127.0.0.1:7890", ProxyRoutingMode.OverseasOnly)]).Validate();
+
+        Assert.Equal(ResolvedRouteKind.DomesticDirect, settings.ResolveRoute(new Uri("https://api.bilibili.com/x/web-interface/nav")).Kind);
+        Assert.Equal("", settings.BridgeProxyFor(new Uri("https://www.douyin.com/video/123")));
+        Assert.Equal(ResolvedRouteKind.PlatformOverride, settings.ResolveRoute(new Uri("https://www.instagram.com/p/abc/")).Kind);
+        Assert.Equal("socks5h://res_user:res_pass@10.0.0.2:1080", settings.BridgeProxyFor(new Uri("https://www.instagram.com/p/abc/")));
+        Assert.Equal(ResolvedRouteKind.PlatformDirect, settings.ResolveRoute(new Uri("https://www.youtube.com/watch?v=123")).Kind);
+        Assert.Equal("", settings.BridgeProxyFor(new Uri("https://www.youtube.com/watch?v=123")));
+        Assert.Equal(ResolvedRouteKind.Custom, settings.ResolveRoute(new Uri("https://osu.ppy.sh/home")).Kind);
+        Assert.Equal("http://127.0.0.1:7890", settings.BridgeProxyFor(new Uri("https://osu.ppy.sh/home")));
+        Assert.Equal(20, settings.EffectiveConnectTimeoutSeconds);
+        Assert.Equal(4, settings.EffectiveRetryCount);
+        Assert.Single(settings.Presets!);
+
+        var extended = new NetworkSettings(ConnectTimeoutSeconds: 180, RetryCount: 12).Validate();
+        Assert.Equal(180, extended.EffectiveConnectTimeoutSeconds);
+        Assert.Equal(12, extended.EffectiveRetryCount);
     }
 
     [Theory]

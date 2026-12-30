@@ -30,6 +30,8 @@ internal static unsafe class WindowsGpuDanmakuBurner
     private const uint MfSourceReaderFlagEndOfStream = 0x00000002;
     private const uint MfSourceReaderFlagStreamTick = 0x00000100;
     private const uint MfVideoInterlaceProgressive = 2;
+    // MF_MPEG4SINK_MOOV_BEFORE_MDAT: places MP4 moov atom before mdat (faststart) for instant seeking/playback.
+    private static readonly Guid MfMpeg4SinkMoovBeforeMdat = new("276d20a7-52f6-4090-9a0e-b363c9b29a8e");
 
     private static readonly Lazy<bool> ProbeResult = new(ProbeHardwareSupport);
     public static bool IsAvailable => ProbeResult.Value;
@@ -172,10 +174,12 @@ internal static unsafe class WindowsGpuDanmakuBurner
             CheckHr(PInvoke.MFCreateDXGIDeviceManager(&resetToken, &dxgiManager), "MFCreateDXGIDeviceManager");
             CheckHr(dxgiManager->ResetDevice((Windows.Win32.System.Com.IUnknown*)d3dDevice, resetToken), "ResetDevice");
 
-            // Create SourceReader with GPU DXVA decode + GPU video processor -> RGB32 (BGRA)
-            CheckHr(PInvoke.MFCreateAttributes(&readerAttrs, 4), "MFCreateAttributes(reader)");
+            // Create SourceReader with pure GPU DXVA/D3D11VA hardware decode -> native NV12.
+            // IMPORTANT: Do NOT set MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING here — Media Foundation's
+            // Video Processor MFT defaults unspecified frame rates to 30fps and resamples 24fps/60fps sources via
+            // nearest-neighbor frame duplication/dropping, causing visible periodic stuttering.
+            CheckHr(PInvoke.MFCreateAttributes(&readerAttrs, 3), "MFCreateAttributes(reader)");
             CheckHr(readerAttrs->SetUnknown(PInvoke.MF_SOURCE_READER_D3D_MANAGER, (Windows.Win32.System.Com.IUnknown*)dxgiManager), "SetD3DManager");
-            CheckHr(readerAttrs->SetUINT32(PInvoke.MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1), "SetAdvVideoProc");
             CheckHr(readerAttrs->SetUINT32(PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1), "SetReaderHwTransforms");
 
             fixed (char* pInput = inputMp4)
@@ -183,24 +187,45 @@ internal static unsafe class WindowsGpuDanmakuBurner
                 CheckHr(PInvoke.MFCreateSourceReaderFromURL(pInput, readerAttrs, &reader), "MFCreateSourceReaderFromURL");
             }
 
-            // Configure video stream -> RGB32 (BGRA D3D11 surface)
+            // Configure video stream -> native NV12 (hardware decoder output, zero frame-rate resampling).
             CheckHr(reader->SetStreamSelection(MfReadWriteAllStreams, false), "DeselectAll");
             CheckHr(reader->SetStreamSelection(MfReadWriteFirstVideoStream, true), "SelectVideo");
             CheckHr(reader->GetNativeMediaType(MfReadWriteFirstVideoStream, 0, &nativeVideoType), "GetNativeVideoType");
 
-            CheckHr(PInvoke.MFCreateMediaType(&rgb32Type), "MFCreateMediaType(argb32)");
-            CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_MAJOR_TYPE, PInvoke.MFMediaType_Video), "SetMajorVideo");
-            CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_ARGB32), "SetSubtypeArgb32");
-            if (reader->SetCurrentMediaType(MfReadWriteFirstVideoStream, null, rgb32Type).Failed)
+            // Resolve true source frame rate from nativeVideoType and MP4 stts ground truth BEFORE setting decode type.
+            var (nativeFpsNum, nativeFpsDen) = GetUInt64PairOrDefault(nativeVideoType, PInvoke.MF_MT_FRAME_RATE, 0, 0);
+            uint fpsNum = nativeFpsNum, fpsDen = nativeFpsDen;
+            if (Mp4FrameRateProbe.TryReadVideoFrameRate(inputMp4, out var mp4FpsNum, out var mp4FpsDen))
             {
-                CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_RGB32), "SetSubtypeRgb32");
-                CheckHr(reader->SetCurrentMediaType(MfReadWriteFirstVideoStream, null, rgb32Type), "SetReaderRgb32");
+                var nativeValid = nativeFpsNum > 0 && nativeFpsDen > 0;
+                var nativeRate = nativeValid ? (double)nativeFpsNum / nativeFpsDen : 0.0;
+                var mp4Rate = (double)mp4FpsNum / mp4FpsDen;
+                // Prefer MP4 stts when native metadata is absent or suspiciously defaulted to 30fps on a non-30fps stream.
+                if (!nativeValid || nativeRate < 5.0 || nativeRate > 240.0 ||
+                    (Math.Abs(nativeRate - 30.0) < 0.05 && Math.Abs(mp4Rate - 30.0) > 0.5))
+                {
+                    fpsNum = mp4FpsNum;
+                    fpsDen = mp4FpsDen;
+                }
+            }
+            if (fpsNum == 0 || fpsDen == 0) { fpsNum = 30; fpsDen = 1; }
+
+            CheckHr(PInvoke.MFCreateMediaType(&rgb32Type), "MFCreateMediaType(nv12)");
+            CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_MAJOR_TYPE, PInvoke.MFMediaType_Video), "SetMajorVideo");
+            CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_NV12), "SetSubtypeNv12");
+            var readerUsesNv12 = reader->SetCurrentMediaType(MfReadWriteFirstVideoStream, null, rgb32Type).Succeeded;
+            if (!readerUsesNv12)
+            {
+                CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_ARGB32), "SetSubtypeArgb32");
+                if (reader->SetCurrentMediaType(MfReadWriteFirstVideoStream, null, rgb32Type).Failed)
+                {
+                    CheckHr(rgb32Type->SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFVideoFormat_RGB32), "SetSubtypeRgb32");
+                    CheckHr(reader->SetCurrentMediaType(MfReadWriteFirstVideoStream, null, rgb32Type), "SetReaderRgb32");
+                }
             }
             CheckHr(reader->GetCurrentMediaType(MfReadWriteFirstVideoStream, &currentVideoType), "GetCurrentVideoType");
 
             var (width, height) = GetUInt64Pair(currentVideoType, PInvoke.MF_MT_FRAME_SIZE);
-            var (fpsNum, fpsDen) = GetUInt64PairOrDefault(currentVideoType, PInvoke.MF_MT_FRAME_RATE, 30, 1);
-            if (fpsNum == 0 || fpsDen == 0) { fpsNum = 30; fpsDen = 1; }
             if (width == 0 || height == 0) throw new BiliException("无法读取视频分辨率。");
             if ((width & 1) != 0 || (height & 1) != 0) throw new BiliException("奇数分辨率视频将自动回退至兼容编码器。");
 
@@ -241,11 +266,12 @@ internal static unsafe class WindowsGpuDanmakuBurner
             var placed = DanmakuLayoutEngine.Layout(comments, (int)width, (int)height, style);
             if (placed.Count == 0) throw new BiliException("没有可渲染的弹幕内容。");
 
-            // Create SinkWriter with GPU hardware H.264 encoder
-            CheckHr(PInvoke.MFCreateAttributes(&writerAttrs, 4), "MFCreateAttributes(writer)");
+            // Create SinkWriter with GPU hardware H.264 encoder + faststart moov placement
+            CheckHr(PInvoke.MFCreateAttributes(&writerAttrs, 5), "MFCreateAttributes(writer)");
             CheckHr(writerAttrs->SetUnknown(PInvoke.MF_SINK_WRITER_D3D_MANAGER, (Windows.Win32.System.Com.IUnknown*)dxgiManager), "SetWriterD3DManager");
             CheckHr(writerAttrs->SetUINT32(PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1), "SetWriterHwTransforms");
             CheckHr(writerAttrs->SetUINT32(PInvoke.MF_SINK_WRITER_DISABLE_THROTTLING, 1), "SetDisableThrottling");
+            writerAttrs->SetUINT32(MfMpeg4SinkMoovBeforeMdat, 1);
 
             fixed (char* pOutput = outputMp4)
             {
@@ -269,6 +295,9 @@ internal static unsafe class WindowsGpuDanmakuBurner
             CheckHr(outVideoType->SetUINT64(PInvoke.MF_MT_PIXEL_ASPECT_RATIO, PackPair(1, 1)), "OutPAR");
             // Prefer H.264 High Profile (100, CABAC) for ~25% smaller output at equal quality
             outVideoType->SetUINT32(PInvoke.MF_MT_MPEG2_PROFILE, 100);
+            var yuvMatrix = height >= 720 ? 1u /* BT.709 */ : 2u /* BT.601 */;
+            outVideoType->SetUINT32(PInvoke.MF_MT_YUV_MATRIX, yuvMatrix);
+            outVideoType->SetUINT32(PInvoke.MF_MT_VIDEO_NOMINAL_RANGE, 2u /* 16-235 studio */);
 
             uint outVideoStreamIdx;
             CheckHr(writer->AddStream(outVideoType, &outVideoStreamIdx), "AddVideoStream");
@@ -281,6 +310,8 @@ internal static unsafe class WindowsGpuDanmakuBurner
             CheckHr(inVideoType->SetUINT64(PInvoke.MF_MT_FRAME_SIZE, PackPair(width, height)), "InFrameSize");
             CheckHr(inVideoType->SetUINT64(PInvoke.MF_MT_FRAME_RATE, PackPair(fpsNum, fpsDen)), "InFrameRate");
             CheckHr(inVideoType->SetUINT64(PInvoke.MF_MT_PIXEL_ASPECT_RATIO, PackPair(1, 1)), "InPAR");
+            inVideoType->SetUINT32(PInvoke.MF_MT_YUV_MATRIX, yuvMatrix);
+            inVideoType->SetUINT32(PInvoke.MF_MT_VIDEO_NOMINAL_RANGE, 2u /* 16-235 studio */);
             CheckHr(writer->SetInputMediaType(outVideoStreamIdx, inVideoType, null), "SetVideoInputType");
 
             // Audio stream: direct compressed pass-through (zero audio re-encoding!)
@@ -420,6 +451,21 @@ internal static unsafe class WindowsGpuDanmakuBurner
             CheckHr(videoDevice->CreateVideoProcessorOutputView((ID3D11Resource*)renderTex, vpEnum, &vpOutDesc, &vpRenderOutView), "CreateVpRenderOutView");
 
             var srcCopyBox = new D3D11_BOX { left = 0, top = 0, front = 0, right = width, bottom = height, back = 1 };
+            var activeRect = new RECT { left = 0, top = 0, right = (int)width, bottom = (int)height };
+            var isHdColor = height >= 720;
+            var yuvColorSpace = new D3D11_VIDEO_PROCESSOR_COLOR_SPACE
+            {
+                // bit 2: YCbCr_Matrix (1=BT.709, 0=BT.601); bits 4-5: Nominal_Range (1=16-235 studio)
+                _bitfield = (isHdColor ? 0x04u : 0x00u) | 0x10u,
+            };
+            var rgbColorSpace = new D3D11_VIDEO_PROCESSOR_COLOR_SPACE
+            {
+                // bit 1: RGB_Range (0=full 0-255); bits 4-5: Nominal_Range (2=0-255 full)
+                _bitfield = 0x20u,
+            };
+            videoContext->VideoProcessorSetStreamSourceRect(videoProc, 0, true, &activeRect);
+            videoContext->VideoProcessorSetStreamDestRect(videoProc, 0, true, &activeRect);
+            videoContext->VideoProcessorSetOutputTargetRect(videoProc, true, &activeRect);
 
             var defaultSampleDur = (long)(10_000_000UL * fpsDen / fpsNum);
             if (defaultSampleDur <= 0) defaultSampleDur = 333_333;
@@ -476,6 +522,8 @@ internal static unsafe class WindowsGpuDanmakuBurner
             var activeBuffer = new List<(int Index, PlacedDanmaku Item)>(64);
             var lastProgressTick = Environment.TickCount64;
             long firstPts100ns = -1;
+            long videoPtsShift100ns = 0;
+            long lastOutVideoPts100ns = long.MinValue;
             var videoDone = false;
             var audioDone = !hasAudio;
             var dxgiBufIid = typeof(IMFDXGIBuffer).GUID;
@@ -516,7 +564,20 @@ internal static unsafe class WindowsGpuDanmakuBurner
                     }
                     if (actualStreamIdx != srcVideoStreamIdx) continue;
 
-                    var ptsMs = (int)(timestamp100ns / 10_000L);
+                    // Normalize small positive startup B-frame composition delay (e.g. +133ms ctts on Bilibili MP4s)
+                    // so video starts cleanly at t=0 without a frozen multi-frame lead-in.
+                    if (firstPts100ns < 0)
+                    {
+                        firstPts100ns = timestamp100ns;
+                        if (timestamp100ns > 0 && timestamp100ns <= 2_500_000)
+                            videoPtsShift100ns = timestamp100ns;
+                    }
+                    var outTimestamp100ns = Math.Max(0L, timestamp100ns - videoPtsShift100ns);
+                    if (lastOutVideoPts100ns != long.MinValue && outTimestamp100ns <= lastOutVideoPts100ns)
+                        outTimestamp100ns = lastOutVideoPts100ns + 1;
+                    lastOutVideoPts100ns = outTimestamp100ns;
+
+                    var ptsMs = (int)(outTimestamp100ns / 10_000L);
                     while (cursor < placed.Count && placed[cursor].EndMs <= ptsMs) cursor++;
                     activeBuffer.Clear();
                     for (var i = cursor; i < placed.Count && placed[i].StartMs <= ptsMs; i++)
@@ -547,6 +608,7 @@ internal static unsafe class WindowsGpuDanmakuBurner
                     IMFSample* outSample = null;
                     try
                     {
+                        var directNv12Ready = false;
                         CheckHr(sample->GetBufferByIndex(0, &srcBuf), "GetBufferByIndex");
                         void* dxgiBufPtr = null;
                         if (srcBuf->QueryInterface(&dxgiBufIid, &dxgiBufPtr).Succeeded && dxgiBufPtr != null)
@@ -560,7 +622,51 @@ internal static unsafe class WindowsGpuDanmakuBurner
                             D3D11_TEXTURE2D_DESC srcDesc;
                             srcTex->GetDesc(&srcDesc);
 
-                            if (srcDesc.Format == DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM &&
+                            // Fast path: frames with zero active danmaku on native NV12 GPU surfaces bypass RGB/D2D entirely.
+                            if (activeBuffer.Count == 0 && srcDesc.Format == DXGI_FORMAT.DXGI_FORMAT_NV12)
+                            {
+                                CheckHr(d3dDevice->CreateTexture2D(&nv12TexDesc, null, &nv12Tex), "CreateNv12Tex(Direct)");
+                                if (srcDesc.Width == width && srcDesc.Height == height)
+                                {
+                                    d3dContext->CopySubresourceRegion(
+                                        (ID3D11Resource*)nv12Tex, 0, 0, 0, 0,
+                                        (ID3D11Resource*)srcTex, subIdx, null);
+                                }
+                                else
+                                {
+                                    CheckHr(videoDevice->CreateVideoProcessorOutputView((ID3D11Resource*)nv12Tex, vpEnum, &vpOutDesc, &vpOutView), "CreateVpOutView(Direct)");
+                                    var srcInDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
+                                    {
+                                        FourCC = 0,
+                                        ViewDimension = D3D11_VPIV_DIMENSION.D3D11_VPIV_DIMENSION_TEXTURE2D,
+                                    };
+                                    srcInDesc.Anonymous.Texture2D = new D3D11_TEX2D_VPIV { MipSlice = 0, ArraySlice = subIdx };
+                                    ID3D11VideoProcessorInputView* srcInView = null;
+                                    try
+                                    {
+                                        CheckHr(videoDevice->CreateVideoProcessorInputView((ID3D11Resource*)srcTex, vpEnum, &srcInDesc, &srcInView), "CreateSrcVpInView(Direct)");
+                                        videoContext->VideoProcessorSetStreamColorSpace(videoProc, 0, &yuvColorSpace);
+                                        videoContext->VideoProcessorSetOutputColorSpace(videoProc, &yuvColorSpace);
+                                        var inStream = new D3D11_VIDEO_PROCESSOR_STREAM
+                                        {
+                                            Enable = true,
+                                            OutputIndex = 0,
+                                            InputFrameOrField = videoFrameIdx,
+                                            PastFrames = 0,
+                                            FutureFrames = 0,
+                                            pInputSurface = srcInView,
+                                        };
+                                        CheckHr(videoContext->VideoProcessorBlt(videoProc, vpOutView, videoFrameIdx, 1, &inStream), "DirectNv12CropBlt");
+                                        videoFrameIdx++;
+                                    }
+                                    finally
+                                    {
+                                        Release(ref srcInView);
+                                    }
+                                }
+                                directNv12Ready = true;
+                            }
+                            else if (srcDesc.Format == DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM &&
                                 srcDesc.Width >= width &&
                                 srcDesc.Height >= height)
                             {
@@ -570,7 +676,7 @@ internal static unsafe class WindowsGpuDanmakuBurner
                             }
                             else
                             {
-                                // Format/alignment conversion on GPU (e.g. B8G8R8X8_UNORM or NV12 -> B8G8R8A8_UNORM)
+                                // Format/alignment conversion on GPU (NV12 -> B8G8R8A8_UNORM with exact activeRect crop)
                                 var srcInDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
                                 {
                                     FourCC = 0,
@@ -581,6 +687,9 @@ internal static unsafe class WindowsGpuDanmakuBurner
                                 try
                                 {
                                     CheckHr(videoDevice->CreateVideoProcessorInputView((ID3D11Resource*)srcTex, vpEnum, &srcInDesc, &srcInView), "CreateSrcVpInView");
+                                    videoContext->VideoProcessorSetStreamColorSpace(videoProc, 0,
+                                        srcDesc.Format == DXGI_FORMAT.DXGI_FORMAT_NV12 ? &yuvColorSpace : &rgbColorSpace);
+                                    videoContext->VideoProcessorSetOutputColorSpace(videoProc, &rgbColorSpace);
                                     var inStream = new D3D11_VIDEO_PROCESSOR_STREAM
                                     {
                                         Enable = true,
@@ -600,21 +709,74 @@ internal static unsafe class WindowsGpuDanmakuBurner
                         }
                         else
                         {
-                            // Fallback: CPU-mapped RGB32 buffer -> Upload into GPU renderTex once
-                            byte* srcData = null;
-                            uint maxLen, curLen;
-                            CheckHr(srcBuf->Lock(&srcData, &maxLen, &curLen), "LockSrcBuf");
-                            try
+                            // Fallback: CPU-mapped buffer (NV12 or RGB32)
+                            if (readerUsesNv12)
                             {
-                                d3dContext->UpdateSubresource((ID3D11Resource*)renderTex, 0, null, srcData, width * 4, width * height * 4);
+                                CheckHr(d3dDevice->CreateTexture2D(&nv12TexDesc, null, &nv12Tex), "CreateNv12Tex(Cpu)");
+                                byte* srcData = null;
+                                uint maxLen, curLen;
+                                CheckHr(srcBuf->Lock(&srcData, &maxLen, &curLen), "LockCpuNv12Buf");
+                                try
+                                {
+                                    d3dContext->UpdateSubresource((ID3D11Resource*)nv12Tex, 0, null, srcData, width, width * height * 3 / 2);
+                                }
+                                finally
+                                {
+                                    srcBuf->Unlock();
+                                }
+                                if (activeBuffer.Count == 0)
+                                {
+                                    directNv12Ready = true;
+                                }
+                                else
+                                {
+                                    var srcInDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
+                                    {
+                                        FourCC = 0,
+                                        ViewDimension = D3D11_VPIV_DIMENSION.D3D11_VPIV_DIMENSION_TEXTURE2D,
+                                    };
+                                    srcInDesc.Anonymous.Texture2D = new D3D11_TEX2D_VPIV { MipSlice = 0, ArraySlice = 0 };
+                                    ID3D11VideoProcessorInputView* srcInView = null;
+                                    try
+                                    {
+                                        CheckHr(videoDevice->CreateVideoProcessorInputView((ID3D11Resource*)nv12Tex, vpEnum, &srcInDesc, &srcInView), "CreateCpuNv12InView");
+                                        videoContext->VideoProcessorSetStreamColorSpace(videoProc, 0, &yuvColorSpace);
+                                        videoContext->VideoProcessorSetOutputColorSpace(videoProc, &rgbColorSpace);
+                                        var inStream = new D3D11_VIDEO_PROCESSOR_STREAM
+                                        {
+                                            Enable = true,
+                                            OutputIndex = 0,
+                                            InputFrameOrField = videoFrameIdx,
+                                            PastFrames = 0,
+                                            FutureFrames = 0,
+                                            pInputSurface = srcInView,
+                                        };
+                                        CheckHr(videoContext->VideoProcessorBlt(videoProc, vpRenderOutView, videoFrameIdx, 1, &inStream), "CpuNv12ToRgbBlt");
+                                    }
+                                    finally
+                                    {
+                                        Release(ref srcInView);
+                                        Release(ref nv12Tex);
+                                    }
+                                }
                             }
-                            finally
+                            else
                             {
-                                srcBuf->Unlock();
+                                byte* srcData = null;
+                                uint maxLen, curLen;
+                                CheckHr(srcBuf->Lock(&srcData, &maxLen, &curLen), "LockSrcBuf");
+                                try
+                                {
+                                    d3dContext->UpdateSubresource((ID3D11Resource*)renderTex, 0, null, srcData, width * 4, width * height * 4);
+                                }
+                                finally
+                                {
+                                    srcBuf->Unlock();
+                                }
                             }
                         }
 
-                        if (activeBuffer.Count > 0)
+                        if (!directNv12Ready && activeBuffer.Count > 0)
                         {
                             d2dRt->BeginDraw();
                             var identity = MakeIdentityTransform();
@@ -835,21 +997,26 @@ internal static unsafe class WindowsGpuDanmakuBurner
                             CheckHr(d2dRt->EndDraw(null, null), "D2D EndDraw");
                         }
 
-                        // Convert BGRA renderTex -> dedicated NV12 GPU texture completely in VRAM (zero race with async HW encoder)
-                        CheckHr(d3dDevice->CreateTexture2D(&nv12TexDesc, null, &nv12Tex), "CreateNv12Tex");
-                        CheckHr(videoDevice->CreateVideoProcessorOutputView((ID3D11Resource*)nv12Tex, vpEnum, &vpOutDesc, &vpOutView), "CreateVpOutView");
-
-                        var vpStream = new D3D11_VIDEO_PROCESSOR_STREAM
+                        if (!directNv12Ready)
                         {
-                            Enable = true,
-                            OutputIndex = 0,
-                            InputFrameOrField = videoFrameIdx,
-                            PastFrames = 0,
-                            FutureFrames = 0,
-                            pInputSurface = vpInView,
-                        };
-                        CheckHr(videoContext->VideoProcessorBlt(videoProc, vpOutView, videoFrameIdx, 1, &vpStream), "VideoProcessorBlt");
-                        videoFrameIdx++;
+                            // Convert BGRA renderTex -> dedicated NV12 GPU texture completely in VRAM (zero race with async HW encoder)
+                            CheckHr(d3dDevice->CreateTexture2D(&nv12TexDesc, null, &nv12Tex), "CreateNv12Tex");
+                            CheckHr(videoDevice->CreateVideoProcessorOutputView((ID3D11Resource*)nv12Tex, vpEnum, &vpOutDesc, &vpOutView), "CreateVpOutView");
+
+                            videoContext->VideoProcessorSetStreamColorSpace(videoProc, 0, &rgbColorSpace);
+                            videoContext->VideoProcessorSetOutputColorSpace(videoProc, &yuvColorSpace);
+                            var vpStream = new D3D11_VIDEO_PROCESSOR_STREAM
+                            {
+                                Enable = true,
+                                OutputIndex = 0,
+                                InputFrameOrField = videoFrameIdx,
+                                PastFrames = 0,
+                                FutureFrames = 0,
+                                pInputSurface = vpInView,
+                            };
+                            CheckHr(videoContext->VideoProcessorBlt(videoProc, vpOutView, videoFrameIdx, 1, &vpStream), "VideoProcessorBlt");
+                            videoFrameIdx++;
+                        }
                         d3dContext->Flush();
 
                         CheckHr(PInvoke.MFCreateDXGISurfaceBuffer(tex2dIid, (Windows.Win32.System.Com.IUnknown*)nv12Tex, 0, false, &outBuf), "MFCreateDXGISurfaceBuffer");
@@ -866,7 +1033,7 @@ internal static unsafe class WindowsGpuDanmakuBurner
 
                         CheckHr(PInvoke.MFCreateSample(&outSample), "MFCreateSample");
                         CheckHr(outSample->AddBuffer(outBuf), "AddBuffer");
-                        CheckHr(outSample->SetSampleTime(timestamp100ns), "SetSampleTime");
+                        CheckHr(outSample->SetSampleTime(outTimestamp100ns), "SetSampleTime");
                         long sampleDur;
                         if (sample->GetSampleDuration(&sampleDur).Failed || sampleDur <= 0)
                             sampleDur = defaultSampleDur;

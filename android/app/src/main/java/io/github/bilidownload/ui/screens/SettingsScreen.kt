@@ -21,6 +21,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,13 +53,19 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.bilidownload.*
 import io.github.bilidownload.R
 import io.github.bilidownload.ui.components.*
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -72,12 +79,20 @@ internal fun SettingsScreen(
     ytAccount: AccountInfo,
     xAccount: AccountInfo,
     neteaseAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    douyinAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    xhsAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    instagramAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    pixivAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    osuAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    niconicoAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    facebookAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    tiktokAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    twitchAccount: AccountInfo = AccountInfo(SessionState.Guest),
     componentState: ComponentState,
     legacyComponents: List<LegacyComponent>,
     theme: String,
     accent: String,
     listDensity: String,
-    showSettingsDescriptions: Boolean,
     pageAnimStyle: String,
     pageAnimDurationMs: Int,
     pageAnimDamping: Float,
@@ -115,6 +130,7 @@ internal fun SettingsScreen(
     namingDraft: String,
     onLogin: () -> Unit,
     onLogout: () -> Unit,
+    onRefreshBiliAccount: () -> Unit = {},
     onLoginYoutube: () -> Unit,
     onImportYoutubeCookies: () -> Unit,
     onClearYoutubeSession: () -> Unit,
@@ -124,12 +140,14 @@ internal fun SettingsScreen(
     onLoginNetease: () -> Unit = {},
     onImportNeteaseCookies: () -> Unit = {},
     onClearNeteaseSession: () -> Unit = {},
+    onLoginExternal: (BridgePlatform) -> Unit = {},
+    onImportExternalCookies: (BridgePlatform) -> Unit = {},
+    onClearExternalSession: (BridgePlatform) -> Unit = {},
     onOpenComponentDialog: () -> Unit,
     onUninstallLegacy: (LegacyComponent) -> Unit,
     onThemeChange: (String) -> Unit,
     onAccentChange: (String) -> Unit,
     onListDensityChange: (String) -> Unit,
-    onShowSettingsDescriptionsChange: (Boolean) -> Unit,
     onPageAnimStyleChange: (String) -> Unit,
     onPageAnimDurationChange: (Int) -> Unit,
     onPageAnimDampingChange: (Float) -> Unit,
@@ -189,9 +207,20 @@ internal fun SettingsScreen(
     var showNavAnimParams by rememberSaveable { mutableStateOf(false) }
     var showDanmakuStylePanel by rememberSaveable { mutableStateOf(false) }
     var showCustomAccentDialog by rememberSaveable { mutableStateOf(false) }
+    var biliMenuOpen by remember { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
     var neteaseMenuOpen by remember { mutableStateOf(false) }
+    var douyinMenuOpen by remember { mutableStateOf(false) }
+    var xhsMenuOpen by remember { mutableStateOf(false) }
+    var instagramMenuOpen by remember { mutableStateOf(false) }
+    var pixivMenuOpen by remember { mutableStateOf(false) }
+    var osuMenuOpen by remember { mutableStateOf(false) }
+    var niconicoMenuOpen by remember { mutableStateOf(false) }
+    var facebookMenuOpen by remember { mutableStateOf(false) }
+    var tiktokMenuOpen by remember { mutableStateOf(false) }
+    var twitchMenuOpen by remember { mutableStateOf(false) }
+    var pendingLoginNotice by remember { mutableStateOf<BridgePlatform?>(null) }
     val namingError = remember(namingDraft) { runCatching { FileNaming.validate(namingDraft) }.exceptionOrNull()?.message }
     val previewName = remember(namingDraft, namingPreviewSample) {
         if (namingError == null) {
@@ -222,10 +251,56 @@ internal fun SettingsScreen(
         )
     }
 
+    pendingLoginNotice?.let { noticePlatform ->
+        SaltDialog(
+            onDismissRequest = { pendingLoginNotice = null },
+            title = {
+                Text(
+                    if (noticePlatform == BridgePlatform.Instagram) "Instagram 登录提示" else "抖音登录提示",
+                )
+            },
+            text = {
+                val body = if (noticePlatform == BridgePlatform.Instagram) {
+                    buildAnnotatedString {
+                        append("若无Instagram账户，请使用")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("干净") }
+                        append("的支持地区的网络环境，并在官方")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("应用内") }
+                        append("进行注册，否则账号可能会被风控")
+                    }
+                } else {
+                    buildAnnotatedString {
+                        append("登录后若遇到扫描二维码验证，")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("请将二维码发送至其他设备") }
+                        append("，然后使用已登录抖音的设备进行扫描")
+                    }
+                }
+                Text(text = body, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                SaltButton(
+                    onClick = {
+                        val target = noticePlatform
+                        dismissWithAnimation {
+                            pendingLoginNotice = null
+                            onLoginExternal(target)
+                        }
+                    },
+                ) { Text("继续登录") }
+            },
+            dismissButton = {
+                SaltTextButton(
+                    onClick = { dismissWithAnimation { pendingLoginNotice = null } },
+                ) { Text("取消") }
+            },
+        )
+    }
+
     BackHandler(enabled = subPage != "Overview") {
         onSubPageChange(if (subPage == "Performance") "Appearance" else "Overview")
     }
 
+    SaltTapOutsideToClearFocus(Modifier.fillMaxSize()) {
     AnimatedContent(
         targetState = subPage,
         transitionSpec = {
@@ -286,57 +361,121 @@ internal fun SettingsScreen(
             ) {
                 item(key = "accounts_header", contentType = "sub_header") { SettingsSubHeader("账号与平台会话", onBack = { onSubPageChange("Overview") }) }
                 item(key = "accounts_card", contentType = "card") {
+                    SaltSectionTitle("平台账号")
+                    val salt = saltColors()
+                    val biliBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Bilibili", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val ytBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("YouTube", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val xBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("X", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val neteaseBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("网易云", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val douyinBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("抖音", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val xhsBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("小红书", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val instagramBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Instagram", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val pixivBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Pixiv", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val osuBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("osu!", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val niconicoBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("NicoNico", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val facebookBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Facebook", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val tiktokBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("TikTok", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val twitchBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Twitch", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
                     SaltCard {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            SaltLeadingIconBox(
-                                iconRes = R.drawable.ic_account,
-                                tint = saltColors().accentSoftFg,
-                                containerColor = saltColors().accentSoftBg,
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_bilibili,
+                            iconTint = biliBrand.foreground,
+                            iconContainerColor = biliBrand.background,
+                            iconBorderColor = biliBrand.borderColor,
+                            title = "Bilibili",
+                            subtitle = when {
+                                account.loggedIn -> account.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                                account.state == SessionState.Expired -> "登录已过期"
+                                else -> "登录后可下载高画质与大会员视频"
+                            },
+                            trailing = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text("Bilibili 账号", style = MaterialTheme.typography.titleMedium)
-                                    SaltStatusBadge("B 站", BadgeTone.Accent)
-                                }
-                                Text(
-                                    account.label,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            AnimatedContent(
-                                targetState = account.loggedIn,
-                                transitionSpec = {
-                                    (scaleIn(initialScale = 0.86f, animationSpec = spring(dampingRatio = 0.68f, stiffness = 500f)) + fadeIn(tween(160)))
-                                        .togetherWith(scaleOut(targetScale = 0.86f, animationSpec = tween(110)) + fadeOut(tween(110)))
-                                },
-                                label = "biliAuthBtn",
-                            ) { loggedIn ->
-                                if (!loggedIn) {
-                                    SaltButton(onClick = onLogin, shape = RoundedCornerShape(10.dp)) {
-                                        Text("登录 B 站")
+                                    SaltTonalButton(
+                                        onClick = onLogin,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = if (account.loggedIn) "重新登录" else "登录",
+                                            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+                                            label = "biliAuthLabel",
+                                        ) { text -> Text(text) }
                                     }
-                                } else {
-                                    SaltTonalButton(onClick = onLogout, shape = RoundedCornerShape(10.dp)) {
-                                        Text("退出登录")
+                                    Box {
+                                        SaltIconButton(
+                                            onClick = { biliMenuOpen = true },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_more_vert),
+                                                contentDescription = "更多选项",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        SaltDropdownMenu(
+                                            expanded = biliMenuOpen,
+                                            onDismissRequest = { biliMenuOpen = false },
+                                            alignEnd = true,
+                                        ) {
+                                            SaltDropdownMenuItem(
+                                                text = "刷新登录状态",
+                                                onClick = { biliMenuOpen = false; onRefreshBiliAccount() },
+                                            )
+                                            if (account.loggedIn) {
+                                                SaltDropdownMenuItem(
+                                                    text = "退出登录（移除会话）",
+                                                    destructive = true,
+                                                    onClick = { biliMenuOpen = false; onLogout() },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
+                            },
+                        )
 
                         SaltInsetDivider()
 
                         SaltItemRow(
-                            iconRes = R.drawable.ic_play,
-                            title = "YouTube 账号",
-                            subtitle = if (ytAccount.loggedIn) "已登录" else "未登录 · 点击登录以访问会员或受限视频",
+                            iconRes = R.drawable.ic_brand_youtube,
+                            iconTint = ytBrand.foreground,
+                            iconContainerColor = ytBrand.background,
+                            iconBorderColor = ytBrand.borderColor,
+                            title = "YouTube",
+                            subtitle = if (ytAccount.loggedIn) {
+                                PlatformProfileProbe.cleanUsername(ytAccount.username) ?: "已登录"
+                            } else {
+                                "点击登录以访问会员或受限视频"
+                            },
                             trailing = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -389,9 +528,16 @@ internal fun SettingsScreen(
                         SaltInsetDivider()
 
                         SaltItemRow(
-                            iconRes = R.drawable.ic_link,
-                            title = "X（Twitter）账号",
-                            subtitle = if (xAccount.loggedIn) "已登录" else "未登录 · 点击登录以解析受限或需验证帖子",
+                            iconRes = R.drawable.ic_brand_x,
+                            iconTint = xBrand.foreground,
+                            iconContainerColor = xBrand.background,
+                            iconBorderColor = xBrand.borderColor,
+                            title = "X（Twitter）",
+                            subtitle = if (xAccount.loggedIn) {
+                                PlatformProfileProbe.normalizeXUsername(xAccount.username) ?: "已登录"
+                            } else {
+                                "点击登录以解析受限或需验证帖子"
+                            },
                             trailing = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -444,12 +590,15 @@ internal fun SettingsScreen(
                         SaltInsetDivider()
 
                         SaltItemRow(
-                            iconRes = R.drawable.ic_play,
-                            title = "网易云音乐账号",
+                            iconRes = R.drawable.ic_brand_netease,
+                            iconTint = neteaseBrand.foreground,
+                            iconContainerColor = neteaseBrand.background,
+                            iconBorderColor = neteaseBrand.borderColor,
+                            title = "网易云音乐",
                             subtitle = if (neteaseAccount.loggedIn) {
-                                "已登录" + (neteaseAccount.username?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: "")
+                                neteaseAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
                             } else {
-                                "未登录 · 点击登录以下载会员、无损或 Hi-Res 音质"
+                                "点击登录以下载会员、无损或 Hi-Res 音质"
                             },
                             trailing = {
                                 Row(
@@ -499,6 +648,366 @@ internal fun SettingsScreen(
                                 }
                             },
                         )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_douyin,
+                            iconTint = douyinBrand.foreground,
+                            iconContainerColor = douyinBrand.background,
+                            iconBorderColor = douyinBrand.borderColor,
+                            title = "抖音",
+                            subtitle = if (douyinAccount.loggedIn) {
+                                douyinAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可避免风控拦截并获取高画质"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { pendingLoginNotice = BridgePlatform.Douyin },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (douyinAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { douyinMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = douyinMenuOpen, onDismissRequest = { douyinMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { douyinMenuOpen = false; onImportExternalCookies(BridgePlatform.Douyin) })
+                                            if (douyinAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { douyinMenuOpen = false; onClearExternalSession(BridgePlatform.Douyin) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_xiaohongshu,
+                            iconTint = xhsBrand.foreground,
+                            iconContainerColor = xhsBrand.background,
+                            iconBorderColor = xhsBrand.borderColor,
+                            title = "小红书",
+                            subtitle = if (xhsAccount.loggedIn) {
+                                xhsAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可解析无令牌或需登录笔记"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Xiaohongshu) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (xhsAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { xhsMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = xhsMenuOpen, onDismissRequest = { xhsMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { xhsMenuOpen = false; onImportExternalCookies(BridgePlatform.Xiaohongshu) })
+                                            if (xhsAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { xhsMenuOpen = false; onClearExternalSession(BridgePlatform.Xiaohongshu) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_instagram,
+                            iconTint = instagramBrand.foreground,
+                            iconContainerColor = instagramBrand.background,
+                            iconBorderColor = instagramBrand.borderColor,
+                            title = "Instagram",
+                            subtitle = if (instagramAccount.loggedIn) {
+                                instagramAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可绕过登录墙解析 Reels 与视频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { pendingLoginNotice = BridgePlatform.Instagram },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (instagramAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { instagramMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = instagramMenuOpen, onDismissRequest = { instagramMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { instagramMenuOpen = false; onImportExternalCookies(BridgePlatform.Instagram) })
+                                            if (instagramAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { instagramMenuOpen = false; onClearExternalSession(BridgePlatform.Instagram) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_pixiv,
+                            iconTint = pixivBrand.foreground,
+                            iconContainerColor = pixivBrand.background,
+                            iconBorderColor = pixivBrand.borderColor,
+                            title = "Pixiv",
+                            subtitle = if (pixivAccount.loggedIn) {
+                                pixivAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可下载 R-18 与受限原图/动图"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Pixiv) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (pixivAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { pixivMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = pixivMenuOpen, onDismissRequest = { pixivMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { pixivMenuOpen = false; onImportExternalCookies(BridgePlatform.Pixiv) })
+                                            if (pixivAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { pixivMenuOpen = false; onClearExternalSession(BridgePlatform.Pixiv) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_osu,
+                            iconTint = osuBrand.foreground,
+                            iconContainerColor = osuBrand.background,
+                            iconBorderColor = osuBrand.borderColor,
+                            title = "osu!",
+                            subtitle = if (osuAccount.loggedIn) {
+                                osuAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可直接从官方服务器下载谱面"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Osu) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (osuAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { osuMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = osuMenuOpen, onDismissRequest = { osuMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { osuMenuOpen = false; onImportExternalCookies(BridgePlatform.Osu) })
+                                            if (osuAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { osuMenuOpen = false; onClearExternalSession(BridgePlatform.Osu) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_niconico,
+                            iconTint = niconicoBrand.foreground,
+                            iconContainerColor = niconicoBrand.background,
+                            iconBorderColor = niconicoBrand.borderColor,
+                            title = "NicoNico",
+                            subtitle = if (niconicoAccount.loggedIn) {
+                                niconicoAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可获取更高画质与会员限定视频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.NicoNico) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (niconicoAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { niconicoMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = niconicoMenuOpen, onDismissRequest = { niconicoMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { niconicoMenuOpen = false; onImportExternalCookies(BridgePlatform.NicoNico) })
+                                            if (niconicoAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { niconicoMenuOpen = false; onClearExternalSession(BridgePlatform.NicoNico) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_facebook,
+                            iconTint = facebookBrand.foreground,
+                            iconContainerColor = facebookBrand.background,
+                            iconBorderColor = facebookBrand.borderColor,
+                            title = "Facebook",
+                            subtitle = if (facebookAccount.loggedIn) {
+                                PlatformProfileProbe.cleanUsername(facebookAccount.username) ?: "已登录"
+                            } else {
+                                "登录后可解析需登录或受限公开视频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Facebook) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (facebookAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { facebookMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = facebookMenuOpen, onDismissRequest = { facebookMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { facebookMenuOpen = false; onImportExternalCookies(BridgePlatform.Facebook) })
+                                            if (facebookAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { facebookMenuOpen = false; onClearExternalSession(BridgePlatform.Facebook) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_tiktok,
+                            iconTint = tiktokBrand.foreground,
+                            iconContainerColor = tiktokBrand.background,
+                            iconBorderColor = tiktokBrand.borderColor,
+                            title = "TikTok",
+                            subtitle = if (tiktokAccount.loggedIn) {
+                                tiktokAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可绕过风控并解析受限视频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.TikTok) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (tiktokAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { tiktokMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = tiktokMenuOpen, onDismissRequest = { tiktokMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { tiktokMenuOpen = false; onImportExternalCookies(BridgePlatform.TikTok) })
+                                            if (tiktokAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { tiktokMenuOpen = false; onClearExternalSession(BridgePlatform.TikTok) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_twitch,
+                            iconTint = twitchBrand.foreground,
+                            iconContainerColor = twitchBrand.background,
+                            iconBorderColor = twitchBrand.borderColor,
+                            title = "Twitch",
+                            subtitle = if (twitchAccount.loggedIn) {
+                                twitchAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可减少广告并访问订阅者回放"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Twitch) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (twitchAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { twitchMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = twitchMenuOpen, onDismissRequest = { twitchMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { twitchMenuOpen = false; onImportExternalCookies(BridgePlatform.Twitch) })
+                                            if (twitchAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { twitchMenuOpen = false; onClearExternalSession(BridgePlatform.Twitch) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -517,7 +1026,7 @@ internal fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                SaltLeadingIconBox(iconRes = R.drawable.ic_palette)
+                                AnimatedThemeModeIcon(isDark = saltColors().isDark)
                                 Text("深浅模式", style = MaterialTheme.typography.titleMedium)
                             }
 
@@ -691,18 +1200,8 @@ internal fun SettingsScreen(
 
                         SaltInsetDivider()
 
-                        SaltSwitchRow(
-                            iconRes = R.drawable.ic_info,
-                            title = "显示设置主页说明",
-                            subtitle = "关闭后隐藏设置首页各项副标题",
-                            checked = showSettingsDescriptions,
-                            onCheckedChange = onShowSettingsDescriptionsChange,
-                        )
-
-                        SaltInsetDivider()
-
                         SettingsOverviewEntry(
-                            iconRes = R.drawable.ic_settings,
+                            iconRes = R.drawable.ic_speed,
                             title = "性能与视觉",
                             subtitle = "预设档位、实时模糊、柔化读数与封面画质",
                             badgeText = visualPerformance.matchingPreset().label,
@@ -725,7 +1224,7 @@ internal fun SettingsScreen(
                             title = "高级参数微调",
                             expanded = showPageAnimParams,
                             onClick = { showPageAnimParams = !showPageAnimParams },
-                            summary = "${pageAnimDurationMs}ms · 阻尼 ${String.format(Locale.US, "%.2f", pageAnimDamping)} · ${String.format(Locale.US, "%.1fx", pageAnimIntensity)}",
+                            summary = "${pageAnimDurationMs}ms  阻尼 ${String.format(Locale.US, "%.2f", pageAnimDamping)}  ${String.format(Locale.US, "%.1fx", pageAnimIntensity)}",
                         )
                         SettingsMotionParamPanel(expanded = showPageAnimParams, onReset = onResetPageAnim) {
                             SettingsParamSlider(
@@ -745,7 +1244,7 @@ internal fun SettingsScreen(
                             }
                             SettingsParamSlider(
                                 label = "弹簧阻尼",
-                                valueLabel = "${String.format(Locale.US, "%.2f", pageAnimDamping)} · $hint",
+                                valueLabel = "${String.format(Locale.US, "%.2f", pageAnimDamping)} $hint",
                                 value = pageAnimDamping,
                                 valueRange = 0.72f..1.00f,
                                 step = if (preciseSliderStep) 0.01f else 0.02f,
@@ -793,7 +1292,7 @@ internal fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            SaltLeadingIconBox(iconRes = R.drawable.ic_settings)
+                            SaltLeadingIconBox(iconRes = R.drawable.ic_motion)
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("悬浮导航栏动效", style = MaterialTheme.typography.titleMedium)
                                 Text(
@@ -820,7 +1319,7 @@ internal fun SettingsScreen(
                             }
                             SettingsParamSlider(
                                 label = "跟手速度",
-                                valueLabel = "${String.format(Locale.US, "%.1f", navFollowSpeed)} · $followHint",
+                                valueLabel = "${String.format(Locale.US, "%.1f", navFollowSpeed)} $followHint",
                                 value = navFollowSpeed,
                                 valueRange = 14f..34f,
                                 step = if (preciseSliderStep) 0.1f else 0.5f,
@@ -869,9 +1368,9 @@ internal fun SettingsScreen(
                         SaltInsetDivider()
 
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_settings,
+                            iconRes = R.drawable.ic_tune,
                             title = "滑条精细调节",
-                            subtitle = "步进与显示精度一致，随时可点数字手输",
+                            subtitle = "步进与精度一致",
                             checked = preciseSliderStep,
                             onCheckedChange = onPreciseSliderStepChange,
                         )
@@ -917,7 +1416,7 @@ internal fun SettingsScreen(
                     SaltSectionTitle("悬浮操作按钮")
                     SaltCard {
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_paste,
+                            iconRes = R.drawable.ic_bolt,
                             title = "解析页快捷悬浮按钮",
                             subtitle = "一键粘贴、解析并下载",
                             checked = quickFabEnabled,
@@ -965,7 +1464,7 @@ internal fun SettingsScreen(
                         }
                         SaltInsetDivider()
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_settings,
+                            iconRes = R.drawable.ic_pin,
                             title = "长按松手后保持滑轨显示",
                             subtitle = "松手保留滑轨，点触他处直接操作并收回",
                             checked = quickScrubberKeepOpen,
@@ -1051,7 +1550,7 @@ internal fun SettingsScreen(
                     SaltCard {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             SaltSwitchRow(
-                                iconRes = R.drawable.ic_palette,
+                                iconRes = R.drawable.ic_blur,
                                 title = "悬浮栏实时模糊",
                                 subtitle = "关闭改用渐变玻璃底色以降低 GPU 开销",
                                 checked = visualPerformance.navRealtimeBlur,
@@ -1062,7 +1561,7 @@ internal fun SettingsScreen(
                             SaltInsetDivider()
                         }
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_palette,
+                            iconRes = R.drawable.ic_gradient,
                             title = "滑轨读数边缘柔化模糊",
                             subtitle = "关闭改用纯色无模糊胶囊",
                             checked = visualPerformance.scrubberSoftBlur,
@@ -1072,7 +1571,7 @@ internal fun SettingsScreen(
                         )
                         SaltInsetDivider()
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_refresh,
+                            iconRes = R.drawable.ic_animation,
                             title = "列表与卡片弹簧动效",
                             subtitle = "长列表筛选或增删时的平滑重排动画",
                             checked = visualPerformance.richListAnimations,
@@ -1121,6 +1620,7 @@ internal fun SettingsScreen(
             ) {
                 item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("下载与存储", onBack = { onSubPageChange("Overview") }) }
                 item(key = "download_performance", contentType = "card") {
+                    SaltSectionTitle("下载任务")
                     DownloadPerformanceControls(
                         downloadPerformance,
                         onConcurrentDownloadsChange,
@@ -1134,7 +1634,7 @@ internal fun SettingsScreen(
                         SaltItemRow(
                             iconRes = R.drawable.ic_folder,
                             title = "保存位置",
-                            subtitle = directory ?: "视频 Movies/BiliDownload · 音频 Music/BiliDownload",
+                            subtitle = directory ?: "视频 Movies/BiliDownload，音频 Music/BiliDownload",
                             onClick = onPickDirectory,
                         )
                         SaltButtonRow(
@@ -1150,7 +1650,7 @@ internal fun SettingsScreen(
                         SaltInsetDivider()
 
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_folder,
+                            iconRes = R.drawable.ic_folder_grouped,
                             title = "X 按帖子保存到独立文件夹",
                             subtitle = "关闭则按图片、视频、音频和正文类型分类保存",
                             checked = xGrouped,
@@ -1158,7 +1658,7 @@ internal fun SettingsScreen(
                         )
                         SaltInsetDivider()
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_folder,
+                            iconRes = R.drawable.ic_create_folder,
                             title = "合集 / 歌单 / 专辑自动建子目录",
                             checked = autoCollectionDirectory,
                             onCheckedChange = onAutoCollectionDirectoryChange,
@@ -1186,9 +1686,10 @@ internal fun SettingsScreen(
                 }
 
                 item(key = "download_subtitles", contentType = "card") {
+                    SaltSectionTitle("视频字幕与弹幕")
                     SaltCard {
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_download,
+                            iconRes = R.drawable.ic_subtitles,
                             title = "同时下载外挂字幕（.srt）",
                             checked = downloadVideoSubtitles,
                             onCheckedChange = onDownloadVideoSubtitlesChange,
@@ -1203,7 +1704,7 @@ internal fun SettingsScreen(
                             var danmakuMenuOpen by remember { mutableStateOf(false) }
                             Box(Modifier.fillMaxWidth()) {
                                 SaltTonalButton(onClick = { danmakuMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(biliDanmakuFormat.label, modifier = Modifier.weight(1f))
+                                    SaltAnimatedButtonText(biliDanmakuFormat.label, modifier = Modifier.weight(1f))
                                     Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null,
                                         modifier = Modifier.size(16.dp).rotate(90f))
                                 }
@@ -1392,14 +1893,14 @@ internal fun SettingsScreen(
                     SaltSectionTitle("网易云音乐歌词")
                     SaltCard {
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_download,
+                            iconRes = R.drawable.ic_lyrics,
                             title = "同时保存 .lrc 歌词文件",
                             checked = saveNeteaseLyrics,
                             onCheckedChange = onSaveNeteaseLyricsChange,
                         )
                         SaltInsetDivider()
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_edit,
+                            iconRes = R.drawable.ic_tag,
                             title = "将歌词写入音频标签（TagLib LYRICS）",
                             checked = embedNeteaseLyrics,
                             onCheckedChange = onEmbedNeteaseLyricsChange,
@@ -1467,7 +1968,7 @@ internal fun SettingsScreen(
                                         },
                                         label = "namingVarToggleText",
                                     ) { expanded ->
-                                        Text(if (expanded) "收起命名变量" else "展开并插入命名变量")
+                                        SaltAnimatedButtonText(if (expanded) "收起命名变量" else "展开并插入命名变量")
                                     }
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
@@ -1536,16 +2037,16 @@ internal fun SettingsScreen(
                         Box {
                             var exportMenuOpen by remember { mutableStateOf(false) }
                             SaltItemRow(
-                                iconRes = R.drawable.ic_folder,
+                                iconRes = R.drawable.ic_export,
                                 title = "导出配置与清单（JSON）",
                                 onClick = if (transferringFiles) null else ({ exportMenuOpen = true }),
                             )
                             SaltDropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
-                                SaltDropdownMenuItem(text = "v2 · 包含界面偏好", onClick = {
+                                SaltDropdownMenuItem(text = "v2（包含界面偏好）", onClick = {
                                     exportMenuOpen = false
                                     onExportBackup(2)
                                 })
-                                SaltDropdownMenuItem(text = "v1 · 兼容旧版，不含界面偏好", onClick = {
+                                SaltDropdownMenuItem(text = "v1（兼容旧版，不含界面偏好）", onClick = {
                                     exportMenuOpen = false
                                     onExportBackup(1)
                                 })
@@ -1553,7 +2054,7 @@ internal fun SettingsScreen(
                         }
                         SaltInsetDivider()
                         SaltItemRow(
-                            iconRes = R.drawable.ic_download,
+                            iconRes = R.drawable.ic_import,
                             title = "导入配置与清单",
                             onClick = onImportBackup.takeUnless { transferringFiles },
                         )
@@ -1564,7 +2065,7 @@ internal fun SettingsScreen(
                     SaltSectionTitle("解析与剪贴板行为")
                     SaltCard {
                         SaltSwitchRow(
-                            iconRes = R.drawable.ic_play,
+                            iconRes = R.drawable.ic_playlist,
                             title = "展开 YouTube 播放列表",
                             checked = expandRelated,
                             onCheckedChange = onExpandChange,
@@ -1590,6 +2091,7 @@ internal fun SettingsScreen(
                 }
 
                 item(key = "about_app", contentType = "card") {
+                    SaltSectionTitle("应用信息")
                     SaltCard {
                         SaltItemRow(
                             iconRes = R.drawable.ic_info,
@@ -1612,11 +2114,11 @@ internal fun SettingsScreen(
                             is AppUpdateCheckState.Idle -> "检查 GitHub Releases 最新版本"
                             is AppUpdateCheckState.Checking -> "正在检查更新…"
                             is AppUpdateCheckState.UpToDate -> "当前已是最新版本（v${appUpdateState.currentVersion}）"
-                            is AppUpdateCheckState.UpdateAvailable -> "发现新版本 v${appUpdateState.latest.version} · 点击查看并下载"
+                            is AppUpdateCheckState.UpdateAvailable -> "发现新版本 v${appUpdateState.latest.version}，点击查看并下载"
                             is AppUpdateCheckState.Failed -> appUpdateState.message
                         }
                         SaltItemRow(
-                            iconRes = R.drawable.ic_refresh,
+                            iconRes = R.drawable.ic_update,
                             title = "检查更新",
                             subtitle = updateSubtitle,
                             onClick = if (checkingUpdate) null else onCheckAppUpdate,
@@ -1654,7 +2156,7 @@ internal fun SettingsScreen(
                 }
 
                 item(key = "about_platforms", contentType = "card") {
-                    SaltSectionTitle("支持的平台与链接")
+                    SaltSectionTitle("支持的平台")
                     SaltCard {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1664,19 +2166,19 @@ internal fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                SaltPlatformChip(name = "Bilibili", active = true)
-                                SaltPlatformChip(name = "YouTube / Music", active = true)
-                                SaltPlatformChip(name = "X（Twitter）", active = true)
-                                SaltPlatformChip(name = "网易云音乐", active = true)
+                                SaltPlatformChip(name = "Bilibili", active = true, showDot = false, iconRes = PlatformBrandPalette.iconRes("Bilibili"))
+                                SaltPlatformChip(name = "YouTube / Music", active = true, showDot = false, iconRes = PlatformBrandPalette.iconRes("YouTube"))
+                                SaltPlatformChip(name = "X（Twitter）", active = true, showDot = false, iconRes = PlatformBrandPalette.iconRes("X"))
+                                SaltPlatformChip(name = "网易云音乐", active = true, showDot = false, iconRes = PlatformBrandPalette.iconRes("网易云"))
                                 BridgePlatform.entries.forEach { platform ->
-                                    SaltPlatformChip(name = platform.label, active = true)
+                                    SaltPlatformChip(
+                                        name = platform.label,
+                                        active = true,
+                                        showDot = false,
+                                        iconRes = PlatformBrandPalette.iconRes(platform.label),
+                                    )
                                 }
                             }
-                            Text(
-                                text = "支持分享短链、B 站合集与分 P、YouTube 播放列表和网易云歌单。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                 }
@@ -1695,19 +2197,33 @@ internal fun SettingsScreen(
                 item(key = "overview_prefs", contentType = "card") {
                     SaltSectionTitle("偏好设置")
                     SaltCard {
-                        val loggedPlatforms = remember(account.loggedIn, ytAccount.loggedIn, xAccount.loggedIn, neteaseAccount.loggedIn) {
+                        val loggedPlatforms = remember(
+                            account.loggedIn, ytAccount.loggedIn, xAccount.loggedIn, neteaseAccount.loggedIn,
+                            douyinAccount.loggedIn, xhsAccount.loggedIn, instagramAccount.loggedIn, pixivAccount.loggedIn,
+                            osuAccount.loggedIn, niconicoAccount.loggedIn, facebookAccount.loggedIn,
+                            tiktokAccount.loggedIn, twitchAccount.loggedIn,
+                        ) {
                             buildList {
                                 if (account.loggedIn) add("B 站")
                                 if (ytAccount.loggedIn) add("YouTube")
                                 if (xAccount.loggedIn) add("X")
                                 if (neteaseAccount.loggedIn) add("网易云音乐")
+                                if (douyinAccount.loggedIn) add("抖音")
+                                if (xhsAccount.loggedIn) add("小红书")
+                                if (instagramAccount.loggedIn) add("Instagram")
+                                if (pixivAccount.loggedIn) add("Pixiv")
+                                if (osuAccount.loggedIn) add("osu!")
+                                if (niconicoAccount.loggedIn) add("NicoNico")
+                                if (facebookAccount.loggedIn) add("Facebook")
+                                if (tiktokAccount.loggedIn) add("TikTok")
+                                if (twitchAccount.loggedIn) add("Twitch")
                             }
                         }
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_account,
                             title = "账号与平台会话",
-                            subtitle = if (showSettingsDescriptions) "B 站、YouTube、X 与网易云登录" else null,
-                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/4",
+                            subtitle = null,
+                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/13",
                             badgeTone = BadgeTone.Success,
                             onClick = { onSubPageChange("Accounts") },
                         )
@@ -1717,7 +2233,7 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_palette,
                             title = "外观与交互",
-                            subtitle = if (showSettingsDescriptions) "主题配色、密度、动效、震动与悬浮按钮" else null,
+                            subtitle = null,
                             onClick = { onSubPageChange("Appearance") },
                         )
 
@@ -1726,16 +2242,16 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_folder,
                             title = "下载与存储",
-                            subtitle = if (showSettingsDescriptions) "目录、并发限速、弹幕命名与自动跳转" else null,
+                            subtitle = null,
                             onClick = { onSubPageChange("Download") },
                         )
 
                         SaltInsetDivider()
 
                         SettingsOverviewEntry(
-                            iconRes = R.drawable.ic_link,
+                            iconRes = R.drawable.ic_globe,
                             title = "网络与代理",
-                            subtitle = if (showSettingsDescriptions) "代理模式与网易云地区 IP" else null,
+                            subtitle = null,
                             onClick = { onSubPageChange("Network") },
                         )
 
@@ -1744,9 +2260,7 @@ internal fun SettingsScreen(
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_delete,
                             title = "回收站",
-                            subtitle = if (showSettingsDescriptions) {
-                                "已删除的已完成记录 · ${RecycleBinPolicy.shortSummary(recycleBinAutoDeleteDays)}"
-                            } else null,
+                            subtitle = null,
                             badgeText = if (recycleBinCount > 0) "$recycleBinCount" else null,
                             badgeTone = BadgeTone.Neutral,
                             onClick = { onSubPageChange("RecycleBin") },
@@ -1763,7 +2277,7 @@ internal fun SettingsScreen(
                             SaltItemRow(
                                 iconRes = R.drawable.ic_delete,
                                 title = legacy.removalLabel,
-                                subtitle = if (showSettingsDescriptions) "旧版独立扩展已不再需要，点击可卸载清理" else null,
+                                subtitle = null,
                                 onClick = { onUninstallLegacy(legacy) },
                             )
                         }
@@ -1776,7 +2290,7 @@ internal fun SettingsScreen(
                         SaltItemRow(
                             iconRes = R.drawable.ic_info,
                             title = "BiliDownload",
-                            subtitle = if (showSettingsDescriptions) "支持的平台与开源仓库" else null,
+                            subtitle = null,
                             trailing = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1802,6 +2316,7 @@ internal fun SettingsScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1824,7 +2339,7 @@ internal fun PortableImportDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("将更新本机的对应设置。")
                 network.importPreview(currentNetwork)?.let { Text(it, color = MaterialTheme.colorScheme.onSurface) }
-                Text("待下载链接 $pendingCount 条 · 已完成链接 $completedCount 条")
+                Text("待下载链接 $pendingCount 条，已完成链接 $completedCount 条")
                 if (completedCount > 0) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -1844,7 +2359,7 @@ internal fun PortableImportDialog(
                 val importCompleted = includeCompleted
                 dismissWithAnimation { onImport(hasLinks, importCompleted) }
             }) {
-                Text(if (hasLinks) "导入并解析" else "导入配置")
+                SaltAnimatedButtonText(if (hasLinks) "导入并解析" else "导入配置")
             }
         },
         dismissButton = {
@@ -1858,103 +2373,622 @@ internal fun PortableImportDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkSettings) -> Unit) {
     var mode by remember(settings) { mutableStateOf(settings.mode) }
     var address by remember(settings) { mutableStateOf(settings.proxyAddress) }
     var realIp by remember(settings) { mutableStateOf(settings.neteaseRealIp) }
+    var routingMode by remember(settings) { mutableStateOf(settings.routingMode) }
+    var preferIpv4 by remember(settings) { mutableStateOf(settings.preferIpv4) }
+    var connectTimeout by remember(settings) { mutableIntStateOf(settings.connectTimeoutSeconds) }
+    var retryCount by remember(settings) { mutableIntStateOf(settings.retryCount) }
+    var platformProxies by remember(settings) { mutableStateOf(settings.platformProxies) }
+    var presets by remember(settings) { mutableStateOf(settings.presets) }
+
+    var selectedOverridePlatform by remember { mutableStateOf(NetworkSettings.configurablePlatforms.first().first) }
+    var overrideMenuExpanded by remember { mutableStateOf(false) }
+    var overrideInput by remember { mutableStateOf("") }
+    var presetNameInput by remember { mutableStateOf("") }
+
     var addressFocused by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var showError by remember(settings) { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
 
-    SaltCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                "代理模式",
-                modifier = Modifier.padding(bottom = 10.dp),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            SaltSegmentedControl(
-                options = ProxyMode.entries.map { it.name to it.label() },
-                selectedValue = mode.name,
-                onSelect = {
-                    val selectedMode = ProxyMode.valueOf(it)
-                    if (addressFocused && selectedMode != ProxyMode.Custom) focusManager.clearFocus()
-                    mode = selectedMode
-                    showError = false
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SaltSettingsSubpanel(
-                expanded = mode == ProxyMode.Custom,
-                outerPadding = PaddingValues(top = 10.dp),
-            ) {
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = {
-                        address = it
-                        showError = false
+    var probing by remember { mutableStateOf(false) }
+    var probeResults by remember { mutableStateOf<List<NetworkProbeResult>>(emptyList()) }
+    var probeSummary by remember { mutableStateOf("") }
+
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+
+    fun buildValidated(): NetworkSettings? {
+        val proxyAddress = if (mode == ProxyMode.Custom) address else settings.proxyAddress
+        return try {
+            NetworkSettings.validate(
+                mode = mode,
+                address = proxyAddress,
+                realIp = realIp,
+                routingMode = routingMode,
+                platformProxies = platformProxies,
+                preferIpv4 = preferIpv4,
+                connectTimeoutSeconds = connectTimeout,
+                retryCount = retryCount,
+                presets = presets,
+            ).also { showError = false }
+        } catch (invalid: IllegalArgumentException) {
+            val message = invalid.message
+            if (message != null) error = message
+            showError = message != null
+            null
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
+            SaltSectionTitle("代理与分流")
+            SaltCard {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "代理模式",
+                        modifier = Modifier.padding(bottom = 10.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    SaltSegmentedControl(
+                        options = ProxyMode.entries.map { it.name to it.label() },
+                        selectedValue = mode.name,
+                        onSelect = {
+                            val selectedMode = ProxyMode.valueOf(it)
+                            if (addressFocused && selectedMode != ProxyMode.Custom) focusManager.clearFocus()
+                            mode = selectedMode
+                            showError = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SaltSettingsSubpanel(
+                        expanded = mode == ProxyMode.Custom,
+                        outerPadding = PaddingValues(top = 10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = address,
+                                onValueChange = {
+                                    address = it
+                                    showError = false
+                                },
+                                modifier = Modifier.fillMaxWidth().saltTrackFocusedInput().onFocusChanged { addressFocused = it.isFocused },
+                                readOnly = mode != ProxyMode.Custom,
+                                label = { Text("代理地址") },
+                                placeholder = { Text("http://127.0.0.1:7890 或 socks5h://user:pass@host:port") },
+                                supportingText = { Text("支持 http://、socks5://、socks5h:// 及用户名密码鉴权；导出便携备份时自动剔除账密。") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    for ((label, url) in listOf(
+                                        "Clash 7890" to "http://127.0.0.1:7890",
+                                        "HTTP 10809" to "http://127.0.0.1:10809",
+                                        "SOCKS5 10808" to "socks5h://127.0.0.1:10808",
+                                    )) {
+                                        Surface(
+                                            onClick = {
+                                                address = url
+                                                showError = false
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = salt.subCard,
+                                            border = BorderStroke(1.dp, salt.subtleBorder),
+                                        ) {
+                                            Text(
+                                                label,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "平台分流",
+                        modifier = Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    SaltSegmentedControl(
+                        options = ProxyRoutingMode.entries.map { it.name to it.label() },
+                        selectedValue = routingMode.name,
+                        onSelect = {
+                            routingMode = ProxyRoutingMode.valueOf(it)
+                            showError = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = realIp,
+                        onValueChange = {
+                            realIp = it
+                            showError = false
+                        },
+                        modifier = Modifier.fillMaxWidth().saltTrackFocusedInput(),
+                        label = { Text("网易云 X-Real-IP") },
+                        placeholder = { Text("国内 IPv4（可选）") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            }
+        }
+
+        Column {
+            SaltSectionTitle("连接与稳定性")
+            SaltCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .toggleable(value = preferIpv4, role = Role.Switch, onValueChange = { preferIpv4 = it })
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("优先使用 IPv4", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "绕过部分宽带或代理环境下的 IPv6 黑洞卡顿",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        SaltSwitch(checked = preferIpv4)
+                    }
+                    HorizontalDivider(color = salt.subtleBorder)
+                    SettingsParamSlider(
+                        label = "连接超时",
+                        valueLabel = "$connectTimeout 秒",
+                        value = connectTimeout.toFloat(),
+                        valueRange = NetworkSettings.SLIDER_MIN_CONNECT_TIMEOUT_SECONDS.toFloat()..NetworkSettings.SLIDER_MAX_CONNECT_TIMEOUT_SECONDS.toFloat(),
+                        step = 1f,
+                        inputUnit = "秒",
+                        inputDecimals = 0,
+                        inputMin = NetworkSettings.MIN_CONNECT_TIMEOUT_SECONDS.toFloat(),
+                        inputMax = NetworkSettings.MAX_CONNECT_TIMEOUT_SECONDS.toFloat(),
+                        onValueChange = { connectTimeout = it.roundToInt().coerceIn(NetworkSettings.MIN_CONNECT_TIMEOUT_SECONDS, NetworkSettings.MAX_CONNECT_TIMEOUT_SECONDS) },
+                    )
+                    SettingsParamSlider(
+                        label = "失败自动重试次数",
+                        valueLabel = "$retryCount 次",
+                        value = retryCount.toFloat(),
+                        valueRange = 0f..NetworkSettings.SLIDER_MAX_RETRY_COUNT.toFloat(),
+                        step = 1f,
+                        inputUnit = "次",
+                        inputDecimals = 0,
+                        inputMin = 0f,
+                        inputMax = NetworkSettings.MAX_RETRY_COUNT.toFloat(),
+                        onValueChange = { retryCount = it.roundToInt().coerceIn(0, NetworkSettings.MAX_RETRY_COUNT) },
+                    )
+                }
+            }
+        }
+
+        Column {
+            SaltSectionTitle("单平台独立代理覆盖")
+            SaltCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "可为 Instagram、Pixiv 等敏感平台单独绑定干净住宅代理，或填 direct 强制直连。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            val currentLabel = NetworkSettings.configurablePlatforms
+                                .firstOrNull { it.first == selectedOverridePlatform }?.second ?: selectedOverridePlatform
+                            SaltOutlinedButton(
+                                onClick = { overrideMenuExpanded = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { SaltAnimatedButtonText(currentLabel) }
+                            DropdownMenu(expanded = overrideMenuExpanded, onDismissRequest = { overrideMenuExpanded = false }) {
+                                for ((key, label) in NetworkSettings.configurablePlatforms) {
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            selectedOverridePlatform = key
+                                            overrideMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        SaltOutlinedButton(
+                            onClick = {
+                                overrideInput = NetworkSettings.DIRECT_OVERRIDE_VALUE
+                                showError = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("填直连") }
+                        Spacer(Modifier.weight(1f))
+                        SaltButton(
+                            onClick = {
+                                try {
+                                    val normalized = NetworkSettings.validatePlatformProxyValue(overrideInput)
+                                    platformProxies = platformProxies.toMutableMap().apply {
+                                        if (normalized.isEmpty()) remove(selectedOverridePlatform)
+                                        else put(selectedOverridePlatform, normalized)
+                                    }
+                                    overrideInput = ""
+                                    showError = false
+                                } catch (e: IllegalArgumentException) {
+                                    error = e.message ?: "代理地址格式无效。"
+                                    showError = true
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("添加") }
+                    }
+                    OutlinedTextField(
+                        value = overrideInput,
+                        onValueChange = {
+                            overrideInput = it
+                            showError = false
+                        },
+                        modifier = Modifier.fillMaxWidth().saltTrackFocusedInput(),
+                        label = { Text("独立代理地址或 direct") },
+                        placeholder = { Text("http://user:pass@host:port 或 direct") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    if (platformProxies.isEmpty()) {
+                        Text(
+                            "当前未配置单平台独立代理覆盖。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for ((key, label) in NetworkSettings.configurablePlatforms) {
+                                val raw = platformProxies[key] ?: continue
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = salt.subCard,
+                                    border = BorderStroke(1.dp, salt.subtleBorder),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            NetworkSettings.maskProxyAddress(raw),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        SaltOutlinedButton(
+                                            onClick = { platformProxies = platformProxies - key },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) { Text("移除") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column {
+            SaltSectionTitle("代理预设档位")
+            SaltCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = presetNameInput,
+                            onValueChange = {
+                                presetNameInput = it
+                                showError = false
+                            },
+                            modifier = Modifier.weight(1f).saltTrackFocusedInput(),
+                            placeholder = { Text("输入预设名") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        SaltButton(
+                            onClick = {
+                                val name = presetNameInput.trim()
+                                if (name.isEmpty() || name.length > 40) {
+                                    error = "请输入 1 到 40 个字符的预设名称。"
+                                    showError = true
+                                    return@SaltButton
+                                }
+                                val validated = buildValidated() ?: return@SaltButton
+                                val nextPreset = ProxyPreset(
+                                    name = name,
+                                    mode = validated.mode,
+                                    proxyAddress = validated.proxyAddress,
+                                    routingMode = validated.routingMode,
+                                    neteaseRealIp = validated.neteaseRealIp,
+                                )
+                                val updated = presets.toMutableList()
+                                val idx = updated.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+                                if (idx >= 0) updated[idx] = nextPreset
+                                else if (updated.size >= NetworkSettings.MAX_PRESETS) {
+                                    error = "最多保存 ${NetworkSettings.MAX_PRESETS} 组预设档位。"
+                                    showError = true
+                                    return@SaltButton
+                                } else updated += nextPreset
+                                presets = updated
+                                presetNameInput = ""
+                                showError = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("存为预设") }
+                    }
+                    if (presets.isEmpty()) {
+                        Text(
+                            "尚未保存预设档位，输入名称后可将当前代理方案存为快捷档位。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (preset in presets) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = salt.subCard,
+                                    border = BorderStroke(1.dp, salt.subtleBorder),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(preset.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                            val desc = when (preset.mode) {
+                                                ProxyMode.Custom -> NetworkSettings.maskProxyAddress(preset.proxyAddress)
+                                                ProxyMode.Disabled -> "关闭代理"
+                                                ProxyMode.System -> "跟随系统"
+                                            } + if (preset.routingMode == ProxyRoutingMode.OverseasOnly) " | 仅海外走代理" else ""
+                                            Text(
+                                                desc,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        SaltOutlinedButton(
+                                            onClick = {
+                                                mode = preset.mode
+                                                if (preset.proxyAddress.isNotEmpty()) address = preset.proxyAddress
+                                                routingMode = preset.routingMode
+                                                realIp = preset.neteaseRealIp
+                                                showError = false
+                                                val applied = runCatching {
+                                                    NetworkSettings.validate(
+                                                        mode = preset.mode,
+                                                        address = if (preset.mode == ProxyMode.Custom) preset.proxyAddress else address,
+                                                        realIp = preset.neteaseRealIp,
+                                                        routingMode = preset.routingMode,
+                                                        platformProxies = platformProxies,
+                                                        preferIpv4 = preferIpv4,
+                                                        connectTimeoutSeconds = connectTimeout,
+                                                        retryCount = retryCount,
+                                                        presets = presets,
+                                                    )
+                                                }.getOrNull()
+                                                if (applied != null) onSave(applied)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) { Text("应用") }
+                                        SaltOutlinedButton(
+                                            onClick = { presets = presets.filterNot { it.name.equals(preset.name, ignoreCase = true) } },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) { Text("删除") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column {
+            SaltSectionTitle("检测与保存")
+            SaltCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AnimatedVisibility(
+                        visible = showError,
+                        enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 460f)) + fadeOut(tween(140, easing = FastOutSlowInEasing)),
+                    ) {
+                        Text(
+                            error,
+                            color = colors.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    SaltButtonRow(
+                        first = { mod ->
+                            SaltOutlinedButton(
+                                onClick = {
+                                    val validated = buildValidated() ?: return@SaltOutlinedButton
+                                    focusManager.clearFocus()
+                                    probing = true
+                                    probeSummary = "正在并行检测 7 个主要平台的连通性与延迟..."
+                                    scope.launch {
+                                        try {
+                                            val results = NetworkProbe.probeAll(validated)
+                                            probeResults = results
+                                            val okCount = results.count { it.status == NetworkProbeStatus.Reachable }
+                                            probeSummary = "检测完成：$okCount/${results.size} 个平台直通可达"
+                                        } finally {
+                                            probing = false
+                                        }
+                                    }
+                                },
+                                modifier = mod,
+                                enabled = !probing,
+                                shape = RoundedCornerShape(12.dp),
+                            ) { SaltAnimatedButtonText(if (probing) "检测中..." else "检测连通性") }
+                        },
+                        second = { mod ->
+                            SaltButton(
+                                onClick = {
+                                    val validated = buildValidated() ?: return@SaltButton
+                                    focusManager.clearFocus()
+                                    onSave(validated)
+                                },
+                                modifier = mod,
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("保存网络设置") }
+                        },
+                    )
+                    if (probeSummary.isNotEmpty()) {
+                        Text(probeSummary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (probeResults.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = salt.subCard,
+                            border = BorderStroke(1.dp, salt.subtleBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (r in probeResults) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            r.platformLabel,
+                                            modifier = Modifier.width(74.dp),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            r.routeLabel,
+                                            modifier = Modifier.width(64.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        val statusColor = when (r.status) {
+                                            NetworkProbeStatus.Reachable -> if (salt.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                            NetworkProbeStatus.Restricted -> if (salt.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                            NetworkProbeStatus.Timeout, NetworkProbeStatus.Failed -> colors.error
+                                        }
+                                        val prefix = when (r.status) {
+                                            NetworkProbeStatus.Reachable -> "可达 "
+                                            NetworkProbeStatus.Restricted -> "受限 "
+                                            NetworkProbeStatus.Timeout -> "超时 "
+                                            NetworkProbeStatus.Failed -> "失败 "
+                                        }
+                                        Text(
+                                            prefix + r.detail,
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = statusColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedThemeModeIcon(isDark: Boolean) {
+    val salt = saltColors()
+    val colors = MaterialTheme.colorScheme
+    // Single continuous spring progress [0f = Sun, 1f = Moon] so rapid toggles interrupt with velocity preserved.
+    val darkProgress by animateFloatAsState(
+        targetValue = if (isDark) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 360f),
+        label = "themeModeIconProgress",
+    )
+    val t = darkProgress.coerceIn(0f, 1f)
+    val sunAlpha = (1f - t * 1.45f).coerceIn(0f, 1f)
+    val moonAlpha = ((t - 0.30f) / 0.70f).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(salt.subCard),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (sunAlpha > 0.005f) {
+            Icon(
+                painter = painterResource(R.drawable.ic_light_mode),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        alpha = sunAlpha
+                        val s = 1f - 0.35f * t
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = 90f * t
                     },
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { addressFocused = it.isFocused },
-                    readOnly = mode != ProxyMode.Custom,
-                    label = { Text("代理地址") },
-                    placeholder = { Text("http://127.0.0.1:8080") },
-                    supportingText = { Text("支持 http:// 和 socks5://，请输入不含用户名或密码的地址。") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = realIp,
-                onValueChange = {
-                    realIp = it
-                    showError = false
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("网易云 X-Real-IP") },
-                placeholder = { Text("国内 IPv4（可选）") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                tint = colors.onSurfaceVariant,
             )
-            AnimatedVisibility(
-                visible = showError,
-                enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                exit = shrinkVertically(spring(dampingRatio = 0.92f, stiffness = 460f)) + fadeOut(tween(140, easing = FastOutSlowInEasing)),
-            ) {
-                Text(
-                    error,
-                    modifier = Modifier.padding(top = 10.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            SaltButton(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                onClick = {
-                    val proxyAddress = if (mode == ProxyMode.Custom) address else settings.proxyAddress
-                    val validated = try {
-                        NetworkSettings.validate(mode, proxyAddress, realIp)
-                    } catch (invalid: IllegalArgumentException) {
-                        val message = invalid.message
-                        if (message != null) error = message
-                        showError = message != null
-                        null
-                    }
-                    if (validated != null) {
-                        showError = false
-                        focusManager.clearFocus()
-                        onSave(validated)
-                    }
-                },
-            ) {
-                Text("保存网络设置")
-            }
+        }
+        if (moonAlpha > 0.005f) {
+            Icon(
+                painter = painterResource(R.drawable.ic_dark_mode),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        alpha = moonAlpha
+                        val s = 0.65f + 0.35f * t
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = -90f * (1f - t)
+                    },
+                tint = colors.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1973,6 +3007,11 @@ private fun ProxyMode.label(): String = when (this) {
     ProxyMode.System -> "跟随系统"
     ProxyMode.Disabled -> "关闭代理"
     ProxyMode.Custom -> "自定义代理"
+}
+
+private fun ProxyRoutingMode.label(): String = when (this) {
+    ProxyRoutingMode.All -> "全部走代理"
+    ProxyRoutingMode.OverseasOnly -> "仅海外走代理"
 }
 
 @Composable
@@ -2022,7 +3061,7 @@ private fun DownloadPerformanceControls(
                         (if (value.isEmpty()) 0 else value.toIntOrNull())?.let(onTaskSpeedLimitChange)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().onFocusChanged { rateFocused = it.isFocused },
+                modifier = Modifier.fillMaxWidth().saltTrackFocusedInput().onFocusChanged { rateFocused = it.isFocused },
                 label = { Text("单任务限速") },
                 supportingText = { Text(if (invalidRate) "请输入 0–2147483647 的整数" else "KB/s，0 表示不限速") },
                 isError = invalidRate,
@@ -2123,7 +3162,7 @@ private fun SubPageMotionSettings(
         title = "高级参数微调",
         expanded = expanded,
         onClick = { expanded = !expanded },
-        summary = "${durationMs}ms · 柔和度 ${String.format(Locale.US, "%.2f", damping)} · ${String.format(Locale.US, "%.1fx", intensity)}",
+        summary = "${durationMs}ms  柔和度 ${String.format(Locale.US, "%.2f", damping)}  ${String.format(Locale.US, "%.1fx", intensity)}",
     )
     SettingsMotionParamPanel(expanded = expanded, onReset = onReset) {
         val durationRange = SubPageAnimationSettings.DURATION_RANGE
@@ -2146,7 +3185,7 @@ private fun SubPageMotionSettings(
         }
         SettingsParamSlider(
             label = "柔和度",
-            valueLabel = "${String.format(Locale.US, "%.2f", damping)} · $dampingHint",
+            valueLabel = "${String.format(Locale.US, "%.2f", damping)} $dampingHint",
             value = damping,
             valueRange = dampingRange,
             step = if (preciseSliderStep) 0.01f else 0.02f,
@@ -2181,7 +3220,7 @@ private fun SettingsMotionHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SaltLeadingIconBox(iconRes = R.drawable.ic_refresh)
+            SaltLeadingIconBox(iconRes = R.drawable.ic_page_transition)
             Text(title, style = MaterialTheme.typography.titleMedium)
         }
         SaltSegmentedControl(options = options, selectedValue = selectedValue, onSelect = onSelect)
@@ -2368,6 +3407,8 @@ private fun SettingsParamSlider(
     inputScale: Float = 1f,
     inputOffset: Float = 0f,
     inputDecimals: Int = 0,
+    inputMin: Float = valueRange.start,
+    inputMax: Float = valueRange.endInclusive,
     onValueChange: (Float) -> Unit,
 ) {
     val salt = saltColors()
@@ -2386,10 +3427,10 @@ private fun SettingsParamSlider(
     if (dialogOpen) {
         var draft by remember(value) { mutableStateOf(formatDisplayNum(value)) }
         var errorText by remember { mutableStateOf<String?>(null) }
-        val minDisp = (valueRange.start - inputOffset) * inputScale
-        val maxDisp = (valueRange.endInclusive - inputOffset) * inputScale
+        val minDisp = (inputMin - inputOffset) * inputScale
+        val maxDisp = (inputMax - inputOffset) * inputScale
         val unitSuffix = if (inputUnit.isNotEmpty()) " $inputUnit" else ""
-        val rangeHint = "范围：${formatDisplayNum(valueRange.start)} – ${formatDisplayNum(valueRange.endInclusive)}$unitSuffix"
+        val rangeHint = "${formatDisplayNum(inputMin)} – ${formatDisplayNum(inputMax)}$unitSuffix"
 
         SaltDialog(
             onDismissRequest = { dialogOpen = false },
@@ -2410,7 +3451,7 @@ private fun SettingsParamSlider(
                                 errorText = null
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().saltTrackFocusedInput(),
                         singleLine = true,
                         isError = errorText != null,
                         suffix = if (inputUnit.isNotEmpty()) ({ Text(inputUnit) }) else null,
@@ -2431,7 +3472,7 @@ private fun SettingsParamSlider(
                         errorText = "请输入 $rangeHint 内的有效数值"
                         haptics.perform(AppHapticKind.Reject)
                     } else {
-                        val target = (parsed / inputScale + inputOffset).coerceIn(valueRange.start, valueRange.endInclusive)
+                        val target = (parsed / inputScale + inputOffset).coerceIn(inputMin, inputMax)
                         haptics.perform(AppHapticKind.Confirm)
                         dismissWithAnimation {
                             dialogOpen = false
@@ -2472,7 +3513,7 @@ private fun SettingsParamSlider(
             }
         }
         SaltSmoothSlider(
-            value = value,
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             valueRange = valueRange,
             step = step,
             onValueChange = onValueChange,
@@ -2653,7 +3694,7 @@ private fun CustomAccentColorDialog(
                                     hexError = null
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().saltTrackFocusedInput(),
                             prefix = { Text("#") },
                             label = { Text("HEX 色值") },
                             singleLine = true,

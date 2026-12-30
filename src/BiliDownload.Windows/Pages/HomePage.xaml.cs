@@ -118,14 +118,16 @@ public sealed partial class HomePage : Page
     private readonly Dictionary<string, IReadOnlyList<MediaVariant>> estimates = new();
     private readonly Dictionary<string, IReadOnlyList<AudioTrack>> audioTracks = new();
     private readonly Dictionary<string, string> trackIds = new();
-    private static bool AudioOnly(MediaItem item) => item.Netease != null || item.ExternalPlatform == BridgePlatform.SoundCloud;
-    private bool AudioMode(MediaItem item) => AudioOnly(item) ||
+    private static bool AudioOnly(MediaItem item) => item.Netease != null || item.IsExternalAudioItem;
+    private bool AudioMode(MediaItem item) => !item.IsExternalDirectMedia && (AudioOnly(item) ||
         (item.X == null || item.X.HasAudio && item.X.Kind == "video") &&
-        (ModeBox.SelectedIndex == 2 || ModeBox.SelectedIndex <= 0 && item.Music);
-    private bool VideoQuality(MediaItem item) => !AudioMode(item) && (item.X == null || item.X.Kind == "video");
-    private string Extension(MediaItem item) => AudioMode(item)
-        ? Rate > 0 ? ".mp3" : item.Netease != null ? NeteaseQuality.ExtensionFor(NeteaseCode(item)) : Pick(item)?.Extension ?? ".m4a"
-        : item.X?.Kind == "gif" && gifExports.Contains(item.Id) ? ".gif" : item.X?.Extension ?? ".mp4";
+        (ModeBox.SelectedIndex == 2 || ModeBox.SelectedIndex <= 0 && item.Music));
+    private bool VideoQuality(MediaItem item) => !item.IsExternalDirectMedia && !AudioMode(item) && (item.X == null || item.X.Kind == "video");
+    private string Extension(MediaItem item) => item.IsExternalDirectMedia
+        ? item.ExternalExtension ?? (item.IsExternalUgoira ? ".gif" : ".jpg")
+        : AudioMode(item)
+            ? Rate > 0 ? ".mp3" : item.Netease != null ? NeteaseQuality.ExtensionFor(NeteaseCode(item)) : Pick(item)?.Extension ?? ".m4a"
+            : item.X?.Kind == "gif" && gifExports.Contains(item.Id) ? ".gif" : item.X?.Extension ?? ".mp4";
     private readonly HashSet<string> gifExports = new();
     private int Rate => ExportBox.SelectedIndex == 1 ? RateBox.SelectedIndex switch { 1 => 192, 2 => 128, _ => 320 } : 0;
     private AudioTrack? Pick(MediaItem item) => audioTracks.TryGetValue(item.Id, out var list)
@@ -336,6 +338,7 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
+        UiMotion.EnableTapOutsideTextBoxUnfocus(this, LinkInput, NeteaseSearchInput);
         NavigationCacheMode = NavigationCacheMode.Enabled;
         lastInput = string.IsNullOrWhiteSpace(App.Services.Settings.LastParsedInput) ? null : App.Services.Settings.LastParsedInput;
         guideExpanded = App.Services.Settings.HomeGuideExpanded;

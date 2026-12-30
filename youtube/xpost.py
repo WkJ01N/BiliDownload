@@ -1,10 +1,12 @@
 """X post lookup using the packaged Twitter extractor's first-party transport."""
+import base64
 import errno
 import hashlib
 import io
 import ipaddress
 import os
 import re
+import socket
 import time
 from contextlib import contextmanager, redirect_stderr
 from email.utils import parsedate_to_datetime
@@ -13,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies, proxy_bypass
 
 
@@ -262,34 +264,59 @@ PROXY_KEYS = ("https", "http", "all")
 _PROXY_LOCK = RLock()
 
 
+def _valid_percent_encoding(value):
+    index = 0
+    while (pos := value.find("%", index)) != -1:
+        if pos + 2 >= len(value) or not all(c in "0123456789abcdefABCDEF" for c in value[pos + 1:pos + 3]):
+            return False
+        index = pos + 3
+    return True
+
+
 def normalize_proxy(value):
     """Shared with bridge.py. None selects the system, an empty string forces direct access."""
     if value is None or value == "":
         return value
     if not isinstance(value, str) or len(value) > 512 or any(
-            not 32 < ord(char) < 127 or char in "@%?#\\" for char in value):
+            not 32 < ord(char) < 127 or char in "?#\\" for char in value):
         raise XError("InvalidProxy")
     try:
         uri = urlsplit(value)
         host = uri.hostname
         if uri.scheme not in ("http", "socks5", "socks5h") or not host or uri.path not in ("", "/"):
             raise ValueError
-        if uri.netloc.startswith("["):
+        host_port = uri.netloc.rsplit("@", 1)[-1]
+        if "%" in host_port or "@" in host_port:
+            raise ValueError
+        userinfo = ""
+        if "@" in uri.netloc:
+            raw_info = uri.netloc.rsplit("@", 1)[0]
+            if not raw_info or "@" in raw_info:
+                raise ValueError
+            raw_user, sep, raw_pass = raw_info.partition(":")
+            if not raw_user or not _valid_percent_encoding(raw_user) or not _valid_percent_encoding(raw_pass):
+                raise ValueError
+            user = unquote(raw_user)
+            password = unquote(raw_pass)
+            if not user or any(ord(c) < 32 or ord(c) == 127 for c in user + password):
+                raise ValueError
+            userinfo = quote(user, safe="") + (":" + quote(password, safe="") if sep and password else "") + "@"
+        if host_port.startswith("["):
             ipaddress.IPv6Address(host)
-            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", uri.netloc):
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", host_port):
                 raise ValueError
         elif len(host) > 253 or not all(PROXY_HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
             raise ValueError
         elif re.fullmatch(r"[0-9.]+", host):
             ipaddress.IPv4Address(host)
-        if uri.netloc.endswith(":") or uri.port == 0:
+        if host_port.endswith(":") or uri.port == 0:
             raise ValueError
     except ValueError:
         raise XError("InvalidProxy") from None
     port = uri.port or (80 if uri.scheme == "http" else 1080)
     endpoint = f"[{host}]" if ":" in host else host
     scheme = "http" if uri.scheme == "http" else "socks5h"
-    return f"{scheme}://{endpoint}:{port}"
+    return f"{scheme}://{userinfo}{endpoint}:{port}"
 
 
 @contextmanager
@@ -336,11 +363,37 @@ class CdnProxy(HTTPSHandler):
     def https_open(self, request):
         endpoint = urlsplit(self.proxy)
         if endpoint.scheme == "http":
-            request.set_proxy(endpoint.netloc, "http")
+            host = f"[{endpoint.hostname}]" if ":" in (endpoint.hostname or "") else endpoint.hostname
+            host_port = f"{host}:{endpoint.port}"
+            request.set_proxy(host_port, "http")
+            if endpoint.username is not None:
+                user = unquote(endpoint.username)
+                password = unquote(endpoint.password or "")
+                token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+                request.add_unredirected_header("Proxy-Authorization", f"Basic {token}")
             return super().https_open(request)
         from yt_dlp.networking._urllib import make_socks_conn_class
         connection = make_socks_conn_class(HTTPSConnection, self.proxy)
         return self.do_open(connection, request, context=self._context)
+
+
+@contextmanager
+def prefer_ipv4_context(enabled):
+    if not enabled:
+        yield
+        return
+    original = socket.getaddrinfo
+    def ipv4_first(host, port, family=0, type=0, proto=0, flags=0):
+        infos = original(host, port, family, type, proto, flags)
+        if family == 0:
+            infos.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+        return infos
+    with _PROXY_LOCK:
+        socket.getaddrinfo = ipv4_first
+        try:
+            yield
+        finally:
+            socket.getaddrinfo = original
 
 
 def cdn_opener(host, proxy):

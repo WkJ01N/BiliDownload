@@ -161,6 +161,196 @@ public sealed class ExternalMediaTests
         Assert.Equal("https://www.youtube.com/watch?v=dQw4w9WgXcQ", youtube.CanonicalPageUrl());
     }
 
+    [Fact]
+    public void ExternalCookiesEnforcePerPlatformDomainIsolation()
+    {
+        var mixed = string.Join('\n', [
+            "# Netscape HTTP Cookie File",
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tyt-secret",
+            ".douyin.com\tTRUE\t/\tTRUE\t0\tsessionid\tdy-secret",
+            ".xiaohongshu.com\tTRUE\t/\tTRUE\t0\tweb_session\txhs-secret",
+            ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tig-secret",
+        ]);
+        var dy = YoutubeCookies.FilterExternal(BridgePlatform.Douyin, mixed);
+        Assert.Contains("dy-secret", dy);
+        Assert.DoesNotContain("yt-secret", dy);
+        Assert.DoesNotContain("xhs-secret", dy);
+        Assert.DoesNotContain("ig-secret", dy);
+
+        var xhs = YoutubeCookies.FilterExternal(BridgePlatform.Xiaohongshu, mixed);
+        Assert.Contains("xhs-secret", xhs);
+        Assert.DoesNotContain("dy-secret", xhs);
+
+        var ig = YoutubeCookies.FilterExternal(BridgePlatform.Instagram, mixed);
+        Assert.Contains("ig-secret", ig);
+        Assert.DoesNotContain("dy-secret", ig);
+
+        Assert.Throws<BiliException>(() => YoutubeCookies.FilterExternal(BridgePlatform.Vimeo, mixed));
+
+        var browser = new[]
+        {
+            new BrowserCookie(".douyin.com", "/", true, true, 0, "ttwid", "guest-ttwid"),
+            new BrowserCookie(".douyin.com", "/", true, true, 0, "s_v_web_id", "guest-sv"),
+            new BrowserCookie(".douyin.com", "/", true, false, 0, "passport_csrf_token", "guest-csrf-123456"),
+        };
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Douyin, browser));
+        Assert.Throws<BiliException>(() => YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Douyin, browser));
+
+        var authedBrowser = browser.Append(new BrowserCookie(".douyin.com", "/", true, true, 0, "sessionid", "dy-session-token-123")).ToArray();
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Douyin, authedBrowser));
+        var authedNetscape = YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Douyin, authedBrowser);
+        Assert.Contains("dy-session-token-123", authedNetscape);
+
+        Assert.Throws<BiliException>(() => YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Instagram, browser));
+    }
+
+    [Fact]
+    public void BandcampIsRecognizedAsAudioOnlyExternalPlatform()
+    {
+        var link = ExternalMediaLink.Parse("https://c418.bandcamp.com/track/sweden?from=copy");
+        Assert.NotNull(link);
+        Assert.Equal(BridgePlatform.Bandcamp, link!.Platform);
+        Assert.True(link.AudioOnly);
+        Assert.Equal("https://c418.bandcamp.com/track/sweden", link.Canonical);
+
+        var album = ExternalMediaLink.Parse("https://c418.bandcamp.com/album/minecraft-volume-alpha");
+        Assert.NotNull(album);
+        Assert.Equal(BridgePlatform.Bandcamp, album!.Platform);
+        Assert.True(album.AudioOnly);
+    }
+
+    [Fact]
+    public void PixivAndGalleryLinksAndCookiesAreSupported()
+    {
+        var art = ExternalMediaLink.Parse("https://www.pixiv.net/en/artworks/123456789?ref=share");
+        Assert.NotNull(art);
+        Assert.Equal(BridgePlatform.Pixiv, art!.Platform);
+        Assert.Equal("https://www.pixiv.net/artworks/123456789", art.Canonical);
+        Assert.True(ExternalMediaLink.SupportsLoginSession(BridgePlatform.Pixiv));
+
+        var legacy = ExternalMediaLink.Parse("https://www.pixiv.net/member_illust.php?mode=medium&illust_id=987654");
+        Assert.Equal("https://www.pixiv.net/artworks/987654", legacy?.Canonical);
+
+        var douyinNote = ExternalMediaLink.Parse("https://www.douyin.com/note/7359099606373231908");
+        Assert.Equal(BridgePlatform.Douyin, douyinNote?.Platform);
+
+        var tiktokPhoto = ExternalMediaLink.Parse("https://www.tiktok.com/@creator/photo/7359099606373231909");
+        Assert.Equal(BridgePlatform.TikTok, tiktokPhoto?.Platform);
+
+        var scSet = ExternalMediaLink.Parse("https://soundcloud.com/artist/sets/album-1");
+        Assert.Equal(BridgePlatform.SoundCloud, scSet?.Platform);
+
+        var pixivCookies = YoutubeCookies.FilterExternal(BridgePlatform.Pixiv,
+            "# Netscape HTTP Cookie File\n.pixiv.net\tTRUE\t/\tTRUE\t0\tPHPSESSID\t123_abc\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tbad\n");
+        Assert.Contains("123_abc", pixivCookies);
+        Assert.DoesNotContain("bad", pixivCookies);
+    }
+
+    [Fact]
+    public void Mp4FrameRateProbeReadsExactStandardAndNon30FrameRates()
+    {
+        static byte[] Box(string type, byte[] content)
+        {
+            var buf = new byte[8 + content.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(buf, (uint)buf.Length);
+            System.Text.Encoding.ASCII.GetBytes(type, buf.AsSpan(4, 4));
+            content.CopyTo(buf, 8);
+            return buf;
+        }
+        static byte[] Concat(params byte[][] parts)
+        {
+            var total = parts.Sum(p => p.Length);
+            var outBuf = new byte[total];
+            var offset = 0;
+            foreach (var p in parts) { p.CopyTo(outBuf, offset); offset += p.Length; }
+            return outBuf;
+        }
+        static MemoryStream BuildMp4(uint timescale, uint sampleCount, uint sampleDelta)
+        {
+            var mdhd = new byte[24];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(mdhd.AsSpan(12, 4), timescale);
+            var hdlr = new byte[16];
+            System.Text.Encoding.ASCII.GetBytes("vide", hdlr.AsSpan(8, 4));
+            var stts = new byte[16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(stts.AsSpan(4, 4), 1);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(stts.AsSpan(8, 4), sampleCount);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(stts.AsSpan(12, 4), sampleDelta);
+            var moov = Box("moov", Box("trak", Box("mdia", Concat(
+                Box("mdhd", mdhd),
+                Box("hdlr", hdlr),
+                Box("minf", Box("stbl", Box("stts", stts)))))));
+            return new MemoryStream(moov);
+        }
+
+        Assert.True(Mp4FrameRateProbe.TryReadVideoFrameRate(BuildMp4(24000, 1200, 1001), out var n23, out var d23));
+        Assert.Equal((24000u, 1001u), (n23, d23));
+
+        Assert.True(Mp4FrameRateProbe.TryReadVideoFrameRate(BuildMp4(60000, 3600, 1000), out var n60, out var d60));
+        Assert.Equal((60u, 1u), (n60, d60));
+
+        Assert.True(Mp4FrameRateProbe.TryReadVideoFrameRate(BuildMp4(24000, 240, 1000), out var n24, out var d24));
+        Assert.Equal((24u, 1u), (n24, d24));
+    }
+
+    [Fact]
+    public void OsuAndFiveAdditionalLoginPlatformsValidateAuthCookiesAndParseUsernames()
+    {
+        var osuParsed = ExternalMediaLink.Parse(new Uri("https://osu.ppy.sh/beatmapsets/1234567#osu/2567890"));
+        Assert.NotNull(osuParsed);
+        Assert.Equal(BridgePlatform.Osu, osuParsed!.Platform);
+        Assert.Equal("https://osu.ppy.sh/beatmapsets/1234567", osuParsed.Canonical);
+
+        foreach (var p in new[] { BridgePlatform.Osu, BridgePlatform.NicoNico, BridgePlatform.Facebook, BridgePlatform.TikTok, BridgePlatform.Twitch })
+            Assert.True(ExternalMediaLink.SupportsLoginSession(p));
+
+        var osuCookies = YoutubeCookies.FilterExternal(BridgePlatform.Osu,
+            "# Netscape HTTP Cookie File\nosu.ppy.sh\tFALSE\t/\tTRUE\t0\tosu_session\t" + new string('a', 32) + "\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tforeign\n");
+        Assert.Contains("osu_session", osuCookies);
+        Assert.DoesNotContain("foreign", osuCookies);
+
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.NicoNico,
+            [new BrowserCookie(".nicovideo.jp", "/", true, true, 0, "user_session", "user_session_12345_abcdef123456")]));
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.NicoNico,
+            [new BrowserCookie(".nicovideo.jp", "/", true, true, 0, "user_session", "guest")]));
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Facebook,
+            [new BrowserCookie(".facebook.com", "/", true, false, 0, "c_user", "100012345678")]));
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.TikTok,
+            [new BrowserCookie(".tiktok.com", "/", true, true, 0, "sessionid", "abcdef1234567890")]));
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Twitch,
+            [new BrowserCookie(".twitch.tv", "/", true, true, 0, "auth-token", "tok1234567890")]));
+
+        Assert.Equal("peppy", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<script id="json-current-user" type="application/json">{"id":2,"username":"peppy"}</script>"""));
+        Assert.Equal("cookiezi", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<div data-current-user="{&quot;username&quot;:&quot;cookiezi&quot;}"></div>"""));
+        Assert.Equal("mrekk", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<html><head><title>mrekk · player info | osu!</title></head></html>"""));
+        Assert.Equal("nico_tester", PlatformProfileProbe.ParseNicoNicoAccountUsername("""{"data":{"user":{"nickname":"nico_tester"}}}"""));
+        Assert.Equal("@shroud", PlatformProfileProbe.ParseTwitchUserCookie("""{"displayName":"Shroud","login":"shroud"}""", null));
+        Assert.Equal("fallback_user", PlatformProfileProbe.ParseTwitchUserCookie(null, "fallback_user"));
+
+        Assert.Equal("@elonmusk", PlatformProfileProbe.ParseXAccountUsername("""{"name":"Elon Musk","screen_name":"elonmusk"}"""));
+        Assert.Equal("@alice", PlatformProfileProbe.NormalizeXUsername("Alice (@alice)"));
+        Assert.Null(PlatformProfileProbe.CleanUsername("错误"));
+        Assert.Null(PlatformProfileProbe.CleanUsername("Error"));
+        Assert.Equal("Jane Doe", PlatformProfileProbe.ParseFacebookHtmlUsername("""["CurrentUserInitialData",[],{"USER_ID":"1000123","NAME":"Jane Doe","SHORT_NAME":"Jane"},270]"""));
+        Assert.Null(PlatformProfileProbe.ParseFacebookHtmlUsername("""["CurrentUserInitialData",[],{"USER_ID":"0","NAME":"Guest"},270]"""));
+        Assert.Equal("Insta User (@ig_demo)", PlatformProfileProbe.ParseInstagramAccountUsername("""{"form_data":{"first_name":"Insta User","username":"ig_demo"}}"""));
+        Assert.Equal("@ig_polaris", PlatformProfileProbe.ParseInstagramHtmlUsername("""["PolarisViewer",[],{"data":{"username":"ig_polaris","full_name":""}},1]"""));
+        Assert.Null(PlatformProfileProbe.ParseDouyinAccountUsername("""{"error_code":0,"data":{"is_login":false,"screen_name":"guest"}}"""));
+        Assert.Equal("测试作者", PlatformProfileProbe.ParseDouyinHtmlUsername("""<html><title>测试作者的抖音 - 抖音</title></html>"""));
+        Assert.Equal("@yt_demo", PlatformProfileProbe.ParseYoutubeHtmlUsername("""{"channelHandle":{"runs":[{"text":"@yt_demo"}]}}"""));
+        Assert.Equal("Selected Channel", PlatformProfileProbe.ParseYoutubeAccountMenuUsername(
+            ")]}'\n" + """{"items":[{"accountItemRenderer":{"accountName":{"simpleText":"Other"},"isSelected":false}},{"accountItemRenderer":{"accountName":{"simpleText":"Selected Channel"},"isSelected":true}}]}"""));
+        Assert.Equal("@yt_mobile", PlatformProfileProbe.ParseYoutubeHtmlUsername("""{"metadataParts":[{"text":{"content":"@yt_mobile"}}]}"""));
+        Assert.Equal("My YT Page", PlatformProfileProbe.ParseYoutubeHtmlUsername("""{"pageHeaderViewModel":{"avatar":{"a":1},"title":{"dynamicTextViewModel":{"text":{"content":"My YT Page"}}}}}"""));
+        Assert.Equal("osu_nested", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<div data-initial-data="{&quot;user&quot;:{&quot;username&quot;:&quot;osu_nested&quot;}}"></div>"""));
+        Assert.Equal("WhiteCat", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<html><head><title>WhiteCat · 玩家信息 | osu!</title></head></html>"""));
+        Assert.Equal("vaxei", PlatformProfileProbe.ParseOsuHomeHtmlUsername("""<meta property="og:title" content="vaxei · player info" />"""));
+        Assert.Equal("4504101", PlatformProfileProbe.ExtractOsuUserIdFromHtml("""<a href="https://osu.ppy.sh/users/4504101" class="nav2__avatar js-current-user-avatar"></a>"""));
+        Assert.Equal("7562902", PlatformProfileProbe.ExtractOsuUserIdFromUrl(new Uri("https://osu.ppy.sh/users/7562902/osu")));
+        var osuHomeScript = """<script>var currentUser = {"avatar_url":"https://a.ppy.sh/123456","country":{"code":"CN","name":"China"},"cover":{"custom_url":null,"url":"https://assets.ppy.sh/cover.jpg"},"id":123456,"is_active":true,"kudosu":{"total":0,"available":0},"username":"Cookiezi_CN"};</script>""";
+        Assert.Equal("Cookiezi_CN", PlatformProfileProbe.ParseOsuHomeHtmlUsername(osuHomeScript));
+        Assert.Equal("123456", PlatformProfileProbe.ExtractOsuUserIdFromHtml(osuHomeScript));
+    }
+
     private sealed class UnexpectedBiliRequests : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

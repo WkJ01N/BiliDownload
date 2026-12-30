@@ -47,7 +47,7 @@ internal fun summarizeDownloadNotification(entries: Collection<DownloadEntry>): 
     val detail = buildString {
         append(running.item.title)
         if (running.message.isNotBlank()) {
-            append(" · ")
+            append("  ")
             append(running.message)
         }
     }

@@ -101,7 +101,7 @@ public sealed partial class SettingsPage
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
-            Text = $"待下载链接 {pending.Count} 条 · 已完成链接 {completed.Count} 条",
+            Text = $"待下载链接 {pending.Count} 条，已完成链接 {completed.Count} 条",
             TextWrapping = TextWrapping.Wrap,
         });
         content.Children.Add(new TextBlock
@@ -185,6 +185,7 @@ public sealed partial class SettingsPage
             NetworkProxyModeBox.SelectedValue = settings.EffectiveNetwork.Mode.ToString();
             NetworkProxyAddressBox.Text = settings.EffectiveNetwork.ProxyAddress;
             NetworkRealIpBox.Text = settings.EffectiveNetwork.NeteaseRealIp;
+            SyncNetworkAdvancedControls(settings.EffectiveNetwork);
             var animateNetwork = initialized && selectedTab == 0;
             SetSettingRowVisibility(NetworkValidationText, false, animateNetwork);
             UpdateNetworkProxyAddressRow(animate: animateNetwork);

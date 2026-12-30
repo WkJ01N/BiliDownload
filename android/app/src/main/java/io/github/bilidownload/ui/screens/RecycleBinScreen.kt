@@ -162,9 +162,12 @@ internal fun RecycleBinScreen(
         "Comfortable" -> 12.dp
         else -> 10.dp
     }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) focusManager.clearFocus(force = false)
+    }
     val showScrollToTop = visible.isNotEmpty() && awayFromTop && !selectionMode
 
-    Box(Modifier.fillMaxSize()) {
+    SaltTapOutsideToClearFocus(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -604,25 +607,41 @@ private fun RecycleBinRetentionCard(
 private fun RetentionChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
+    val haptics = LocalAppHaptics.current
     val interaction = remember { MutableInteractionSource() }
-    val fill by animateColorAsState(if (selected) salt.accentSoftBg else salt.card, label = "retentionFill")
+    val fill by animateColorAsState(if (selected) salt.accentSoftBg else salt.subCard, label = "retentionFill")
     val tint by animateColorAsState(if (selected) salt.accentSoftFg else colors.onSurfaceVariant, label = "retentionTint")
     val outline by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.5f) else salt.subtleBorder, label = "retentionBorder")
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        modifier = Modifier.saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
-        shape = RoundedCornerShape(10.dp),
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = fill,
-            labelColor = tint,
-            selectedContainerColor = fill,
-            selectedLabelColor = tint,
-        ),
-        border = BorderStroke(1.dp, outline),
-        interactionSource = interaction,
-    )
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            selected = selected,
+            onClick = {
+                haptics.perform(AppHapticKind.SubtleTick)
+                onClick()
+            },
+            modifier = Modifier
+                .heightIn(min = 34.dp)
+                .saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
+            shape = RoundedCornerShape(10.dp),
+            color = fill,
+            contentColor = tint,
+            border = BorderStroke(1.dp, outline),
+            interactionSource = interaction,
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -665,7 +684,7 @@ private fun CustomAutoDeleteDaysDialog(
                     shape = RoundedCornerShape(12.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().saltTrackFocusedInput(),
                 )
             }
         },
@@ -768,7 +787,7 @@ private fun RecycleBinCardContent(
                 val subtitle = listOfNotNull(
                     deletedLabel,
                     fileName?.takeIf { it.isNotBlank() && !compact },
-                ).joinToString(" · ")
+                ).joinToString("  ")
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -925,12 +944,12 @@ private fun RecycleBinFilterSheet(
             }
             Column(
                 modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 val platforms = filter.platforms.takeUnless { QueuePlatform.All in it }.orEmpty()
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("平台 / 来源", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in QueuePlatform.entries) {
                             val selected = if (option == QueuePlatform.All) platforms.isEmpty() else option in platforms
                             RetentionChoiceChip(label = option.label, selected = selected) {
@@ -944,9 +963,9 @@ private fun RecycleBinFilterSheet(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("媒体类型", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in QueueMediaType.entries) {
                             RetentionChoiceChip(label = option.label, selected = option == filter.mediaType) {
                                 onFilterChange(filter.copy(mediaType = option))
@@ -954,7 +973,7 @@ private fun RecycleBinFilterSheet(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("本地文件状态", style = MaterialTheme.typography.labelLarge)
                     SaltSegmentedControl(
                         options = CompletedFileFilter.entries.map { it.name to it.label },
@@ -962,9 +981,9 @@ private fun RecycleBinFilterSheet(
                         onSelect = { name -> onFilterChange(filter.copy(fileFilter = CompletedFileFilter.valueOf(name))) },
                     )
                 }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("排序方式", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in RecycleBinSortOrder.entries) {
                             RetentionChoiceChip(label = option.label, selected = option == filter.sortOrder) {
                                 onFilterChange(filter.copy(sortOrder = option))

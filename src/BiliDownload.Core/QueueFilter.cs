@@ -3,7 +3,12 @@ using System.Text;
 
 namespace BiliDownload.Core;
 
-public enum QueuePlatform { All, Bilibili, YouTube, Netease, X, SoundCloud, Douyin, Xiaohongshu, YouTubeMusic }
+public enum QueuePlatform
+{
+    All, Bilibili, YouTube, Netease, X,
+    SoundCloud, Douyin, Xiaohongshu, YouTubeMusic,
+    TikTok, Instagram, Twitch, NicoNico, Reddit, Vimeo, Facebook, Bandcamp, Pixiv, Osu,
+}
 public enum QueueMediaType { All, Video, Audio, Image, Document }
 public enum QueueTaskStateFilter { All, Active, Paused, Failed, Canceled }
 public enum QueueFileStateFilter { All, Available, Missing }
@@ -131,19 +136,22 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
     private static QueueMediaType MediaTypeOf(DownloadTaskData task)
     {
         if (task.Item.X is { Kind: "markdown" } or { Markdown: not null }) return QueueMediaType.Document;
-        if (task.Item.X is { Kind: "image" }) return QueueMediaType.Image;
+        if (task.Item.X is { Kind: "image" } || task.Item.IsExternalImage || task.Item.IsExternalUgoira) return QueueMediaType.Image;
         if (task.AudioOutput != null || task.Item.Netease != null || task.Item.Music
-            || task.Item.ExternalPlatform == BridgePlatform.SoundCloud) return QueueMediaType.Audio;
+            || task.Item.IsExternalAudioItem) return QueueMediaType.Audio;
         if (task.Item.X?.ExportGif == true) return QueueMediaType.Image;
 
         var file = !string.IsNullOrWhiteSpace(task.FinalFileName) ? task.FinalFileName
             : !string.IsNullOrWhiteSpace(task.FilePath) ? FileName(task.FilePath) : task.OutputFileName;
-        return Path.GetExtension(file)?.ToLowerInvariant() switch
+        var ext = Path.GetExtension(file)?.ToLowerInvariant();
+        if (string.IsNullOrEmpty(ext) && task.Item.IsExternalFile)
+            ext = task.Item.ExternalExtension?.ToLowerInvariant();
+        return ext switch
         {
             ".mp3" or ".m4a" or ".flac" or ".opus" or ".ogg" or ".oga" or ".wav" or ".aac" or ".aif" or ".aiff" or ".ape" or ".mka" or ".wma" => QueueMediaType.Audio,
             ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" or ".avif" or ".heic" or ".svg" or ".tif" or ".tiff" => QueueMediaType.Image,
-            ".md" or ".markdown" or ".txt" or ".pdf" or ".html" or ".srt" or ".ass" or ".lrc" or ".vtt" => QueueMediaType.Document,
-            _ => QueueMediaType.Video,
+            ".md" or ".markdown" or ".txt" or ".pdf" or ".html" or ".srt" or ".ass" or ".lrc" or ".vtt" or ".osz" => QueueMediaType.Document,
+            _ => task.Item.IsExternalFile ? QueueMediaType.Document : QueueMediaType.Video,
         };
     }
 
@@ -156,6 +164,16 @@ public sealed class QueueFilter(string? query, QueuePlatform platform)
         { ExternalPlatform: BridgePlatform.SoundCloud } => QueuePlatform.SoundCloud,
         { ExternalPlatform: BridgePlatform.Douyin } => QueuePlatform.Douyin,
         { ExternalPlatform: BridgePlatform.Xiaohongshu } => QueuePlatform.Xiaohongshu,
+        { ExternalPlatform: BridgePlatform.TikTok } => QueuePlatform.TikTok,
+        { ExternalPlatform: BridgePlatform.Instagram } => QueuePlatform.Instagram,
+        { ExternalPlatform: BridgePlatform.Twitch } => QueuePlatform.Twitch,
+        { ExternalPlatform: BridgePlatform.NicoNico } => QueuePlatform.NicoNico,
+        { ExternalPlatform: BridgePlatform.Reddit } => QueuePlatform.Reddit,
+        { ExternalPlatform: BridgePlatform.Vimeo } => QueuePlatform.Vimeo,
+        { ExternalPlatform: BridgePlatform.Facebook } => QueuePlatform.Facebook,
+        { ExternalPlatform: BridgePlatform.Bandcamp } => QueuePlatform.Bandcamp,
+        { ExternalPlatform: BridgePlatform.Pixiv } => QueuePlatform.Pixiv,
+        { ExternalPlatform: BridgePlatform.Osu } => QueuePlatform.Osu,
         { Music: true } when separateYouTubeMusic => QueuePlatform.YouTubeMusic,
         { YoutubeId: not null } or { Music: true } => QueuePlatform.YouTube,
         _ => QueuePlatform.Bilibili

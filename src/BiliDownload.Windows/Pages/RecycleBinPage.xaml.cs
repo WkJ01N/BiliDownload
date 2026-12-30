@@ -35,6 +35,7 @@ public sealed partial class RecycleBinPage : Page
         searchDelay.IsRepeating = false;
         searchDelay.Tick += (_, _) => ApplyFilters();
         InitializeComponent();
+        UiMotion.EnableTapOutsideTextBoxUnfocus(this, SearchBox);
         ItemsList.ItemsSource = rows;
         BinScrollTopButton.IndicatorProvider = BinScrollIndicator;
         BinScrollTopButton.LandmarksProvider = BinScrollLandmarks;
@@ -158,7 +159,7 @@ public sealed partial class RecycleBinPage : Page
 
         var hasFilter = criteria.HasActiveFilters;
         var nonQueryFilters = (criteria with { Query = null }).ActiveFilterCount;
-        FilterCount.Text = nonQueryFilters > 0 ? $"· {nonQueryFilters}" : "";
+        FilterCount.Text = nonQueryFilters > 0 ? $"{nonQueryFilters}" : "";
         FilterCount.Visibility = nonQueryFilters > 0 ? Visibility.Visible : Visibility.Collapsed;
         CountText.Text = hasFilter ? $"共 {visible.Count}/{allItems.Length} 项" : $"共 {allItems.Length} 项";
         ClearAllButton.IsEnabled = !busy && allItems.Length > 0;

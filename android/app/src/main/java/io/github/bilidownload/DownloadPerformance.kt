@@ -131,7 +131,7 @@ internal data class DownloadTelemetry(val bytesPerSecond: Double, val remainingS
             seconds >= 60 -> "${seconds / 60}m ${seconds % 60}s"
             else -> "${seconds}s"
         }
-        return "$rate · 剩余 $time"
+        return "$rate  剩余 $time"
     }
 }
 

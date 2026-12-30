@@ -61,7 +61,13 @@ internal fun canSaveMp4Directly(file: File, audioOnly: Boolean = false): Boolean
     finally { extractor.release() }
 }
 
-internal suspend fun muxMedia(videos: List<File>, audio: File?, muxer: MediaMuxer, audioOnly: Boolean = false) {
+internal suspend fun muxMedia(
+    videos: List<File>,
+    audio: File?,
+    muxer: MediaMuxer,
+    audioOnly: Boolean = false,
+    onProgress: ((Float) -> Unit)? = null,
+) {
     var started = false
     fun selectedTracks(extractor: MediaExtractor, file: File): Map<Int, String> {
         val tracks = mutableMapOf<Int, String>()
@@ -90,10 +96,33 @@ internal suspend fun muxMedia(videos: List<File>, audio: File?, muxer: MediaMuxe
         val required = if (audioOnly) "audio" else "video"
         if (required !in tracks)
             throw BiliException(if (audioOnly) "媒体源中没有可导出的音轨。" else "媒体源中没有可导出的视频轨道。")
+        var totalDurationUs = 0L
+        if (onProgress != null) {
+            for (file in videos) {
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(file.path)
+                    val selected = selectedTracks(extractor, file)
+                    val trackIdx = selected.entries.firstOrNull { it.value == required }?.key
+                        ?: selected.keys.firstOrNull()
+                    if (trackIdx != null) {
+                        val fmt = extractor.getTrackFormat(trackIdx)
+                        if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                            totalDurationUs += fmt.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(0L)
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally { extractor.release() }
+            }
+        }
         muxer.start(); started = true
         val offsets = mutableMapOf<String, Long>()
         var buffer = ByteBuffer.allocateDirect(512 * 1024)
         val info = MediaCodec.BufferInfo()
+        val hasSeparateAudio = !audioOnly && audio != null
+        val progressWeightPrimary = if (hasSeparateAudio) 0.90f else 1.0f
+        var lastReportNs = 0L
+        var lastFraction = 0f
         for (file in videos + listOfNotNull(audio)) {
             val extractor = MediaExtractor()
             try {
@@ -111,6 +140,9 @@ internal suspend fun muxMedia(videos: List<File>, audio: File?, muxer: MediaMuxe
                 }
                 val first = mutableMapOf<String, Long>()
                 val ends = mutableMapOf<String, Long>()
+                val isAudioPass = hasSeparateAudio && file == audio
+                val passDurationUs = if (isAudioPass) (durations["audio"] ?: totalDurationUs).coerceAtLeast(1L)
+                    else totalDurationUs
                 while (true) {
                     coroutine.ensureActive()
                     val kind = selected[extractor.sampleTrackIndex] ?: break
@@ -131,6 +163,22 @@ internal suspend fun muxMedia(videos: List<File>, audio: File?, muxer: MediaMuxe
                     info.set(0, size, time, keyframe)
                     muxer.writeSampleData(tracks.getValue(kind), buffer, info)
                     ends[kind] = maxOf(ends.getOrDefault(kind, 0), time + steps.getValue(kind))
+                    if (onProgress != null && passDurationUs > 0L) {
+                        val nowNs = System.nanoTime()
+                        if (nowNs - lastReportNs >= 80_000_000L) {
+                            lastReportNs = nowNs
+                            val passFrac = (time.toDouble() / passDurationUs).toFloat().coerceIn(0f, 1f)
+                            val overall = if (isAudioPass) {
+                                progressWeightPrimary + passFrac * (1f - progressWeightPrimary)
+                            } else {
+                                passFrac * progressWeightPrimary
+                            }
+                            if (overall > lastFraction) {
+                                lastFraction = overall
+                                onProgress(overall)
+                            }
+                        }
+                    }
                     extractor.advance()
                 }
                 ends.forEach { (kind, end) ->
@@ -139,6 +187,7 @@ internal suspend fun muxMedia(videos: List<File>, audio: File?, muxer: MediaMuxe
             } finally { extractor.release() }
         }
         muxer.stop(); started = false
+        onProgress?.invoke(1f)
     } finally {
         if (started) runCatching { muxer.stop() }
         muxer.release()

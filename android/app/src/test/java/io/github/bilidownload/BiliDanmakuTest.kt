@@ -312,6 +312,31 @@ class BiliDanmakuTest {
         }
         assertTrue("Expected clickable hint hits to drop sharply: before=$hitsBefore, after=$hitsAfter", hitsAfter < hitsBefore / 3)
 
+        val netscape = """
+            # Netscape HTTP Cookie File
+            #HttpOnly_.youtube.com	TRUE	/	TRUE	0	SAPISID	abc123/xyz
+            .youtube.com	TRUE	/	TRUE	100	EXPIRED	old
+            .x.com	TRUE	/	TRUE	0	auth_token	tok999
+            .x.com	TRUE	/	TRUE	0	ct0	csrf888
+        """.trimIndent()
+        val parsedCookies = PlatformProfileProbe.parseNetscapeCookies(netscape, nowSeconds = 1_700_000_000L)
+        assertEquals("abc123/xyz", parsedCookies["SAPISID"])
+        assertFalse(parsedCookies.containsKey("EXPIRED"))
+        assertEquals("tok999", parsedCookies["auth_token"])
+        assertEquals("csrf888", parsedCookies["ct0"])
+
+        val sapisidHash = PlatformProfileProbe.buildYoutubeSapisidHash("abc123/xyz", 1_700_000_000L)
+        assertTrue(sapisidHash.startsWith("SAPISIDHASH 1700000000_"))
+        assertEquals("SAPISIDHASH 1700000000_".length + 40, sapisidHash.length)
+
+        val ytJson = """{"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":{"accountName":{"simpleText":"Rain Forest"},"channelHandle":{"simpleText":"@rainforest"}}}}}}}]}"""
+        assertEquals("Rain Forest", PlatformProfileProbe.parseYoutubeAccountMenuUsername(ytJson))
+        assertEquals("@rain_x", PlatformProfileProbe.parseXAccountUsername("""{"name":"Rain","screen_name":"rain_x"}"""))
+        assertEquals("@rain_x", PlatformProfileProbe.parseXAccountUsername("""{"name":"rain_x","screen_name":"rain_x"}"""))
+        assertEquals("@only_handle", PlatformProfileProbe.parseXAccountUsername("""{"screen_name":"only_handle"}"""))
+        assertEquals(null, PlatformProfileProbe.cleanUsername("Sign in"))
+        assertEquals(null, PlatformProfileProbe.cleanUsername("登录"))
+
         // Official Bilibili Pink #FB7299
         assertEquals(androidx.compose.ui.graphics.Color(0xFFFB7299), AccentPreset.Pink.swatchColor)
         assertEquals(0x33AACC, AccentPreset.parseCustomRgb("Custom:#33aacc"))
@@ -615,6 +640,58 @@ class BiliDanmakuTest {
         )
         assertTrue(regOnly.any { it.text == "普通弹幕" })
         assertFalse(regOnly.any { it.basPath != null })
+    }
+
+    @Test
+    fun externalCookieDetectionRejectsGuestCookiesAndParsesAllPlatformProfiles() {
+        val douyinGuest = listOf("passport_csrf_token=abc1234567890; ttwid=1%7Cguest_token; s_v_web_id=verify_12345")
+        assertFalse(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Douyin, douyinGuest))
+        assertTrue(runCatching {
+            YoutubeCookies.fromExternalWebViewCookies(BridgePlatform.Douyin, listOf("douyin.com" to douyinGuest.first()))
+        }.isFailure)
+
+        val douyinAuthed = listOf("passport_csrf_token=abc1234567890; sessionid=a1b2c3d4e5f67890")
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Douyin, douyinAuthed))
+
+        val pixivGuest = listOf("PHPSESSID=9f8e7d6c5b4a3210fedcba9876543210")
+        assertFalse(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Pixiv, pixivGuest))
+        assertNull(PlatformProfileProbe.extractPixivUserId("9f8e7d6c5b4a3210fedcba9876543210"))
+
+        val pixivAuthed = listOf("PHPSESSID=12345678_aBcDeFgHiJkLmNoPqR")
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Pixiv, pixivAuthed))
+        assertEquals("12345678", PlatformProfileProbe.extractPixivUserId("12345678_aBcDeFgHiJkLmNoPqR"))
+
+        val xhsGuest = listOf("a1=guest_a1_1234567890; webId=guest_webid_1234567890; web_session=030037a1234567890abcdef1234567890")
+        assertFalse(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Xiaohongshu, xhsGuest))
+        val xhsAuthed = listOf("web_session=040069a1234567890abcdef1234567890")
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Xiaohongshu, xhsAuthed))
+
+        val ytAuth = requireNotNull(
+            PlatformProfileProbe.buildYoutubeAuthorizationHeader(
+                mapOf("SAPISID" to "s1", "__Secure-1PAPISID" to "s2", "__Secure-3PAPISID" to "s3"),
+                1_700_000_000L,
+            ),
+        )
+        assertTrue(ytAuth.contains("SAPISIDHASH "))
+        assertTrue(ytAuth.contains("SAPISID1PHASH "))
+        assertTrue(ytAuth.contains("SAPISID3PHASH "))
+        assertEquals("@creator_handle", PlatformProfileProbe.parseYoutubeHtmlUsername("""{"channelHandle":{"simpleText":"@creator_handle"}}"""))
+        assertEquals(
+            "@alice_x",
+            PlatformProfileProbe.parseXHomeHtmlUsername(
+                """window.__INITIAL_STATE__={"entities":{"users":{"entities":{"987654":{"name":"Alice","screen_name":"alice_x"}}}}}""",
+                "u%3D987654",
+            ),
+        )
+        assertEquals("抖音达人", PlatformProfileProbe.parseDouyinAccountUsername("""{"message":"success","data":{"screen_name":"抖音达人","error_code":0}}"""))
+        assertNull(PlatformProfileProbe.parseDouyinAccountUsername("""{"message":"error","data":{"error_code":8,"screen_name":"ignored"}}"""))
+        assertEquals("小红书薯队长", PlatformProfileProbe.parseXiaohongshuAccountUsername("""{"success":true,"data":{"guest":false,"nickname":"小红书薯队长"}}"""))
+        assertNull(PlatformProfileProbe.parseXiaohongshuAccountUsername("""{"success":true,"data":{"guest":true,"nickname":"游客"}}"""))
+        assertEquals("Jane Doe (@janedoe)", PlatformProfileProbe.parseInstagramAccountUsername("""{"user":{"full_name":"Jane Doe","username":"janedoe"}}"""))
+        assertEquals("PixivArtist", PlatformProfileProbe.parsePixivAccountUsername("""{"error":false,"body":{"user_status":{"is_logged_in":true,"user_name":"PixivArtist"}}}"""))
+        assertNull(PlatformProfileProbe.parsePixivAccountUsername("""{"error":false,"body":{"user_status":{"is_logged_in":false,"user_name":"Ghost"}}}"""))
+        assertEquals("PixivProfileName", PlatformProfileProbe.parsePixivAccountUsername("""{"error":false,"body":{"userId":"12345678","name":"PixivProfileName"}}"""))
+        assertNull(PlatformProfileProbe.cleanUsername("Avatar image"))
     }
 
     private fun String.dialogues(): List<String> = lineSequence().filter { it.startsWith("Dialogue: ") }.toList()

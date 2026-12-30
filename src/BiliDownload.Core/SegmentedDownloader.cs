@@ -197,7 +197,7 @@ internal static class SegmentedDownloader
 {
     internal const int BufferBytes = 256 * 1024;
     private const long CheckpointIntervalMs = 1500;
-    private const long ProgressIntervalMs = 180;
+    private const long ProgressIntervalMs = 80;
 
     internal static string SegmentMetadataPath(string file) => file + ".seg.json";
 
@@ -322,7 +322,7 @@ internal static class SegmentedDownloader
                         using var segDeadline = CancellationTokenSource.CreateLinkedTokenSource(stallCts.Token);
                         using var response = await SendRangeAsync(http, uri, current, end, validator, headerTimeout, segDeadline, stallCts.Token);
                         if (response.StatusCode == HttpStatusCode.PreconditionFailed)
-                            throw new BiliException("视频源请求受限，请稍后重试。未登录时可尝试登录后重试，登录不保证解除限制。",
+                            throw new BiliException("视频源请求受限，请稍后重试。可尝试登录账号后重试，登录不保证解除限制。",
                                 BiliErrorKind.RequestRestricted, httpStatus: 412);
                         if (response.StatusCode != HttpStatusCode.PartialContent)
                             throw new MediaTransferException($"视频源返回 HTTP {(int)response.StatusCode}。");

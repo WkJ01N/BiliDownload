@@ -13,9 +13,9 @@ import org.junit.Test
 class DownloadPerformanceTest {
     @Test
     fun speedAndEtaUseBinaryUnitsAndOnlyAvailableEstimates() {
-        assertEquals("4.2 MB/s · 剩余 12s", DownloadTelemetry(4.2 * 1_048_576, 12).format())
-        assertEquals("1.0 KB/s · 剩余 2m 5s", DownloadTelemetry(1024.0, 125).format())
-        assertEquals("1.0 GB/s · 剩余 1h 2m", DownloadTelemetry(1_073_741_824.0, 3720).format())
+        assertEquals("4.2 MB/s  剩余 12s", DownloadTelemetry(4.2 * 1_048_576, 12).format())
+        assertEquals("1.0 KB/s  剩余 2m 5s", DownloadTelemetry(1024.0, 125).format())
+        assertEquals("1.0 GB/s  剩余 1h 2m", DownloadTelemetry(1_073_741_824.0, 3720).format())
         assertEquals("512 B/s", DownloadTelemetry(512.0, null).format())
         assertEquals("0 B/s", DownloadTelemetry(0.0, 42).format())
     }

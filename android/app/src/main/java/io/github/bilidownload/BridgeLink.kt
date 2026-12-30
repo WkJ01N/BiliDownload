@@ -8,9 +8,21 @@ import java.util.Locale
 enum class BridgePlatform(val wire: String, val label: String) {
     SoundCloud("soundcloud", "SoundCloud"),
     Douyin("douyin", "抖音"),
-    Xiaohongshu("xiaohongshu", "小红书");
+    Xiaohongshu("xiaohongshu", "小红书"),
+    TikTok("tiktok", "TikTok"),
+    Instagram("instagram", "Instagram"),
+    Twitch("twitch", "Twitch"),
+    NicoNico("niconico", "NicoNico"),
+    Reddit("reddit", "Reddit"),
+    Vimeo("vimeo", "Vimeo"),
+    Facebook("facebook", "Facebook"),
+    Bandcamp("bandcamp", "Bandcamp"),
+    Pixiv("pixiv", "Pixiv"),
+    Osu("osu", "osu!");
 
-    val audioOnly: Boolean get() = this == SoundCloud
+    val audioOnly: Boolean get() = this == SoundCloud || this == Bandcamp
+    val supportsLoginSession: Boolean get() = this == Douyin || this == Xiaohongshu || this == Instagram ||
+        this == Pixiv || this == Osu || this == NicoNico || this == Facebook || this == TikTok || this == Twitch
 
     internal companion object {
         fun fromWire(wire: String): BridgePlatform? = entries.firstOrNull { it.wire == wire }
@@ -25,11 +37,38 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
 
     companion object {
         private val soundCloudTrack = Regex("/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}")
+        private val soundCloudSet = Regex("/[A-Za-z0-9_-]{1,128}/sets/[A-Za-z0-9_-]{1,128}")
         private val shortPath = Regex("/[A-Za-z0-9_-]{1,64}")
-        private val douyinVideo = Regex("/video/([1-9][0-9]{0,19})")
+        private val douyinMedia = Regex("/(video|note)/([1-9][0-9]{0,19})")
         private val redNote = Regex("/(?:explore|discovery/item)/([a-fA-F0-9]{24})")
         private val redShort = Regex("/(?:[aomn]/)?[A-Za-z0-9_-]{1,64}")
         private val redToken = Regex("[A-Za-z0-9_-]{1,512}={0,2}")
+        private val tiktokShort = Regex("/t/([A-Za-z0-9_-]{1,64})")
+        private val tiktokUserMedia = Regex("/@([A-Za-z0-9_.-]{1,64})/(video|photo)/([1-9][0-9]{0,19})")
+        private val tiktokBareMedia = Regex("/(video|v|photo)/([1-9][0-9]{0,19})(?:\\.html)?")
+        private val instagramMedia = Regex("(?:/[A-Za-z0-9_.]{1,64})?/(reel|reels|p|tv)/([A-Za-z0-9_-]{5,64})")
+        private val twitchClipSlug = Regex("/([A-Za-z0-9_-]{5,128})")
+        private val twitchVideo = Regex("/videos/([1-9][0-9]{0,19})")
+        private val twitchChannelClip = Regex("/([A-Za-z0-9_]{1,64})/clip/([A-Za-z0-9_-]{5,128})")
+        private val nicoWatch = Regex("/watch/((?:sm|nm|so)[1-9][0-9]{0,15})")
+        private val nicoShort = Regex("/((?:sm|nm|so)[1-9][0-9]{0,15})")
+        private val reddIt = Regex("/([A-Za-z0-9]{4,16})")
+        private val redditShare = Regex("/r/([A-Za-z0-9_]{1,64})/s/([A-Za-z0-9_-]{4,64})")
+        private val redditSubComments = Regex("/r/([A-Za-z0-9_]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?")
+        private val redditBareComments = Regex("/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?")
+        private val vimeoVideo = Regex("/(?:channels/[A-Za-z0-9_-]{1,64}/)?([1-9][0-9]{0,15})")
+        private val vimeoPlayer = Regex("/video/([1-9][0-9]{0,15})")
+        private val fbWatchShort = Regex("/([A-Za-z0-9_-]{4,64})")
+        private val fbShare = Regex("/share/([vr])/([A-Za-z0-9_-]{4,64})")
+        private val fbReel = Regex("/reel/([1-9][0-9]{4,24})")
+        private val fbVideos = Regex("(?:/[A-Za-z0-9_.-]{1,100})?/videos/([1-9][0-9]{4,24})")
+        private val fbId = Regex("[1-9][0-9]{4,24}")
+        private val bandcampSubdomain = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        private val bandcampMedia = Regex("/(track|album)/([A-Za-z0-9_-]{1,128})")
+        private val pixivArtwork = Regex("(?:/[a-z]{2})?/artworks/([1-9][0-9]{0,15})")
+        private val pixivId = Regex("[1-9][0-9]{0,15}")
+        private val osuBeatmapset = Regex("/(?:beatmapsets|s)/([1-9][0-9]{0,15})")
+        private val osuBeatmap = Regex("/(?:beatmaps|b)/([1-9][0-9]{0,15})")
 
         fun parse(value: String): BridgeLink? = runCatching {
             if (value.length > 2048 || value.any { it.isWhitespace() || it.isISOControl() }) return null
@@ -42,13 +81,22 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
             if (uri.rawUserInfo != null || uri.port != -1 && uri.port != port) return null
             val host = uri.host?.lowercase(Locale.ROOT) ?: return null
             val path = uri.rawPath.removeSuffix("/")
+            if (host.endsWith(".bandcamp.com")) {
+                val sub = host.removeSuffix(".bandcamp.com")
+                if (bandcampSubdomain.matches(sub)) {
+                    bandcampMedia.matchEntire(path)?.let {
+                        return BridgeLink(BridgePlatform.Bandcamp, "https://$sub.bandcamp.com/${it.groupValues[1]}/${it.groupValues[2]}")
+                    }
+                }
+                return null
+            }
             when (host) {
-                "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com" -> if (soundCloudTrack.matches(path))
+                "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com" -> if (soundCloudSet.matches(path) || soundCloudTrack.matches(path))
                     BridgeLink(BridgePlatform.SoundCloud, "https://soundcloud.com$path") else null
                 "on.soundcloud.com" -> if (shortPath.matches(path))
                     BridgeLink(BridgePlatform.SoundCloud, "https://on.soundcloud.com$path", short = true) else null
-                "douyin.com", "www.douyin.com" -> douyinVideo.matchEntire(path)?.let {
-                    BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/video/${it.groupValues[1]}")
+                "douyin.com", "www.douyin.com" -> douyinMedia.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/${it.groupValues[1]}/${it.groupValues[2]}")
                 }
                 "v.douyin.com" -> if (shortPath.matches(path))
                     BridgeLink(BridgePlatform.Douyin, "https://v.douyin.com$path", short = true) else null
@@ -63,6 +111,72 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
                 }
                 "xhslink.com", "www.xhslink.com" -> if (redShort.matches(path))
                     BridgeLink(BridgePlatform.Xiaohongshu, "https://xhslink.com$path", short = true) else null
+                "vm.tiktok.com", "vt.tiktok.com" -> if (shortPath.matches(path))
+                    BridgeLink(BridgePlatform.TikTok, "https://$host$path", short = true) else null
+                "tiktok.com", "www.tiktok.com", "m.tiktok.com" ->
+                    tiktokShort.matchEntire(path)?.let { BridgeLink(BridgePlatform.TikTok, "https://www.tiktok.com/t/${it.groupValues[1]}", short = true) }
+                        ?: tiktokUserMedia.matchEntire(path)?.let { BridgeLink(BridgePlatform.TikTok, "https://www.tiktok.com/@${it.groupValues[1]}/${it.groupValues[2]}/${it.groupValues[3]}") }
+                        ?: tiktokBareMedia.matchEntire(path)?.let {
+                            val kind = if (it.groupValues[1] == "photo") "photo" else "video"
+                            BridgeLink(BridgePlatform.TikTok, "https://www.tiktok.com/$kind/${it.groupValues[2]}")
+                        }
+                "instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am" -> instagramMedia.matchEntire(path)?.let {
+                    val kind = if (it.groupValues[1] == "reels") "reel" else it.groupValues[1]
+                    BridgeLink(BridgePlatform.Instagram, "https://www.instagram.com/$kind/${it.groupValues[2]}")
+                }
+                "clips.twitch.tv" -> twitchClipSlug.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Twitch, "https://clips.twitch.tv/${it.groupValues[1]}")
+                }
+                "twitch.tv", "www.twitch.tv", "m.twitch.tv" ->
+                    twitchVideo.matchEntire(path)?.let { BridgeLink(BridgePlatform.Twitch, "https://www.twitch.tv/videos/${it.groupValues[1]}") }
+                        ?: twitchChannelClip.matchEntire(path)?.let { BridgeLink(BridgePlatform.Twitch, "https://www.twitch.tv/${it.groupValues[1]}/clip/${it.groupValues[2]}") }
+                "nicovideo.jp", "www.nicovideo.jp", "sp.nicovideo.jp" -> nicoWatch.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/${it.groupValues[1]}")
+                }
+                "nico.ms" -> nicoShort.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/${it.groupValues[1]}")
+                }
+                "redd.it" -> reddIt.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/comments/${it.groupValues[1]}")
+                }
+                "reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com", "np.reddit.com" ->
+                    redditShare.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/r/${it.groupValues[1]}/s/${it.groupValues[2]}", short = true) }
+                        ?: redditSubComments.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/r/${it.groupValues[1]}/comments/${it.groupValues[2]}") }
+                        ?: redditBareComments.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/comments/${it.groupValues[1]}") }
+                "vimeo.com", "www.vimeo.com" -> vimeoVideo.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Vimeo, "https://vimeo.com/${it.groupValues[1]}")
+                }
+                "player.vimeo.com" -> vimeoPlayer.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Vimeo, "https://vimeo.com/${it.groupValues[1]}")
+                }
+                "fb.watch" -> fbWatchShort.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Facebook, "https://fb.watch/${it.groupValues[1]}", short = true)
+                }
+                "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com" ->
+                    fbShare.matchEntire(path)?.let { BridgeLink(BridgePlatform.Facebook, "https://www.facebook.com/share/${it.groupValues[1]}/${it.groupValues[2]}", short = true) }
+                        ?: fbReel.matchEntire(path)?.let { BridgeLink(BridgePlatform.Facebook, "https://www.facebook.com/reel/${it.groupValues[1]}") }
+                        ?: fbVideos.matchEntire(path)?.let { BridgeLink(BridgePlatform.Facebook, "https://www.facebook.com/watch/?v=${it.groupValues[1]}") }
+                        ?: if (path == "/watch") {
+                            val ids = uri.rawQuery.orEmpty().split('&').filter {
+                                URLDecoder.decode(it.substringBefore('='), "UTF-8") == "v"
+                            }
+                            val id = ids.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
+                                ?.takeIf(fbId::matches)
+                            id?.let { BridgeLink(BridgePlatform.Facebook, "https://www.facebook.com/watch/?v=$it") }
+                        } else null
+                "pixiv.net", "www.pixiv.net" ->
+                    pixivArtwork.matchEntire(path)?.let { BridgeLink(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/${it.groupValues[1]}") }
+                        ?: if (path == "/member_illust.php") {
+                            val ids = uri.rawQuery.orEmpty().split('&').filter {
+                                URLDecoder.decode(it.substringBefore('='), "UTF-8") == "illust_id"
+                            }
+                            val id = ids.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
+                                ?.takeIf(pixivId::matches)
+                            id?.let { BridgeLink(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/$it") }
+                        } else null
+                "osu.ppy.sh", "old.ppy.sh" ->
+                    osuBeatmapset.matchEntire(path)?.let { BridgeLink(BridgePlatform.Osu, "https://osu.ppy.sh/beatmapsets/${it.groupValues[1]}") }
+                        ?: osuBeatmap.matchEntire(path)?.let { BridgeLink(BridgePlatform.Osu, "https://osu.ppy.sh/beatmaps/${it.groupValues[1]}") }
                 else -> null
             }
         }.getOrNull()
@@ -74,9 +188,43 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
             val link = sourceOf(item)
             val id = item.id.removePrefix("${link.platform.wire}:")
             if (id == item.id || id.isBlank()) throw BiliException("媒体标识无效，请重新解析。")
-            return link.request(operation).put("id", id)
+            val req = link.request(operation)
+            if (item.externalAttachment != null) {
+                req.put("attachment", item.externalAttachment)
+            } else {
+                req.put("id", id)
+            }
+            return req
         }
     }
+}
+
+internal fun bridgeCollection(root: JSONObject, link: BridgeLink): List<MediaItem> {
+    val arr = root.optJSONArray("items") ?: return emptyList()
+    val collectionTitle = root.optString("title").ifBlank { link.platform.label }
+    val count = arr.length()
+    val result = ArrayList<MediaItem>(count)
+    for (i in 0 until count) {
+        val row = arr.optJSONObject(i) ?: continue
+        val base = bridgeItem(row, link)
+        val mediaKind = row.optString("mediaType").takeIf { it.isNotBlank() }
+        val attachment = row.optString("attachment").takeIf { it.isNotBlank() }
+        val ext = row.optString("extension").takeIf { it.isNotBlank() }
+        val partTitle = row.optString("partTitle").ifBlank { base.partTitle }
+        val idx = row.optInt("index", i + 1).coerceAtLeast(1)
+        val isAudio = mediaKind == "audio" || (mediaKind == null && link.platform.audioOnly)
+        result += base.copy(
+            partTitle = partTitle,
+            index = idx,
+            partCount = count,
+            music = isAudio,
+            collectionTitle = if (count > 1) collectionTitle else null,
+            externalAttachment = attachment,
+            externalMediaKind = mediaKind,
+            externalExtension = ext,
+        )
+    }
+    return result
 }
 
 internal fun bridgeItem(info: JSONObject, link: BridgeLink): MediaItem {
@@ -110,8 +258,16 @@ internal fun xBridgeError(code: String): BiliException = when (code) {
 internal fun bridgeError(platform: BridgePlatform, code: String): BiliException {
     val label = platform.label
     return when (code) {
-        "PlatformLogin" -> BiliException("$label 要求登录或验证，请在原平台确认内容可以公开播放后重试。")
-        "PlatformRestricted" -> BiliException("$label 风控暂时限制了请求，请稍后重试。")
+        "PlatformLogin" -> if (platform.supportsLoginSession) {
+            BiliException("$label 要求登录或验证，请到「设置 → 账号与平台会话」登录或导入 $label 会话后重试。")
+        } else {
+            BiliException("$label 要求登录或验证，请在原平台确认内容可以公开播放后重试。")
+        }
+        "PlatformRestricted" -> if (platform.supportsLoginSession) {
+            BiliException("$label 风控暂时限制了请求，建议到「设置 → 账号与平台会话」登录或更新 $label 会话后重试。")
+        } else {
+            BiliException("$label 风控暂时限制了请求，请稍后重试。")
+        }
         "Protected" -> BiliException("此 $label 内容受 DRM 保护。")
         "TrackChanged" -> BiliException("所选格式已不可用，请重新解析。", BiliErrorKind.TrackChanged)
         "NoAudio" -> BiliException("此 $label 内容没有可下载的音轨。")

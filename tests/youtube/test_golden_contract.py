@@ -77,8 +77,10 @@ class GoldenContractTests(unittest.TestCase):
         sites = {"bilibili", "youtube", "netease", "x", *bridge.PLATFORMS}
         self.assertEqual({row["site"] for row in links}, sites | {"mixed"})
         for site in sites:
-            self.assertTrue({"long", "short", "reject"} <= {x["kind"] for x in links if x["site"] == site}, site)
-        self.assertTrue(any(row["site"] == "mixed" and len(row["expected"]) == 7 for row in links))
+            kinds = {x["kind"] for x in links if x["site"] == site}
+            required = {"long", "short", "reject"} if site in {"bilibili", "youtube", "netease", "x", *bridge.SHORT_HOSTS} else {"long", "reject"}
+            self.assertTrue(required <= kinds, site)
+        self.assertTrue(any(row["site"] == "mixed" and len(row["expected"]) >= 7 for row in links))
         for group in (links, load("naming")["normalize"], load("naming")["render"], load("queue")["actions"],
                       load("backup")["invalid"], load("audio")["signatures"], load("audio")["routing"]):
             self.assertTrue(group)

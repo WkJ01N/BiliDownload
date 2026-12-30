@@ -152,7 +152,7 @@ private data class SegmentedCheckpointData(
 
 internal const val MEDIA_TRANSFER_BUFFER_BYTES = 256 * 1024
 private const val SEGMENT_CHECKPOINT_INTERVAL_MS = 1500L
-private const val MEDIA_PROGRESS_INTERVAL_MS = 180L
+private const val MEDIA_PROGRESS_INTERVAL_MS = 80L
 
 private fun segmentMetadataFile(file: File): File = File(file.path + ".seg.json")
 

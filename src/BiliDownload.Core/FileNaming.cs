@@ -34,10 +34,10 @@ public static class FileNaming
         {
             name = $"{post.Handle}-{post.PostId}" + (post.Markdown == null ? $"-{item.Index}" : "");
         }
-        else if (item.ExternalPlatform == BridgePlatform.SoundCloud &&
+        else if (item.IsExternalAudioItem &&
             PreferTag(audio?.Track.Tags?.Artist, null, item.SourceTags?.Artist) is { Length: > 0 } artist)
         {
-            name = $"{artist} - {item.Title}";
+            name = item.PartCount > 1 ? $"{item.Index:D2} {artist} - {item.Title}" : $"{artist} - {item.Title}";
         }
         else
         {

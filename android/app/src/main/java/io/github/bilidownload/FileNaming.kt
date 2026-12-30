@@ -22,7 +22,8 @@ object FileNaming {
         val artist = item.sourceTags?.artist.orEmpty()
         val name = when {
             item.x != null -> "${item.x.handle}-${item.x.postId}" + if (item.x.document == null) "-${item.index}" else ""
-            item.externalPlatform == BridgePlatform.SoundCloud && artist.isNotBlank() -> "$artist - ${item.title}"
+            item.isExternalAudioItem && artist.isNotBlank() ->
+                if (item.partCount > 1) item.index.toString().padStart(2, '0') + " $artist - ${item.title}" else "$artist - ${item.title}"
             item.playlistId != null && item.youtubeId != null -> item.index.toString().padStart(2, '0') + " " + item.title
             item.partCount > 1 || item.kind != "video" -> {
                 val suffix = if (part.isBlank() || part == item.title.trim()) "" else " $part"

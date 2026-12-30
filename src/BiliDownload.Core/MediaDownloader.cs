@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace BiliDownload.Core;
 
@@ -95,7 +97,12 @@ public sealed class MediaDownloader : IDisposable
         var metadata = file + ".json";
         var checkpoint = await LoadCheckpointAsync(metadata, key, ct);
         var cachedBytes = File.Exists(file) ? new FileInfo(file).Length : 0;
-        if (cachedBytes > 0 && cachedBytes == checkpoint?.Total) { progress(1); return; }
+        if (cachedBytes > 0 && cachedBytes == checkpoint?.Total)
+        {
+            onBytes?.Invoke(cachedBytes, cachedBytes);
+            progress(1);
+            return;
+        }
 
         var resume = cachedBytes > 0 && (checkpoint?.Total is null || cachedBytes < checkpoint.Total) ? checkpoint : null;
         var validator = resume?.StrongTag() is { } tag ? new RangeConditionHeaderValue(tag) :
@@ -289,7 +296,7 @@ public sealed class MediaDownloader : IDisposable
     }
 
     private static Exception HttpError(HttpStatusCode status) => status == HttpStatusCode.PreconditionFailed
-        ? new BiliException("视频源请求受限，请稍后重试。未登录时可尝试登录后重试，登录不保证解除限制。",
+        ? new BiliException("视频源请求受限，请稍后重试。可尝试登录账号后重试，登录不保证解除限制。",
             BiliErrorKind.RequestRestricted, httpStatus: 412)
         : new MediaTransferException($"视频源返回 HTTP {(int)status}。");
 
@@ -324,9 +331,13 @@ public sealed class MediaDownloader : IDisposable
         return estimate is { } size && size > received && (!total.HasValue || size > total.Value) ? size - received : null;
     }
 
-    public static async Task MergeAsync(string ffmpeg, IReadOnlyList<string> videos, string? audio, string output, CancellationToken ct)
+    public static Task MergeAsync(string ffmpeg, IReadOnlyList<string> videos, string? audio, string output, CancellationToken ct) =>
+        MergeAsync(ffmpeg, videos, audio, output, ct, onProgress: null);
+
+    public static async Task MergeAsync(string ffmpeg, IReadOnlyList<string> videos, string? audio, string output, CancellationToken ct,
+        Func<double, Task>? onProgress)
     {
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-y" };
+        var args = new List<string> { "-hide_banner", "-loglevel", onProgress == null ? "error" : "info", "-nostdin", "-y" };
         if (videos.Count == 1) args.AddRange(["-i", videos[0]]);
         else
         {
@@ -336,8 +347,16 @@ public sealed class MediaDownloader : IDisposable
             args.AddRange(["-f", "concat", "-safe", "1", "-i", concat]);
         }
         if (audio != null) args.AddRange(["-i", audio, "-map", "0:v:0", "-map", "1:a:0"]);
-        args.AddRange(["-c", "copy", "-movflags", "+faststart", "-f", "mp4", output]);
-        try { await RunAsync(ffmpeg, args, ct); }
+        args.AddRange(["-c", "copy", "-movflags", "+faststart"]);
+        if (onProgress != null) args.AddRange(["-nostats", "-progress", "pipe:1"]);
+        args.AddRange(["-f", "mp4", output]);
+        var tracker = onProgress == null ? null : new FfmpegProgressTracker(onProgress);
+        try
+        {
+            await RunWithDiagnosticsAsync(ffmpeg, args, ct,
+                onOutputLine: tracker == null ? null : tracker.ReportAsync,
+                onDiagnosticLine: tracker == null ? null : tracker.ReadDiagnostic);
+        }
         catch (System.ComponentModel.Win32Exception) { throw new BiliException(MissingFfmpeg); }
         if (!File.Exists(output) || new FileInfo(output).Length == 0) throw new BiliException("合并未生成有效文件。");
     }
@@ -419,4 +438,147 @@ public sealed class MediaDownloader : IDisposable
         while (await reader.ReadAsync(buffer.AsMemory(), ct) > 0) { }
     }
     public void Dispose() => http.Dispose();
+}
+
+internal static class DownloadProgressMath
+{
+    public const double DefaultVideoWeight = 0.92;
+    public const double DefaultAudioWeight = 0.08;
+
+    public static double ComputeComposite(
+        ReadOnlySpan<long> received,
+        ReadOnlySpan<long> total,
+        ReadOnlySpan<double> fraction,
+        int videoPartCount,
+        long? estimatedTotalBytes,
+        double previousProgress = 0)
+    {
+        var count = Math.Min(received.Length, Math.Min(total.Length, fraction.Length));
+        if (count == 0) return Math.Clamp(previousProgress, 0, 1);
+
+        long sumRecv = 0;
+        long knownTotal = 0;
+        var unknownCount = 0;
+        var allDone = true;
+        for (var i = 0; i < count; i++)
+        {
+            sumRecv += Math.Max(0L, received[i]);
+            if (total[i] > 0) knownTotal += total[i];
+            else unknownCount++;
+            if (fraction[i] < 1.0) allDone = false;
+        }
+        if (allDone) return 1.0;
+
+        double raw;
+        if (unknownCount == 0 && knownTotal > 0)
+        {
+            raw = Math.Clamp((double)sumRecv / knownTotal, 0, 1);
+        }
+        else if (count == 2 && videoPartCount == 1)
+        {
+            var r0 = Math.Max(0L, received[0]);
+            var r1 = Math.Max(0L, received[1]);
+            var t0 = total[0];
+            var t1 = total[1];
+            var estVideo = t0 > 0
+                ? t0
+                : estimatedTotalBytes is > 0 and var est && est > t1
+                    ? Math.Max(r0, est - Math.Max(t1, r1))
+                    : t1 > 0
+                        ? Math.Max(r0, t1 * 11L)
+                        : 0L;
+            var estAudio = t1 > 0
+                ? t1
+                : estimatedTotalBytes is > 0 and var est2 && est2 > t0
+                    ? Math.Max(r1, est2 - Math.Max(t0, r0))
+                    : t0 > 0
+                        ? Math.Max(r1, Math.Max(1L, t0 / 11L))
+                        : 0L;
+            var combinedTotal = estVideo + estAudio;
+            raw = combinedTotal > 0 && sumRecv > 0
+                ? Math.Clamp((double)sumRecv / Math.Max(combinedTotal, sumRecv), 0, 0.99)
+                : Math.Clamp(
+                    DefaultVideoWeight * Math.Clamp(fraction[0], 0, 1) +
+                    DefaultAudioWeight * Math.Clamp(fraction[1], 0, 1),
+                    0, 0.99);
+        }
+        else if (estimatedTotalBytes is > 0 and var estTotal && sumRecv > 0)
+        {
+            var denom = Math.Max(estTotal, Math.Max(knownTotal, sumRecv));
+            raw = Math.Clamp((double)sumRecv / denom, 0, 0.99);
+        }
+        else
+        {
+            double avg = 0;
+            for (var i = 0; i < count; i++) avg += Math.Clamp(fraction[i], 0, 1);
+            raw = Math.Clamp(avg / count, 0, 0.99);
+        }
+
+        return Math.Clamp(Math.Max(previousProgress, raw), 0, 1);
+    }
+}
+
+internal sealed class FfmpegProgressTracker(Func<double, Task> publish)
+{
+    private static readonly Regex ClockPattern = new(@"^(?<h>\d+):(?<m>\d{2}):(?<s>\d{2}(?:\.\d+)?)$", RegexOptions.Compiled);
+    private double durationSeconds;
+    private double lastFraction;
+
+    internal static bool TryParseClockSeconds(ReadOnlySpan<char> text, out double seconds)
+    {
+        var trimmed = text.Trim().ToString();
+        var match = ClockPattern.Match(trimmed);
+        if (match.Success &&
+            long.TryParse(match.Groups["h"].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hours) &&
+            int.TryParse(match.Groups["m"].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) &&
+            double.TryParse(match.Groups["s"].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out var secs) &&
+            double.IsFinite(secs) && secs >= 0)
+        {
+            seconds = hours * 3600d + minutes * 60d + secs;
+            return seconds > 0;
+        }
+        seconds = 0;
+        return false;
+    }
+
+    internal void ReadDiagnostic(string line)
+    {
+        const string prefix = "Duration:";
+        var text = line.AsSpan().TrimStart();
+        if (Volatile.Read(ref durationSeconds) > 0 || !text.StartsWith(prefix, StringComparison.Ordinal)) return;
+        var comma = text.IndexOf(',');
+        if (comma > prefix.Length && TryParseClockSeconds(text[prefix.Length..comma], out var seconds))
+            Volatile.Write(ref durationSeconds, seconds);
+    }
+
+    internal Task ReportAsync(string line)
+    {
+        if (string.Equals(line, "progress=end", StringComparison.Ordinal))
+        {
+            if (lastFraction >= 1) return Task.CompletedTask;
+            lastFraction = 1;
+            return publish(1);
+        }
+
+        var duration = Volatile.Read(ref durationSeconds);
+        if (duration <= 0) return Task.CompletedTask;
+
+        double? elapsedSeconds = null;
+        if (line.StartsWith("out_time_us=", StringComparison.Ordinal))
+        {
+            if (long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us) && us >= 0)
+                elapsedSeconds = us / 1_000_000d;
+        }
+        else if (line.StartsWith("out_time=", StringComparison.Ordinal))
+        {
+            if (TryParseClockSeconds(line.AsSpan("out_time=".Length), out var secs))
+                elapsedSeconds = secs;
+        }
+
+        if (elapsedSeconds is not { } elapsed) return Task.CompletedTask;
+        var fraction = Math.Clamp(elapsed / duration, 0, 1);
+        if (fraction <= lastFraction) return Task.CompletedTask;
+        lastFraction = fraction;
+        return publish(fraction);
+    }
 }

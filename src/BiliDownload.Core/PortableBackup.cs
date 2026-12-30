@@ -76,14 +76,21 @@ public sealed class PortableBackup
     public static PortableBackup Create(AppSettings settings, IEnumerable<DownloadTaskData> tasks, bool includeUiPreferences)
     {
         var network = settings.EffectiveNetwork.RecoverStoredSettings();
-        if (network.ProxyAddress.Length > MaxProxyLength)
-            network = (network with { ProxyAddress = "" }).RecoverStoredSettings();
+        // Never leak proxy credentials into plain portable JSON backups.
+        var exportProxy = NetworkSettings.StripProxyCredentials(network.ProxyAddress);
+        var exportMode = network.Mode == ProxyMode.Custom && exportProxy.Length == 0 ? ProxyMode.System : network.Mode;
+        if (exportProxy.Length > MaxProxyLength)
+        {
+            exportProxy = "";
+            if (exportMode == ProxyMode.Custom) exportMode = ProxyMode.System;
+        }
+        var exportedNetwork = new NetworkSettings(exportMode, exportProxy, network.NeteaseRealIp);
         var preferences = new Preferences(
             settings.Theme is "Light" or "Dark" ? settings.Theme : "Default",
             NormalizeAccentColor(settings.AccentColor),
             settings.EffectiveListDensity,
             IsTemplateValid(settings.FileNameTemplate) ? settings.FileNameTemplate : FileNaming.DefaultTemplate,
-            new(network.Mode.ToString(), network.ProxyAddress, network.NeteaseRealIp),
+            new(exportMode.ToString(), exportProxy, network.NeteaseRealIp),
             new(settings.ExpandRelatedItems, settings.AutoCollectionDirectory, settings.XSortByType,
                 settings.SaveNeteaseLyrics, settings.EmbedNeteaseLyrics, settings.DownloadVideoSubtitles,
                 Enum.IsDefined(settings.BiliDanmaku) ? settings.BiliDanmaku.ToString() : nameof(BiliDanmakuFormat.Disabled),
@@ -106,7 +113,7 @@ public sealed class PortableBackup
             else if (pending.Count < MaxLinksPerGroup && pendingSeen.Add(source)) pending.Add(source);
         }
         var version = preferences.Ui == null ? SharedSchemaVersion : UiPreferencesSchemaVersion;
-        return new(new(version, preferences, new(pending.ToArray(), completed.ToArray())), network);
+        return new(new(version, preferences, new(pending.ToArray(), completed.ToArray())), exportedNetwork);
     }
 
     public Task WriteAsync(Stream output, CancellationToken ct = default) =>
@@ -141,6 +148,8 @@ public sealed class PortableBackup
                 settings.Downloads.ConcurrentDownloads is < 1 or > 4 || settings.Downloads.TaskSpeedLimitKbPerSecond < 0)
                 throw new InvalidDataException(InvalidFormat);
 
+            if (NetworkSettings.HasProxyCredentials(settings.Network.ProxyAddress))
+                throw new InvalidDataException(InvalidFormat);
             var network = new NetworkSettings(mode, settings.Network.ProxyAddress, settings.Network.NeteaseRealIp).Validate();
             var links = new LinkGroups(ValidateLinks(document.Links.Pending), ValidateLinks(document.Links.Completed));
             var portableNetwork = new NetworkPreferences(network.Mode.ToString(), network.ProxyAddress, network.NeteaseRealIp);

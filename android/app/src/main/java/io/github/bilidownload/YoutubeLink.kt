@@ -34,6 +34,101 @@ object YoutubeCookies {
     const val MAX_BYTES = 128 * 1024
     private val YOUTUBE_AUTH_KEYS = setOf("SID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID", "__Secure-3PAPISID")
 
+    private data class ExternalCookieSpec(
+        val domains: List<String>,
+        val authKeys: Set<String>,
+    )
+
+    private val externalSpecs = mapOf(
+        BridgePlatform.Douyin to ExternalCookieSpec(
+            domains = listOf("douyin.com", "iesdouyin.com"),
+            authKeys = setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard"),
+        ),
+        BridgePlatform.Xiaohongshu to ExternalCookieSpec(
+            domains = listOf("xiaohongshu.com"),
+            authKeys = setOf("id_token", "web_session"),
+        ),
+        BridgePlatform.Instagram to ExternalCookieSpec(
+            domains = listOf("instagram.com"),
+            authKeys = setOf("sessionid", "ds_user_id"),
+        ),
+        BridgePlatform.Pixiv to ExternalCookieSpec(
+            domains = listOf("pixiv.net"),
+            authKeys = setOf("PHPSESSID"),
+        ),
+        BridgePlatform.Osu to ExternalCookieSpec(
+            domains = listOf("osu.ppy.sh", "ppy.sh"),
+            authKeys = setOf("osu_session"),
+        ),
+        BridgePlatform.NicoNico to ExternalCookieSpec(
+            domains = listOf("nicovideo.jp"),
+            authKeys = setOf("user_session"),
+        ),
+        BridgePlatform.Facebook to ExternalCookieSpec(
+            domains = listOf("facebook.com"),
+            authKeys = setOf("c_user", "xs"),
+        ),
+        BridgePlatform.TikTok to ExternalCookieSpec(
+            domains = listOf("tiktok.com"),
+            authKeys = setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard"),
+        ),
+        BridgePlatform.Twitch to ExternalCookieSpec(
+            domains = listOf("twitch.tv"),
+            authKeys = setOf("auth-token"),
+        ),
+    )
+
+    fun isAuthenticatedNicoSession(value: String?): Boolean {
+        if (value.isNullOrBlank() || !value.startsWith("user_session_")) return false
+        val rest = value.removePrefix("user_session_")
+        val sep = rest.indexOf('_')
+        if (sep <= 0 || rest.length - sep - 1 < 8) return false
+        for (i in 0 until sep) if (rest[i] !in '0'..'9') return false
+        return true
+    }
+
+    fun isAuthenticatedPixivSessionId(value: String?): Boolean {
+        if (value.isNullOrBlank()) return false
+        val sep = value.indexOf('_')
+        if (sep <= 0 || value.length - sep - 1 < 8) return false
+        for (i in 0 until sep) if (value[i] !in '0'..'9') return false
+        for (i in (sep + 1) until value.length) {
+            val ch = value[i]
+            if (!(ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z' || ch == '_' || ch == '-')) return false
+        }
+        return true
+    }
+
+    fun isExternalAuthCookie(platform: BridgePlatform, name: String, value: String, strict: Boolean = true): Boolean {
+        if (name.isBlank() || value.isEmpty()) return false
+        return when (platform) {
+            BridgePlatform.Douyin ->
+                name in setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard") && value.length >= 8
+            BridgePlatform.Xiaohongshu -> when (name) {
+                "id_token" -> value.length >= 8
+                "web_session" -> if (strict) value.startsWith("0400") && value.length >= 20 else value.length >= 16
+                else -> false
+            }
+            BridgePlatform.Instagram -> when (name) {
+                "sessionid" -> value.length >= 10
+                "ds_user_id" -> value.all { it in '0'..'9' }
+                else -> false
+            }
+            BridgePlatform.Pixiv -> name == "PHPSESSID" && isAuthenticatedPixivSessionId(value)
+            BridgePlatform.Osu -> name == "osu_session" && value.length >= 16
+            BridgePlatform.NicoNico -> name == "user_session" && isAuthenticatedNicoSession(value)
+            BridgePlatform.Facebook -> when (name) {
+                "c_user" -> value.length >= 4 && value.all { it in '0'..'9' }
+                "xs" -> value.length >= 12
+                else -> false
+            }
+            BridgePlatform.TikTok ->
+                name in setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard") && value.length >= 8
+            BridgePlatform.Twitch -> name == "auth-token" && value.length >= 12
+            else -> false
+        }
+    }
+
     fun hasAuthCookies(cookieHeaders: Collection<String>, x: Boolean): Boolean {
         for (header in cookieHeaders) {
             for (part in header.split(';')) {
@@ -47,6 +142,59 @@ object YoutubeCookies {
             }
         }
         return false
+    }
+
+    fun hasExternalAuthCookies(platform: BridgePlatform, cookieHeaders: Collection<String>): Boolean {
+        if (platform !in externalSpecs) return false
+        for (header in cookieHeaders) {
+            for (part in header.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val name = part.substring(0, eq).trim()
+                val value = part.substring(eq + 1).trim()
+                if (isExternalAuthCookie(platform, name, value, strict = true)) return true
+            }
+        }
+        return false
+    }
+
+    fun fromExternalWebViewCookies(
+        platform: BridgePlatform,
+        domainHeaders: List<Pair<String, String>>,
+        now: Long = System.currentTimeMillis() / 1000,
+        webViewConfirmedLogin: Boolean = false,
+    ): String {
+        if (platform !in externalSpecs) throw BiliException("${platform.label} 暂不支持会话登录。")
+        val merged = linkedMapOf<Pair<String, String>, String>()
+        var hasAuth = false
+        var hasRelaxedAuth = false
+        for ((domain, header) in domainHeaders) {
+            val cleanDomain = domain.trim().trimStart('.').lowercase()
+            if (cleanDomain.isEmpty()) continue
+            for (part in header.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val name = part.substring(0, eq).trim()
+                val value = part.substring(eq + 1).trim()
+                if (name.isEmpty() || value.isEmpty() || name.any(Char::isISOControl) || value.any(Char::isISOControl)) continue
+                merged[cleanDomain to name] = value
+                if (isExternalAuthCookie(platform, name, value, strict = true)) hasAuth = true
+                if (isExternalAuthCookie(platform, name, value, strict = false)) hasRelaxedAuth = true
+            }
+        }
+        if (!hasAuth && !(webViewConfirmedLogin && hasRelaxedAuth)) {
+            throw BiliException("尚未检测到 ${platform.label} 登录状态，请先完成网页登录。")
+        }
+        val raw = merged.entries.joinToString("\n") { (key, value) ->
+            val (host, name) = key
+            ".$host\tTRUE\t/\tTRUE\t0\t$name\t$value"
+        }
+        return filterExternal(platform, raw, now)
+    }
+
+    fun filterExternal(platform: BridgePlatform, text: String, now: Long = System.currentTimeMillis() / 1000): String {
+        val spec = externalSpecs[platform] ?: throw BiliException("${platform.label} 暂不支持会话导入。")
+        return filterDomains(text, spec.domains, platform.label, now)
     }
 
     fun fromWebViewCookies(
@@ -80,8 +228,10 @@ object YoutubeCookies {
         return filter(raw, now, x)
     }
 
-    fun filter(text: String, now: Long = System.currentTimeMillis() / 1000, x: Boolean = false): String {
-        val domains = if(x) listOf("twitter.com", "x.com") else listOf("youtube.com")
+    fun filter(text: String, now: Long = System.currentTimeMillis() / 1000, x: Boolean = false): String =
+        filterDomains(text, if (x) listOf("twitter.com", "x.com") else listOf("youtube.com"), if (x) "X" else "YouTube", now)
+
+    private fun filterDomains(text: String, domains: List<String>, label: String, now: Long): String {
         val rows = text.lineSequence().mapNotNull { line ->
             val fields = line.removePrefix("#HttpOnly_").split('\t').toMutableList()
             if (fields.size != 7 || fields.any { it.any(Char::isISOControl) }) return@mapNotNull null
@@ -94,7 +244,7 @@ object YoutubeCookies {
             fields[0] = if (fields[1] == "TRUE") ".$host" else host
             fields.joinToString("\t")
         }.toList()
-        if (rows.isEmpty()) throw BiliException(if(x) "文件中没有有效的 X 会话记录。" else "文件中没有有效的 YouTube 会话记录。")
+        if (rows.isEmpty()) throw BiliException("文件中没有有效的 $label 会话记录。")
         return "# Netscape HTTP Cookie File\n" + rows.joinToString("\n") + "\n"
     }
 }

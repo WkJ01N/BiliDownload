@@ -1478,7 +1478,7 @@ public static class DanmakuLayoutEngine
     public static IReadOnlyList<DanmakuComment> SamplePreviewComments() =>
     [
         new(1, 100, DanmakuMotion.Scroll, 25, 0xFFFFFF, "前方高能名场面！！🔥", Weight: 10, IsHighLike: true),
-        new(2, 300, DanmakuMotion.Top, 25, 0xFB7299, "大会员高赞置顶 · 重点标记 ✨", Weight: 9, IsHighLike: true, IsVipGradual: true),
+        new(2, 300, DanmakuMotion.Top, 25, 0xFB7299, "大会员高赞置顶 重点标记 ✨", Weight: 9, IsHighLike: true, IsVipGradual: true),
         new(3, 550, DanmakuMotion.Scroll, 25, 0xFB7299, "大会员粉渐变弹幕太好看了吧", Weight: 8, IsVipGradual: true),
         new(4, 750, DanmakuMotion.Scroll, 25, 0x66CCFF, "画质拉满，这弹幕质感太爽了", Weight: 7),
         new(5, 950, DanmakuMotion.Bottom, 25, 0xA8FF78, "底部弹幕（自动避开原生字幕）", Weight: 6),

@@ -6,7 +6,9 @@ import java.util.Locale
 
 internal enum class QueuePlatform(val label: String) {
     All("全部"), Bilibili("B 站"), YouTube("YouTube"), Netease("网易云"), X("X"),
-    SoundCloud("SoundCloud"), Douyin("抖音"), Xiaohongshu("小红书");
+    SoundCloud("SoundCloud"), Douyin("抖音"), Xiaohongshu("小红书"),
+    TikTok("TikTok"), Instagram("Instagram"), Twitch("Twitch"), NicoNico("NicoNico"),
+    Reddit("Reddit"), Vimeo("Vimeo"), Facebook("Facebook"), Bandcamp("Bandcamp"), Pixiv("Pixiv"), Osu("osu!");
 
     companion object {
         fun of(item: MediaItem) = when {
@@ -15,6 +17,16 @@ internal enum class QueuePlatform(val label: String) {
             item.externalPlatform == BridgePlatform.SoundCloud -> SoundCloud
             item.externalPlatform == BridgePlatform.Douyin -> Douyin
             item.externalPlatform == BridgePlatform.Xiaohongshu -> Xiaohongshu
+            item.externalPlatform == BridgePlatform.TikTok -> TikTok
+            item.externalPlatform == BridgePlatform.Instagram -> Instagram
+            item.externalPlatform == BridgePlatform.Twitch -> Twitch
+            item.externalPlatform == BridgePlatform.NicoNico -> NicoNico
+            item.externalPlatform == BridgePlatform.Reddit -> Reddit
+            item.externalPlatform == BridgePlatform.Vimeo -> Vimeo
+            item.externalPlatform == BridgePlatform.Facebook -> Facebook
+            item.externalPlatform == BridgePlatform.Bandcamp -> Bandcamp
+            item.externalPlatform == BridgePlatform.Pixiv -> Pixiv
+            item.externalPlatform == BridgePlatform.Osu -> Osu
             item.youtubeId != null || item.music -> YouTube
             else -> Bilibili
         }
@@ -26,16 +38,22 @@ internal enum class QueueMediaType(val label: String) {
 
     companion object {
         private val audioExtensions = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav")
+        private val videoExtensions = setOf("mp4", "mkv", "webm", "avi", "flv", "mov")
 
         fun of(entry: DownloadEntry): QueueMediaType = when {
-            entry.item.x?.kind == "image" || entry.item.x?.document != null -> ImageAndDoc
-            entry.audioOutput != null || entry.item.netease != null || entry.item.music -> Audio
+            entry.item.x?.kind == "image" || entry.item.x?.document != null || entry.item.isExternalImage || entry.item.isExternalUgoira -> ImageAndDoc
+            entry.audioOutput != null || entry.item.netease != null || entry.item.music || entry.item.isExternalAudioItem -> Audio
             else -> {
                 val name = entry.finalFileName?.takeIf { it.isNotBlank() }
                     ?: entry.outputFileName?.takeIf { it.isNotBlank() }
                     ?: legacyFileName(entry.uri)
                 val extension = name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
-                if (extension != null && extension in audioExtensions) Audio else Video
+                    ?: entry.item.externalExtension?.trimStart('.')?.lowercase(Locale.ROOT)
+                when {
+                    extension != null && extension in audioExtensions -> Audio
+                    entry.item.isExternalFile -> if (extension != null && extension in videoExtensions) Video else ImageAndDoc
+                    else -> Video
+                }
             }
         }
     }

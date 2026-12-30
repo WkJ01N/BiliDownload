@@ -18,9 +18,16 @@ data class NeteaseSong(
 data class MediaItem(val id: String, val title: String, val partTitle: String, val kind: String,
     val aid: Long, val bvid: String, val cid: Long, val episodeId: Long, val index: Int, val cover: String = "", val partCount: Int = 1, val youtubeId: String? = null, val playlistId: String? = null, val music: Boolean = false, val x: XContent? = null, val sourceUrl: String? = null, val netease: NeteaseSong? = null,
     val collectionTitle: String? = null, val sourceTags: MusicTags? = null,
-    val externalPlatform: BridgePlatform? = null, val externalSourceUrl: String? = null) {
+    val externalPlatform: BridgePlatform? = null, val externalSourceUrl: String? = null,
+    val externalAttachment: String? = null, val externalMediaKind: String? = null, val externalExtension: String? = null) {
     internal val usesBridge: Boolean get() = youtubeId != null || externalPlatform != null || x != null
     internal val requiresMediaComponent: Boolean get() = usesBridge && x?.document == null
+    internal val isExternalImage: Boolean get() = externalPlatform != null && externalMediaKind == "image"
+    internal val isExternalUgoira: Boolean get() = externalPlatform != null && externalMediaKind == "ugoira"
+    internal val isExternalFile: Boolean get() = externalPlatform != null && externalMediaKind == "file"
+    internal val isExternalDirectMedia: Boolean get() = isExternalImage || isExternalUgoira || isExternalFile
+    internal val isExternalAudioItem: Boolean get() = externalPlatform != null &&
+        (externalMediaKind == "audio" || (externalMediaKind == null && externalPlatform.audioOnly))
     fun canonicalUrl(): String =
         sourceUrl?.takeIf { it.isNotBlank() }
             ?: x?.let { XLink(it.postId).url }
@@ -79,7 +86,7 @@ object AuthRecovery {
 
 object Links {
     private val biliShortHosts = setOf("b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn", "acg.tv")
-    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili33\\.cn|acg\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
+    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili33\\.cn|acg\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com|tiktok\\.com|instagram\\.com|instagr\\.am|twitch\\.tv|nicovideo\\.jp|nico\\.ms|reddit\\.com|redd\\.it|vimeo\\.com|facebook\\.com|fb\\.watch|bandcamp\\.com|pixiv\\.net|osu\\.ppy\\.sh|old\\.ppy\\.sh)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     fun isBiliShortHost(host: String?): Boolean = host?.lowercase() in biliShortHosts
     private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE)
     internal fun urlCandidates(text: String): Sequence<String> =
@@ -126,7 +133,7 @@ object Links {
 @Immutable
 data class AccountInfo(val state: SessionState, val username: String? = null) {
     val loggedIn: Boolean get() = state == SessionState.Saved || state == SessionState.Authenticated
-    val label: String get() = if(loggedIn) username?.takeIf { it.isNotBlank() } ?: "已登录" else if(state == SessionState.Expired) "登录已过期" else "未登录"
+    val label: String get() = if(loggedIn) username?.takeIf { it.isNotBlank() } ?: "已登录" else if(state == SessionState.Expired) "登录已过期" else "登录后可下载高画质与大会员视频"
 }
 
 fun preferredQuality(variants: List<Variant>, previous: Int?): Int =

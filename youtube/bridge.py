@@ -3,19 +3,23 @@
 stdin carries one request. stdout only carries public metadata, progress, or
 a classified error. Signed media URLs and account cookies stay in the process.
 """
+import html
 import io
 import ipaddress
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
+import zipfile
 from contextlib import redirect_stderr
+from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request
 
 
 def _protocol_stream():
@@ -59,11 +63,34 @@ VIDEO = re.compile(r"[\w-]{11}", re.ASCII)
 PLAYLIST = re.compile(r"[\w-]{2,128}", re.ASCII)
 PAGE_SIZE = 40
 RATE_CONTROL_FILE = ".bilidownload-rate"
-PLATFORMS = ("soundcloud", "douyin", "xiaohongshu")
-SHORT_HOSTS = {"soundcloud": "on.soundcloud.com", "douyin": "v.douyin.com", "xiaohongshu": "xhslink.com"}
+PLATFORMS = (
+    "soundcloud", "douyin", "xiaohongshu",
+    "tiktok", "instagram", "twitch", "niconico", "reddit", "vimeo", "facebook", "bandcamp", "pixiv", "osu",
+)
+AUDIO_ONLY_PLATFORMS = ("soundcloud", "bandcamp")
+SHORT_HOSTS = {
+    "soundcloud": ("on.soundcloud.com",),
+    "douyin": ("v.douyin.com",),
+    "xiaohongshu": ("xhslink.com", "www.xhslink.com"),
+    "tiktok": ("vm.tiktok.com", "vt.tiktok.com", "tiktok.com", "www.tiktok.com"),
+    "reddit": ("reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com"),
+    "facebook": ("fb.watch", "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"),
+}
+PLATFORM_COOKIE_DOMAINS = {
+    "douyin": ("douyin.com", "iesdouyin.com"),
+    "xiaohongshu": ("xiaohongshu.com",),
+    "instagram": ("instagram.com",),
+    "pixiv": ("pixiv.net",),
+    "osu": ("osu.ppy.sh", "ppy.sh"),
+    "niconico": ("nicovideo.jp",),
+    "facebook": ("facebook.com",),
+    "tiktok": ("tiktok.com",),
+    "twitch": ("twitch.tv",),
+}
 SHARE_CODE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PLATFORM_MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 XHS_SHARE_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,512}={0,2}")
+BANDCAMP_SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class TransferControl:
@@ -243,14 +270,19 @@ def watermarked(fmt):
 
 
 def compatible(info, platform=None):
-    """One shareable AVC/AAC combination per resolution (short edge for Shorts)."""
+    """One shareable MP4 (H.264 preferred, HEVC fallback on external platforms) + AAC combination per resolution."""
     formats = [f for f in formats_of(info) if not f.get("has_drm") and media_protocol(f, platform)]
     aac = ("mp4a", "aac") if platform else ("mp4a",)
     tracks = [f for f in formats if f.get("vcodec") == "none" and (f.get("acodec") or "").startswith(aac)]
     audio = max(tracks, key=lambda f: (number(f.get("language_preference")), number(f.get("abr")) or number(f.get("tbr"))), default=None)
     by_height = {}
     for video in formats:
-        if video.get("ext") != "mp4" or not (video.get("vcodec") or "").startswith(("avc", "h264")):
+        if video.get("ext") != "mp4":
+            continue
+        vcodec = (video.get("vcodec") or "").lower()
+        is_avc = vcodec.startswith(("avc", "h264"))
+        is_hevc = platform is not None and vcodec.startswith(("hev1", "hvc1", "hevc", "h265"))
+        if not (is_avc or is_hevc):
             continue
         separate = video.get("acodec") == "none"
         if separate and not audio or not separate and not (video.get("acodec") or "").startswith(aac):
@@ -262,7 +294,7 @@ def compatible(info, platform=None):
         sizes = [byte_size(f, info.get("duration")) for f in parts]
         choice = {"height": height, "bytes": sum(sizes) if all(sizes) else None,
                   "format": "+".join(f["format_id"] for f in parts)}
-        score = (not watermarked(video) if platform else True, video.get("protocol") == "https", number(video.get("fps")), number(video.get("tbr")))
+        score = (not watermarked(video) if platform else True, is_avc, video.get("protocol") == "https", number(video.get("fps")), number(video.get("tbr")))
         if height not in by_height or score > by_height[height][0]:
             by_height[height] = (score, choice, parts)
     choices = [by_height[h] for h in sorted(by_height)]
@@ -370,6 +402,55 @@ def fetch_tracks(ydl, info, choices, request, work, report, tags=None):
     raise EngineError(code) from None
 
 
+def weighted_track_progress(known_sizes, completed_bytes, index, downloaded, total, finished, audio_only=False, previous=0.0):
+    count = len(known_sizes)
+    if count <= 0:
+        return max(0.0, min(1.0, previous))
+    if count == 1:
+        frac = 1.0 if finished else (min(1.0, downloaded / total) if total else 0.0)
+        return max(previous, min(1.0, frac))
+
+    effective_sizes = list(known_sizes)
+    current_size = max(total or 0, downloaded or 0)
+    if current_size > 0:
+        effective_sizes[index] = current_size
+
+    if all(s and s > 0 for s in effective_sizes):
+        sum_total = sum(effective_sizes)
+        done = sum(completed_bytes[:index]) + (effective_sizes[index] if finished else min(downloaded or 0, effective_sizes[index]))
+        raw = done / sum_total if sum_total > 0 else 0.0
+    elif count == 2 and not audio_only:
+        # Video + audio: video typically accounts for ~92% of bytes.
+        v_size, a_size = effective_sizes[0], effective_sizes[1]
+        if v_size and v_size > 0 and not (a_size and a_size > 0):
+            est_sizes = [v_size, max(1, int(v_size * 0.08 / 0.92))]
+            done = (completed_bytes[0] if index > 0 else (v_size if finished else min(downloaded or 0, v_size)))
+            if index == 1:
+                done += est_sizes[1] if finished else min(downloaded or 0, est_sizes[1])
+            raw = done / sum(est_sizes)
+        elif a_size and a_size > 0 and not (v_size and v_size > 0):
+            est_sizes = [max(1, int(a_size * 0.92 / 0.08)), a_size]
+            if index == 0:
+                v_frac = 1.0 if finished else (min(1.0, downloaded / total) if total else 0.0)
+                done = est_sizes[0] * v_frac
+            else:
+                done = (completed_bytes[0] if completed_bytes[0] > 0 else est_sizes[0]) + (
+                    a_size if finished else min(downloaded or 0, a_size))
+                est_sizes[0] = completed_bytes[0] if completed_bytes[0] > 0 else est_sizes[0]
+            raw = done / sum(est_sizes)
+        else:
+            weights = (0.92, 0.08)
+            frac = 1.0 if finished else (min(1.0, downloaded / total) if total else 0.0)
+            raw = (weights[0] if index > 0 else 0.0) + weights[index] * frac
+    else:
+        frac = 1.0 if finished else (min(1.0, downloaded / total) if total else 0.0)
+        raw = (index + frac) / count
+
+    if finished and index == count - 1:
+        return 1.0
+    return max(previous, min(1.0, raw))
+
+
 def _fetch_tracks(ydl, info, choices, request, work, report, tags):
     audio_only = request.get("mode") == "audio"
     if audio_only:
@@ -384,7 +465,9 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
             raise EngineError("NoFormat")
         choice, formats = next((c for c in candidates if c[0]["format"] == request.get("format")), candidates[-1])
     transfer = transfer_control(request, work, report)
-    sizes = [byte_size(fmt, info.get("duration")) for fmt in formats]
+    known_sizes = [byte_size(fmt, info.get("duration")) for fmt in formats]
+    completed_bytes = [0] * len(formats)
+    high_water = 0.0
     for index, fmt in enumerate(formats):
         # Both filenames are fixed. A changed or unverifiable stream starts
         # fresh even when the old signed URL happened to use the same itag.
@@ -413,27 +496,32 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
         finally:
             staging.unlink(missing_ok=True)
         last = 0.0
-        future = sizes[index + 1:]
+        future = known_sizes[index + 1:]
         future_bytes = sum(future) if all(future) else None
-        expected = sizes[index]
+        expected = known_sizes[index]
         if transfer:
             resumed = next((p.stat().st_size for p in (track, part) if p.is_file()), 0)
             transfer.remaining = max(0, expected - resumed) + future_bytes if expected and future_bytes is not None else None
             transfer.flush(force=True)
 
         def progress(status):
-            nonlocal last
+            nonlocal last, high_water
             finished = status.get("status") == "finished"
-            total = status.get("total_bytes") or status.get("total_bytes_estimate") or expected or 0
+            total = status.get("total_bytes") or status.get("total_bytes_estimate") or known_sizes[index] or 0
             downloaded = status.get("downloaded_bytes") or (total if finished else 0)
+            if total > 0:
+                known_sizes[index] = max(total, downloaded)
             if transfer:
                 transfer.remaining = max(0, total - downloaded) + future_bytes if total and future_bytes is not None else None
                 transfer.flush(force=finished)
-            if time.monotonic() - last < .5 and not finished:
+            if time.monotonic() - last < .1 and not finished:
                 return
             last = time.monotonic()
-            fraction = 1 if finished else min(1, downloaded / total) if total else 0
-            report(progress=(index + fraction) / len(formats))
+            high_water = weighted_track_progress(
+                known_sizes, completed_bytes, index, downloaded, total, finished,
+                audio_only=audio_only, previous=high_water,
+            )
+            report(progress=high_water)
 
         # yt-dlp's downloader owns HTTPS chunking and HLS/DASH fragments.
         # Operate on exactly one selected track, without running postprocessors.
@@ -451,6 +539,13 @@ def _fetch_tracks(ydl, info, choices, request, work, report, tags):
         if not size or (exact is not None and size != exact):
             track.unlink()
             raise EngineError("Network")
+        completed_bytes[index] = size
+        known_sizes[index] = size
+        high_water = weighted_track_progress(
+            known_sizes, completed_bytes, index, size, size, True,
+            audio_only=audio_only, previous=high_water,
+        )
+        report(progress=high_water)
     return {"audio": audio_only or len(formats) == 2, "format": choice["format"], "height": choice.get("height", 0),
             "tags": tags if tags is not None else entry(info)}
 
@@ -553,36 +648,170 @@ def platform_url(platform, value, from_share=False):
     except ValueError:
         return None
     path = uri.path.removesuffix("/")
-    if host == SHORT_HOSTS[platform]:
-        if platform == "xiaohongshu" and len(path) > 3 and path[0] == "/" and path[1] in ("a", "o", "m", "n") and path[2] == "/":
-            token = path[3:]
-        else:
-            token = path[1:]
-        if SHARE_CODE.fullmatch(token):
+    if platform == "soundcloud":
+        if host == "on.soundcloud.com" and SHARE_CODE.fullmatch(path[1:]):
+            public = f"https://on.soundcloud.com{path}"
+            return public, public, True
+        if host in ("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"):
+            if re.fullmatch(r"/[A-Za-z0-9_-]{1,128}/sets/[A-Za-z0-9_-]{1,128}", path):
+                public = "https://soundcloud.com" + path
+                return public, public, False
+            if re.fullmatch(r"/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}", path):
+                public = "https://soundcloud.com" + path
+                return public, public, False
+        return None
+    if platform == "douyin":
+        if host == "v.douyin.com" and SHARE_CODE.fullmatch(path[1:]):
+            public = f"https://v.douyin.com{path}"
+            return public, public, True
+        routes = (("/video/", "video"), ("/note/", "note")) if host in ("douyin.com", "www.douyin.com") else ()
+        if from_share and host in ("iesdouyin.com", "www.iesdouyin.com", "m.douyin.com"):
+            routes = (("/share/video/", "video"), ("/video/", "video"), ("/share/note/", "note"), ("/note/", "note"))
+        for route, kind in routes:
+            if match := re.fullmatch(route + r"([1-9][0-9]{0,19})", path):
+                public = f"https://www.douyin.com/{kind}/{match[1]}"
+                return public, public, False
+        return None
+    if platform == "xiaohongshu":
+        if host in ("xhslink.com", "www.xhslink.com"):
+            token = path[3:] if len(path) > 3 and path[0] == "/" and path[1] in ("a", "o", "m", "n") and path[2] == "/" else path[1:]
+            if SHARE_CODE.fullmatch(token):
+                public = f"https://xhslink.com{path}"
+                return public, public, True
+            return None
+        if host in ("xiaohongshu.com", "www.xiaohongshu.com"):
+            if match := re.fullmatch(r"(/(?:explore|discovery/item)/)([A-Fa-f0-9]{24})", path):
+                note_id = match[2].lower()
+                public = "https://www.xiaohongshu.com/explore/" + note_id
+                tokens = parse_qs(uri.query, keep_blank_values=True).get("xsec_token", [])
+                source = "https://www.xiaohongshu.com" + match[1] + note_id
+                if len(tokens) == 1 and XHS_SHARE_TOKEN.fullmatch(tokens[0]):
+                    source += "?" + urlencode({"xsec_token": tokens[0]}, safe="=")
+                return public, source, False
+        return None
+    if platform == "tiktok":
+        if host in ("vm.tiktok.com", "vt.tiktok.com") and SHARE_CODE.fullmatch(path[1:]):
             public = f"https://{host}{path}"
             return public, public, True
-        return None
-    if platform == "soundcloud" and host in ("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"):
-        if re.fullmatch(r"/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}", path):
-            public = "https://soundcloud.com" + path
-            return public, public, False
-    if platform == "douyin":
-        routes = ("/video/",) if host in ("douyin.com", "www.douyin.com") else ()
-        if from_share and host in ("iesdouyin.com", "www.iesdouyin.com", "m.douyin.com"):
-            routes = ("/share/video/", "/video/")
-        for route in routes:
-            if match := re.fullmatch(route + r"([1-9][0-9]{0,19})", path):
-                public = "https://www.douyin.com/video/" + match[1]
+        if host in ("tiktok.com", "www.tiktok.com", "m.tiktok.com"):
+            if match := re.fullmatch(r"/t/([A-Za-z0-9_-]{1,64})", path):
+                public = "https://www.tiktok.com/t/" + match[1]
+                return public, public, True
+            if match := re.fullmatch(r"/@([A-Za-z0-9_.-]{1,64})/(video|photo)/([1-9][0-9]{0,19})", path):
+                public = f"https://www.tiktok.com/@{match[1]}/{match[2]}/{match[3]}"
                 return public, public, False
-    if platform == "xiaohongshu" and host in ("xiaohongshu.com", "www.xiaohongshu.com"):
-        if match := re.fullmatch(r"(/(?:explore|discovery/item)/)([A-Fa-f0-9]{24})", path):
-            note_id = match[2].lower()
-            public = "https://www.xiaohongshu.com/explore/" + note_id
-            tokens = parse_qs(uri.query, keep_blank_values=True).get("xsec_token", [])
-            source = "https://www.xiaohongshu.com" + match[1] + note_id
-            if len(tokens) == 1 and XHS_SHARE_TOKEN.fullmatch(tokens[0]):
-                source += "?" + urlencode({"xsec_token": tokens[0]}, safe="=")
-            return public, source, False
+            if match := re.fullmatch(r"/(video|v|photo)/([1-9][0-9]{0,19})(?:\.html)?", path):
+                kind = "photo" if match[1] == "photo" else "video"
+                public = f"https://www.tiktok.com/{kind}/{match[2]}"
+                return public, public, False
+        return None
+    if platform == "instagram":
+        if host in ("instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am"):
+            if match := re.fullmatch(r"(?:/[A-Za-z0-9_.]{1,64})?/(reel|reels|p|tv)/([A-Za-z0-9_-]{5,64})", path):
+                kind = "reel" if match[1] == "reels" else match[1]
+                public = f"https://www.instagram.com/{kind}/{match[2]}"
+                return public, public, False
+        return None
+    if platform == "twitch":
+        if host == "clips.twitch.tv":
+            if match := re.fullmatch(r"/([A-Za-z0-9_-]{5,128})", path):
+                public = "https://clips.twitch.tv/" + match[1]
+                return public, public, False
+            return None
+        if host in ("twitch.tv", "www.twitch.tv", "m.twitch.tv"):
+            if match := re.fullmatch(r"/videos/([1-9][0-9]{0,19})", path):
+                public = "https://www.twitch.tv/videos/" + match[1]
+                return public, public, False
+            if match := re.fullmatch(r"/([A-Za-z0-9_]{1,64})/clip/([A-Za-z0-9_-]{5,128})", path):
+                public = f"https://www.twitch.tv/{match[1]}/clip/{match[2]}"
+                return public, public, False
+        return None
+    if platform == "niconico":
+        if host in ("nicovideo.jp", "www.nicovideo.jp", "sp.nicovideo.jp"):
+            if match := re.fullmatch(r"/watch/((?:sm|nm|so)[1-9][0-9]{0,15})", path):
+                public = "https://www.nicovideo.jp/watch/" + match[1]
+                return public, public, False
+        if host == "nico.ms":
+            if match := re.fullmatch(r"/((?:sm|nm|so)[1-9][0-9]{0,15})", path):
+                public = "https://www.nicovideo.jp/watch/" + match[1]
+                return public, public, False
+        return None
+    if platform == "reddit":
+        if host == "redd.it":
+            if match := re.fullmatch(r"/([A-Za-z0-9]{4,16})", path):
+                public = "https://www.reddit.com/comments/" + match[1]
+                return public, public, False
+            return None
+        if host in ("reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com", "np.reddit.com"):
+            if match := re.fullmatch(r"/r/([A-Za-z0-9_]{1,64})/s/([A-Za-z0-9_-]{4,64})", path):
+                public = f"https://www.reddit.com/r/{match[1]}/s/{match[2]}"
+                return public, public, True
+            if match := re.fullmatch(r"/r/([A-Za-z0-9_]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?", path):
+                public = f"https://www.reddit.com/r/{match[1]}/comments/{match[2]}"
+                return public, public, False
+            if match := re.fullmatch(r"/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?", path):
+                public = "https://www.reddit.com/comments/" + match[1]
+                return public, public, False
+        return None
+    if platform == "vimeo":
+        if host in ("vimeo.com", "www.vimeo.com"):
+            if match := re.fullmatch(r"/(?:channels/[A-Za-z0-9_-]{1,64}/)?([1-9][0-9]{0,15})", path):
+                public = "https://vimeo.com/" + match[1]
+                return public, public, False
+        if host == "player.vimeo.com":
+            if match := re.fullmatch(r"/video/([1-9][0-9]{0,15})", path):
+                public = "https://vimeo.com/" + match[1]
+                return public, public, False
+        return None
+    if platform == "facebook":
+        if host == "fb.watch":
+            if match := re.fullmatch(r"/([A-Za-z0-9_-]{4,64})", path):
+                public = "https://fb.watch/" + match[1]
+                return public, public, True
+            return None
+        if host in ("facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"):
+            if match := re.fullmatch(r"/share/([vr])/([A-Za-z0-9_-]{4,64})", path):
+                public = f"https://www.facebook.com/share/{match[1]}/{match[2]}"
+                return public, public, True
+            if match := re.fullmatch(r"/reel/([1-9][0-9]{4,24})", path):
+                public = "https://www.facebook.com/reel/" + match[1]
+                return public, public, False
+            if match := re.fullmatch(r"(?:/[A-Za-z0-9_.-]{1,100})?/videos/([1-9][0-9]{4,24})", path):
+                public = "https://www.facebook.com/watch/?v=" + match[1]
+                return public, public, False
+            if path == "/watch":
+                ids = parse_qs(uri.query, keep_blank_values=True).get("v", [])
+                if len(ids) == 1 and re.fullmatch(r"[1-9][0-9]{4,24}", ids[0]):
+                    public = "https://www.facebook.com/watch/?v=" + ids[0]
+                    return public, public, False
+        return None
+    if platform == "bandcamp":
+        if host.endswith(".bandcamp.com"):
+            sub = host[:-len(".bandcamp.com")]
+            if BANDCAMP_SUBDOMAIN.fullmatch(sub) and (match := re.fullmatch(r"/(track|album)/([A-Za-z0-9_-]{1,128})", path)):
+                public = f"https://{sub}.bandcamp.com/{match[1]}/{match[2]}"
+                return public, public, False
+        return None
+    if platform == "pixiv":
+        if host in ("pixiv.net", "www.pixiv.net"):
+            if match := re.fullmatch(r"(?:/[a-z]{2})?/artworks/([1-9][0-9]{0,15})", path):
+                public = "https://www.pixiv.net/artworks/" + match[1]
+                return public, public, False
+            if path == "/member_illust.php":
+                ids = parse_qs(uri.query, keep_blank_values=True).get("illust_id", [])
+                if len(ids) == 1 and re.fullmatch(r"[1-9][0-9]{0,15}", ids[0]):
+                    public = "https://www.pixiv.net/artworks/" + ids[0]
+                    return public, public, False
+        return None
+    if platform == "osu":
+        if host in ("osu.ppy.sh", "old.ppy.sh"):
+            if match := re.fullmatch(r"/(?:beatmapsets|s)/([1-9][0-9]{0,15})", path):
+                public = "https://osu.ppy.sh/beatmapsets/" + match[1]
+                return public, public, False
+            if match := re.fullmatch(r"/(?:beatmaps|b)/([1-9][0-9]{0,15})", path):
+                public = "https://osu.ppy.sh/beatmaps/" + match[1]
+                return public, public, False
+        return None
     return None
 
 
@@ -597,7 +826,7 @@ class ShareRedirects(HTTPRedirectHandler):
 def platform_source(platform, source, proxy):
     if not source[2]:
         return source
-    opener = xpost.https_opener(SHORT_HOSTS[platform], proxy, ShareRedirects())
+    opener = xpost.https_opener(urlsplit(source[1]).hostname or "", proxy, ShareRedirects())
     for method in ("HEAD", "GET"):
         current = source[1]
         seen = set()
@@ -631,8 +860,21 @@ def platform_source(platform, source, proxy):
 
 
 def platform_cover(platform, value):
-    domains = {"soundcloud": ("sndcdn.com",), "douyin": ("douyinpic.com", "douyincdn.com", "byteimg.com", "amemv.com"),
-               "xiaohongshu": ("xhscdn.com", "xiaohongshu.com")}
+    domains = {
+        "soundcloud": ("sndcdn.com",),
+        "douyin": ("douyinpic.com", "douyincdn.com", "byteimg.com", "amemv.com"),
+        "xiaohongshu": ("xhscdn.com", "xiaohongshu.com"),
+        "tiktok": ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokv.com", "muscdn.com", "byteimg.com"),
+        "instagram": ("cdninstagram.com", "fbcdn.net"),
+        "twitch": ("jtvnw.net", "twitchcdn.net"),
+        "niconico": ("nimg.jp", "nicovideo.jp"),
+        "reddit": ("redd.it", "redditmedia.com", "redditstatic.com"),
+        "vimeo": ("vimeocdn.com",),
+        "facebook": ("fbcdn.net", "fbsbx.com"),
+        "bandcamp": ("bcbits.com",),
+        "pixiv": ("pximg.net",),
+        "osu": ("ppy.sh",),
+    }
     if not isinstance(value, str) or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value):
         return ""
     try:
@@ -640,11 +882,767 @@ def platform_cover(platform, value):
         host = uri.hostname or ""
         if uri.scheme in ("http", "https") and uri.username is None and uri.port in (None, 80, 443) and uri.path and any(
                 host == parent or host.endswith("." + parent) for parent in domains[platform]):
-            query = ("?" + uri.query) if (platform != "soundcloud" and uri.query) else ""
+            query = ("?" + uri.query) if (platform not in ("soundcloud", "bandcamp", "pixiv") and uri.query) else ""
             return "https://" + host + uri.path + query
     except ValueError:
         pass
     return ""
+
+
+PLATFORM_MEDIA_DOMAINS = {
+    "douyin": ("douyinpic.com", "douyincdn.com", "byteimg.com", "amemv.com", "douyinvod.com", "zjcdn.com", "ibytedtos.com", "snssdk.com", "bytedance.com"),
+    "xiaohongshu": ("xhscdn.com", "xiaohongshu.com"),
+    "tiktok": ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokv.com", "muscdn.com", "byteimg.com", "ibyteimg.com"),
+    "instagram": ("cdninstagram.com", "fbcdn.net"),
+    "reddit": ("redd.it", "redditmedia.com", "redditstatic.com"),
+    "pixiv": ("pximg.net",),
+    "facebook": ("fbcdn.net", "fbsbx.com"),
+    "osu": ("ppy.sh", "catboy.best", "nerinyan.moe"),
+}
+
+PLATFORM_REFERERS = {
+    "douyin": "https://www.douyin.com/",
+    "xiaohongshu": "https://www.xiaohongshu.com/",
+    "tiktok": "https://www.tiktok.com/",
+    "instagram": "https://www.instagram.com/",
+    "reddit": "https://www.reddit.com/",
+    "pixiv": "https://www.pixiv.net/",
+    "facebook": "https://www.facebook.com/",
+    "osu": "https://osu.ppy.sh/",
+}
+
+
+def _host_in_domains(url, allowed_domains):
+    if not media_url(url):
+        return False
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in allowed_domains)
+
+
+def _sniff_extension(head, fallback=".jpg"):
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return ".mp4"
+    if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return ".mp3"
+    if head.startswith(b"OggS"):
+        return ".ogg"
+    if head.startswith(b"fLaC"):
+        return ".flac"
+    return fallback
+
+
+def _url_extension(url, fallback=".jpg"):
+    path = (urlsplit(url).path or "").lower()
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".m4a", ".mp3", ".opus", ".flac"):
+        if path.endswith(ext):
+            return ".jpg" if ext == ".jpeg" else ext
+    return fallback
+
+
+def _cookie_jar_from_text(cookie_text):
+    jar = MozillaCookieJar()
+    if cookie_text:
+        jar._really_load(io.StringIO(cookie_text), "<memory>", ignore_discard=True, ignore_expires=False)
+    return jar
+
+
+def _platform_http_bytes(url, platform, proxy, platform_cookies=None, extra_headers=None, limit=8 * 1024 * 1024, timeout=15):
+    host = urlsplit(url).hostname or ""
+    jar = _cookie_jar_from_text(platform_cookies)
+    opener = xpost.https_opener(host, proxy, HTTPCookieProcessor(jar))
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+    }
+    if ref := PLATFORM_REFERERS.get(platform):
+        headers["Referer"] = ref
+    if extra_headers:
+        headers.update(extra_headers)
+    req = Request(url, headers=headers)
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise EngineError("PlatformUnavailable")
+        return data
+
+
+def _download_direct_media(url, platform, dest_path, proxy, report, transfer=None, platform_cookies=None, fallback_ext=".jpg"):
+    allowed = PLATFORM_MEDIA_DOMAINS.get(platform, ())
+    if not _host_in_domains(url, allowed):
+        raise EngineError("PlatformUnavailable")
+    host = urlsplit(url).hostname or ""
+    jar = _cookie_jar_from_text(platform_cookies)
+    opener = xpost.https_opener(host, proxy, HTTPCookieProcessor(jar))
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    }
+    if ref := PLATFORM_REFERERS.get(platform):
+        headers["Referer"] = ref
+    req = Request(url, headers=headers)
+    staging = dest_path.with_name(dest_path.name + ".part")
+    total = None
+    downloaded = 0
+    head = b""
+    last_emit = 0.0
+    try:
+        with opener.open(req, timeout=25) as resp:
+            cl = resp.headers.get("Content-Length")
+            if cl and cl.strip().isdigit():
+                total = int(cl.strip())
+                if transfer:
+                    transfer.remaining = total
+                    transfer.flush(force=True)
+            with open(staging, "wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    if len(head) < 16:
+                        head += chunk[:16 - len(head)]
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    if transfer:
+                        transfer.remaining = max(0, total - downloaded) if total is not None else None
+                        transfer.consume(len(chunk))
+                    now = time.monotonic()
+                    if now - last_emit >= 0.25:
+                        last_emit = now
+                        report(progress=min(1.0, downloaded / total) if total else 0.5)
+        if downloaded == 0 or (total is not None and downloaded != total):
+            raise EngineError("Network")
+        staging.replace(dest_path)
+        report(progress=1.0)
+        return _sniff_extension(head, fallback_ext), downloaded
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def _pixiv_resolve(url, proxy, platform_cookies):
+    match = re.search(r"/artworks/([1-9][0-9]{0,15})", url)
+    if not match:
+        raise EngineError("InvalidLink")
+    illust_id = match[1]
+    raw = _platform_http_bytes(
+        f"https://www.pixiv.net/ajax/illust/{illust_id}", "pixiv", proxy, platform_cookies,
+        extra_headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+    )
+    payload = json.loads(raw.decode("utf-8", errors="replace"))
+    if payload.get("error"):
+        msg = str(payload.get("message") or "").lower()
+        if any(k in msg for k in ("login", "登录", "ログイン", "r-18", "restrict", "limit")):
+            raise EngineError("PlatformLogin")
+        raise EngineError("PlatformUnavailable")
+    body = payload.get("body")
+    if not isinstance(body, dict):
+        raise EngineError("PlatformUnavailable")
+    title = str(body.get("illustTitle") or body.get("title") or illust_id)
+    artist = str(body.get("userName") or "")
+    illust_type = int(body.get("illustType") or 0)
+    public = f"https://www.pixiv.net/artworks/{illust_id}"
+    cover = platform_cover("pixiv", (body.get("urls") or {}).get("regular") or (body.get("urls") or {}).get("original") or "")
+    if illust_type == 2:
+        meta_raw = _platform_http_bytes(
+            f"https://www.pixiv.net/ajax/illust/{illust_id}/ugoira_meta", "pixiv", proxy, platform_cookies,
+            extra_headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+        )
+        meta = (json.loads(meta_raw.decode("utf-8", errors="replace")) or {}).get("body") or {}
+        zip_url = meta.get("originalSrc") or meta.get("src") or ""
+        frames = meta.get("frames") or []
+        if not _host_in_domains(zip_url, PLATFORM_MEDIA_DOMAINS["pixiv"]) or not isinstance(frames, list) or not frames:
+            raise EngineError("PlatformUnavailable")
+        item = {
+            "id": illust_id, "index": 1, "title": title, "partTitle": "动图 (Ugoira)",
+            "artist": artist, "album": "", "trackTitle": title, "cover": cover, "thumbnail": cover,
+            "url": public, "mediaType": "ugoira", "extension": ".gif", "attachment": "ugoira",
+            "_zipUrl": zip_url, "_frames": frames,
+        }
+        return {"kind": "collection", "id": illust_id, "title": title, "artist": artist, "cover": cover, "url": public, "items": [item]}
+
+    pages_raw = _platform_http_bytes(
+        f"https://www.pixiv.net/ajax/illust/{illust_id}/pages", "pixiv", proxy, platform_cookies,
+        extra_headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
+    )
+    pages_payload = json.loads(pages_raw.decode("utf-8", errors="replace"))
+    pages = pages_payload.get("body") if isinstance(pages_payload, dict) else None
+    if not isinstance(pages, list) or not pages:
+        orig = (body.get("urls") or {}).get("original") or ""
+        if not orig:
+            raise EngineError("PlatformLogin" if int(body.get("xRestrict") or 0) > 0 else "PlatformUnavailable")
+        pages = [{"urls": body.get("urls") or {}}]
+
+    items = []
+    multi = len(pages) > 1
+    for idx, page in enumerate(pages, 1):
+        urls = page.get("urls") if isinstance(page, dict) else None
+        if not isinstance(urls, dict):
+            continue
+        orig = urls.get("original") or urls.get("regular") or ""
+        if not _host_in_domains(orig, PLATFORM_MEDIA_DOMAINS["pixiv"]):
+            continue
+        page_cover = platform_cover("pixiv", urls.get("regular") or orig)
+        ext = _url_extension(orig, ".png")
+        items.append({
+            "id": f"{illust_id}_p{idx}" if multi else illust_id,
+            "index": idx,
+            "title": title,
+            "partTitle": f"P{idx}" if multi else "",
+            "artist": artist,
+            "album": "",
+            "trackTitle": title,
+            "cover": page_cover or cover,
+            "thumbnail": page_cover or cover,
+            "url": public,
+            "mediaType": "image",
+            "extension": ext,
+            "attachment": f"p{idx}",
+            "_mediaUrl": orig,
+        })
+    if not items:
+        raise EngineError("PlatformLogin" if int(body.get("xRestrict") or 0) > 0 else "PlatformUnavailable")
+    return {"kind": "collection", "id": illust_id, "title": title, "artist": artist, "cover": cover or items[0]["cover"], "url": public, "items": items}
+
+
+def _extract_ugoira_concat(zip_path, frames, work):
+    frames_dir = work / "ugoira_frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    safe_map = {}
+    total_extracted = 0
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        if not infos or len(infos) > 2000:
+            raise EngineError("PlatformUnavailable")
+        for info in infos:
+            name = info.filename
+            if info.is_dir() or "/" in name or "\\" in name or ".." in name or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+                continue
+            total_extracted += info.file_size
+            if total_extracted > 256 * 1024 * 1024:
+                raise EngineError("PlatformUnavailable")
+            out_file = frames_dir / name
+            with zf.open(info, "r") as src, open(out_file, "wb") as dst:
+                dst.write(src.read())
+            safe_map[name] = out_file
+
+    lines = ["ffconcat version 1.0"]
+    last_rel = None
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        fname = str(frame.get("file") or "")
+        delay_ms = max(10, min(10000, int(frame.get("delay") or 50)))
+        if fname not in safe_map:
+            continue
+        rel = f"ugoira_frames/{fname}"
+        lines.append(f"file '{rel}'")
+        lines.append(f"duration {delay_ms / 1000.0:.4f}")
+        last_rel = rel
+    if not last_rel:
+        raise EngineError("PlatformUnavailable")
+    # Repeat final frame per FFmpeg concat demuxer specification so final duration is honored.
+    lines.append(f"file '{last_rel}'")
+    concat_path = work / "ugoira_concat.txt"
+    concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return concat_path
+
+
+def _extract_json_after(text, marker):
+    idx = text.find(marker)
+    if idx < 0:
+        return None
+    start = text.find("{", idx + len(marker))
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for pos in range(start, len(text)):
+        ch = text[pos]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    raw = text[start:pos + 1]
+                    raw = re.sub(r":\s*undefined\b", ": null", raw)
+                    try:
+                        return json.loads(raw)
+                    except ValueError:
+                        return None
+    return None
+
+
+def _xiaohongshu_page_collection(url, public, proxy, platform_cookies):
+    match = re.search(r"/([a-fA-F0-9]{24})", public)
+    if not match:
+        return None
+    note_id = match[1].lower()
+    raw = _platform_http_bytes(url, "xiaohongshu", proxy, platform_cookies).decode("utf-8", errors="replace")
+    state = _extract_json_after(raw, "window.__INITIAL_STATE__=")
+    if not isinstance(state, dict):
+        if any(k in raw for k in ("captcha", "登录", "website-login")):
+            raise EngineError("PlatformLogin")
+        return None
+    detail_map = ((state.get("note") or {}).get("noteDetailMap") or {})
+    entry_box = detail_map.get(note_id) or next(iter(detail_map.values()), None)
+    note = entry_box.get("note") if isinstance(entry_box, dict) else None
+    if not isinstance(note, dict):
+        return None
+    title = str(note.get("title") or note.get("desc") or note_id).strip().splitlines()[0][:120] or note_id
+    artist = str(((note.get("user") or {}).get("nickname")) or "")
+    items = []
+
+    # Video stream if present
+    video_media = ((note.get("video") or {}).get("media") or {}).get("stream") or {}
+    h264_list = video_media.get("h264") or video_media.get("h265") or []
+    if isinstance(h264_list, list) and h264_list:
+        vurl = (h264_list[0].get("masterUrl") or "").replace("http://", "https://", 1)
+        if _host_in_domains(vurl, PLATFORM_MEDIA_DOMAINS["xiaohongshu"]):
+            items.append({
+                "id": f"{note_id}_v1", "index": len(items) + 1, "title": title, "partTitle": "视频",
+                "artist": artist, "album": "", "trackTitle": title, "cover": "", "thumbnail": "",
+                "url": public, "mediaType": "video", "extension": ".mp4", "attachment": "vid-1", "_mediaUrl": vurl,
+            })
+
+    # Gallery images + LivePhoto videos
+    image_list = note.get("imageList") or []
+    for i, img in enumerate(image_list, 1):
+        if not isinstance(img, dict):
+            continue
+        info_list = img.get("infoList") or []
+        best_url = ""
+        if isinstance(info_list, list):
+            for info_item in reversed(info_list):
+                if isinstance(info_item, dict) and info_item.get("url"):
+                    best_url = str(info_item["url"])
+                    break
+        best_url = (best_url or str(img.get("urlDefault") or img.get("urlPre") or "")).replace("http://", "https://", 1)
+        if _host_in_domains(best_url, PLATFORM_MEDIA_DOMAINS["xiaohongshu"]):
+            cov = platform_cover("xiaohongshu", best_url)
+            items.append({
+                "id": f"{note_id}_img{i}", "index": len(items) + 1, "title": title, "partTitle": f"图 {i}",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "image", "extension": _url_extension(best_url, ".jpg"),
+                "attachment": f"img-{i}", "_mediaUrl": best_url,
+            })
+        if img.get("livePhoto"):
+            live_streams = (img.get("stream") or {}).get("h264") or []
+            if isinstance(live_streams, list) and live_streams:
+                lurl = str(live_streams[0].get("masterUrl") or "").replace("http://", "https://", 1)
+                if _host_in_domains(lurl, PLATFORM_MEDIA_DOMAINS["xiaohongshu"]):
+                    items.append({
+                        "id": f"{note_id}_live{i}", "index": len(items) + 1, "title": title, "partTitle": f"实况 {i}",
+                        "artist": artist, "album": "", "trackTitle": title, "cover": platform_cover("xiaohongshu", best_url),
+                        "thumbnail": platform_cover("xiaohongshu", best_url),
+                        "url": public, "mediaType": "video", "extension": ".mp4",
+                        "attachment": f"live-{i}", "_mediaUrl": lurl,
+                    })
+
+    if not items:
+        return None
+    cover = next((it["cover"] for it in items if it.get("cover")), "")
+    if items[0]["mediaType"] == "video" and not items[0]["cover"]:
+        items[0]["cover"] = cover
+        items[0]["thumbnail"] = cover
+    return {"kind": "collection", "id": note_id, "title": title, "artist": artist, "cover": cover, "url": public, "items": items}
+
+
+def _douyin_page_collection(url, public, proxy, platform_cookies):
+    match = re.search(r"/(?:video|note)/([1-9][0-9]{0,19})", public)
+    if not match:
+        return None
+    aweme_id = match[1]
+    raw = _platform_http_bytes(url, "douyin", proxy, platform_cookies).decode("utf-8", errors="replace")
+    data = _extract_json_after(raw, "window._ROUTER_DATA =") or _extract_json_after(raw, "window._ROUTER_DATA=")
+    if data is None:
+        m = re.search(r'<script id="RENDER_DATA"[^>]*>([^<]+)</script>', raw)
+        if m:
+            try:
+                data = json.loads(unquote(m.group(1)))
+            except ValueError:
+                data = None
+    if not isinstance(data, dict):
+        return None
+
+    def find_detail(obj):
+        if isinstance(obj, dict):
+            if "images" in obj and isinstance(obj.get("images"), list) and obj.get("images"):
+                return obj
+            if "aweme_detail" in obj and isinstance(obj["aweme_detail"], dict):
+                return obj["aweme_detail"]
+            for v in obj.values():
+                found = find_detail(v)
+                if found is not None:
+                    return found
+        elif isinstance(obj, list):
+            for v in obj:
+                found = find_detail(v)
+                if found is not None:
+                    return found
+        return None
+
+    detail = find_detail(data)
+    if not isinstance(detail, dict):
+        return None
+    images = detail.get("images") or []
+    if not isinstance(images, list) or not images:
+        return None
+    title = str(detail.get("desc") or aweme_id).strip().splitlines()[0][:120] or aweme_id
+    artist = str(((detail.get("author") or {}).get("nickname")) or "")
+    items = []
+    for i, img in enumerate(images, 1):
+        if not isinstance(img, dict):
+            continue
+        urls = img.get("url_list") or img.get("urlList") or []
+        chosen = next((str(u).replace("http://", "https://", 1) for u in urls if isinstance(u, str) and not u.endswith(".heic") and _host_in_domains(str(u).replace("http://", "https://", 1), PLATFORM_MEDIA_DOMAINS["douyin"])), "")
+        if not chosen:
+            chosen = next((str(u).replace("http://", "https://", 1) for u in urls if isinstance(u, str) and _host_in_domains(str(u).replace("http://", "https://", 1), PLATFORM_MEDIA_DOMAINS["douyin"])), "")
+        if chosen:
+            cov = platform_cover("douyin", chosen)
+            items.append({
+                "id": f"{aweme_id}_img{i}", "index": len(items) + 1, "title": title, "partTitle": f"图 {i}",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "image", "extension": _url_extension(chosen, ".webp"),
+                "attachment": f"img-{i}", "_mediaUrl": chosen,
+            })
+        live_video = (img.get("video") or {}).get("play_addr") or {}
+        live_urls = live_video.get("url_list") or []
+        live_url = next((str(u).replace("http://", "https://", 1) for u in live_urls if isinstance(u, str) and _host_in_domains(str(u).replace("http://", "https://", 1), PLATFORM_MEDIA_DOMAINS["douyin"])), "")
+        if live_url:
+            items.append({
+                "id": f"{aweme_id}_live{i}", "index": len(items) + 1, "title": title, "partTitle": f"实况 {i}",
+                "artist": artist, "album": "", "trackTitle": title, "cover": platform_cover("douyin", chosen),
+                "thumbnail": platform_cover("douyin", chosen),
+                "url": public, "mediaType": "video", "extension": ".mp4",
+                "attachment": f"live-{i}", "_mediaUrl": live_url,
+            })
+
+    music = detail.get("music") or {}
+    music_urls = (music.get("play_url") or {}).get("url_list") or []
+    bgm_url = next((str(u).replace("http://", "https://", 1) for u in music_urls if isinstance(u, str) and _host_in_domains(str(u).replace("http://", "https://", 1), PLATFORM_MEDIA_DOMAINS["douyin"])), "")
+    if bgm_url:
+        cov = items[0]["cover"] if items else ""
+        items.append({
+            "id": f"{aweme_id}_bgm", "index": len(items) + 1, "title": str(music.get("title") or title),
+            "partTitle": "背景音乐", "artist": str(music.get("author") or artist), "album": "",
+            "trackTitle": str(music.get("title") or title), "cover": cov, "thumbnail": cov,
+            "url": public, "mediaType": "audio", "extension": _url_extension(bgm_url, ".mp3"),
+            "attachment": "bgm", "_mediaUrl": bgm_url,
+        })
+    if not items:
+        return None
+    cover = next((it["cover"] for it in items if it.get("cover")), "")
+    return {"kind": "collection", "id": aweme_id, "title": title, "artist": artist, "cover": cover, "url": public, "items": items}
+
+
+def _tiktok_page_collection(url, public, proxy):
+    match = re.search(r"/(?:photo|video)/([1-9][0-9]{0,19})", public)
+    if not match:
+        return None
+    item_id = match[1]
+    raw = _platform_http_bytes(url, "tiktok", proxy).decode("utf-8", errors="replace")
+    m = re.search(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([^<]+)</script>', raw)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return None
+    struct = ((((data.get("__DEFAULT_SCOPE__") or {}).get("webapp.video-detail") or {}).get("itemInfo") or {}).get("itemStruct"))
+    if not isinstance(struct, dict):
+        return None
+    images = ((struct.get("imagePost") or {}).get("images")) or []
+    if not isinstance(images, list) or not images:
+        return None
+    title = str(struct.get("desc") or item_id).strip().splitlines()[0][:120] or item_id
+    artist = str(((struct.get("author") or {}).get("nickname")) or "")
+    items = []
+    for i, img in enumerate(images, 1):
+        urls = ((img.get("imageURL") or {}).get("urlList")) if isinstance(img, dict) else []
+        chosen = next((str(u).replace("http://", "https://", 1) for u in (urls or []) if isinstance(u, str) and _host_in_domains(str(u).replace("http://", "https://", 1), PLATFORM_MEDIA_DOMAINS["tiktok"])), "")
+        if chosen:
+            cov = platform_cover("tiktok", chosen)
+            items.append({
+                "id": f"{item_id}_img{i}", "index": len(items) + 1, "title": title, "partTitle": f"图 {i}",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "image", "extension": _url_extension(chosen, ".jpg"),
+                "attachment": f"img-{i}", "_mediaUrl": chosen,
+            })
+    bgm = str(((struct.get("music") or {}).get("playUrl")) or "").replace("http://", "https://", 1)
+    if bgm and _host_in_domains(bgm, PLATFORM_MEDIA_DOMAINS["tiktok"]):
+        cov = items[0]["cover"] if items else ""
+        items.append({
+            "id": f"{item_id}_bgm", "index": len(items) + 1, "title": str((struct.get("music") or {}).get("title") or title),
+            "partTitle": "背景音乐", "artist": str((struct.get("music") or {}).get("authorName") or artist), "album": "",
+            "trackTitle": str((struct.get("music") or {}).get("title") or title), "cover": cov, "thumbnail": cov,
+            "url": public, "mediaType": "audio", "extension": _url_extension(bgm, ".mp3"),
+            "attachment": "bgm", "_mediaUrl": bgm,
+        })
+    if not items:
+        return None
+    cover = next((it["cover"] for it in items if it.get("cover")), "")
+    return {"kind": "collection", "id": item_id, "title": title, "artist": artist, "cover": cover, "url": public, "items": items}
+
+
+def _instagram_page_collection(url, public, proxy, platform_cookies):
+    match = re.search(r"/(?:reel|p|tv)/([A-Za-z0-9_-]{5,64})", public)
+    if not match:
+        return None
+    shortcode = match[1]
+    api_url = f"https://www.instagram.com/p/{shortcode}/?__a=1&__d=dis"
+    raw = _platform_http_bytes(
+        api_url, "instagram", proxy, platform_cookies,
+        extra_headers={"Accept": "application/json", "X-IG-App-ID": "936619743392459"},
+    ).decode("utf-8", errors="replace")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    media = None
+    if isinstance(data, dict):
+        items_arr = data.get("items")
+        if isinstance(items_arr, list) and items_arr and isinstance(items_arr[0], dict):
+            media = items_arr[0]
+        elif isinstance((data.get("graphql") or {}).get("shortcode_media"), dict):
+            media = data["graphql"]["shortcode_media"]
+    if not isinstance(media, dict):
+        return None
+
+    title = str(((media.get("caption") or {}).get("text")) or shortcode).strip().splitlines()[0][:120] or shortcode
+    artist = str(((media.get("user") or {}).get("username")) or ((media.get("owner") or {}).get("username")) or "")
+    slides = media.get("carousel_media") or [((e or {}).get("node") or {}) for e in ((media.get("edge_sidecar_to_children") or {}).get("edges") or [])]
+    if not slides:
+        slides = [media]
+
+    items = []
+    for i, slide in enumerate(slides, 1):
+        if not isinstance(slide, dict):
+            continue
+        vid_versions = slide.get("video_versions") or []
+        vurl = str(vid_versions[0].get("url") if vid_versions and isinstance(vid_versions[0], dict) else slide.get("video_url") or "")
+        img_candidates = ((slide.get("image_versions2") or {}).get("candidates")) or []
+        iurl = str(img_candidates[0].get("url") if img_candidates and isinstance(img_candidates[0], dict) else slide.get("display_url") or "")
+        cov = platform_cover("instagram", iurl)
+        if vurl and _host_in_domains(vurl, PLATFORM_MEDIA_DOMAINS["instagram"]):
+            items.append({
+                "id": f"{shortcode}_v{i}", "index": len(items) + 1, "title": title, "partTitle": f"视频 {i}" if len(slides) > 1 else "",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "video", "extension": ".mp4",
+                "attachment": f"vid-{i}", "_mediaUrl": vurl,
+            })
+        elif iurl and _host_in_domains(iurl, PLATFORM_MEDIA_DOMAINS["instagram"]):
+            items.append({
+                "id": f"{shortcode}_img{i}", "index": len(items) + 1, "title": title, "partTitle": f"图 {i}" if len(slides) > 1 else "",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "image", "extension": _url_extension(iurl, ".jpg"),
+                "attachment": f"img-{i}", "_mediaUrl": iurl,
+            })
+    if not items:
+        return None
+    cover = next((it["cover"] for it in items if it.get("cover")), "")
+    return {"kind": "collection", "id": shortcode, "title": title, "artist": artist, "cover": cover, "url": public, "items": items}
+
+
+def _reddit_json_collection(public, proxy):
+    match = re.search(r"/comments/([A-Za-z0-9]{4,16})", public)
+    if not match:
+        return None
+    post_id = match[1]
+    raw = _platform_http_bytes(
+        f"https://www.reddit.com/comments/{post_id}.json?raw_json=1", "reddit", proxy,
+        extra_headers={"Accept": "application/json"},
+    ).decode("utf-8", errors="replace")
+    data = json.loads(raw)
+    if not isinstance(data, list) or not data:
+        return None
+    post = ((((data[0].get("data") or {}).get("children") or [{}])[0]).get("data"))
+    if not isinstance(post, dict):
+        return None
+    title = str(post.get("title") or post_id).strip()[:120] or post_id
+    artist = str(post.get("author") or "")
+    items = []
+    if post.get("is_gallery") and isinstance(post.get("gallery_data"), dict) and isinstance(post.get("media_metadata"), dict):
+        meta = post["media_metadata"]
+        for i, entry in enumerate((post["gallery_data"].get("items") or []), 1):
+            mid = entry.get("media_id") if isinstance(entry, dict) else None
+            info = meta.get(mid) if mid else None
+            src = (info.get("s") or {}) if isinstance(info, dict) else {}
+            iurl = html.unescape(str(src.get("u") or src.get("gif") or ""))
+            if iurl and _host_in_domains(iurl, PLATFORM_MEDIA_DOMAINS["reddit"]):
+                cov = platform_cover("reddit", iurl)
+                items.append({
+                    "id": f"{post_id}_img{i}", "index": len(items) + 1, "title": title, "partTitle": f"图 {i}",
+                    "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                    "url": public, "mediaType": "image", "extension": _url_extension(iurl, ".jpg"),
+                    "attachment": f"img-{i}", "_mediaUrl": iurl,
+                })
+    else:
+        direct = html.unescape(str(post.get("url_overridden_by_dest") or post.get("url") or ""))
+        if direct and _host_in_domains(direct, PLATFORM_MEDIA_DOMAINS["reddit"]) and _url_extension(direct, "") in (".jpg", ".png", ".webp", ".gif"):
+            cov = platform_cover("reddit", direct)
+            items.append({
+                "id": f"{post_id}_img1", "index": 1, "title": title, "partTitle": "",
+                "artist": artist, "album": "", "trackTitle": title, "cover": cov, "thumbnail": cov,
+                "url": public, "mediaType": "image", "extension": _url_extension(direct, ".jpg"),
+                "attachment": "img-1", "_mediaUrl": direct,
+            })
+    if not items:
+        return None
+    cover = next((it["cover"] for it in items if it.get("cover")), "")
+    return {"kind": "collection", "id": post_id, "title": title, "artist": artist, "cover": cover, "url": public, "items": items}
+
+
+def _strip_internal_fields(collection):
+    public_items = []
+    for item in collection["items"]:
+        public_items.append({k: v for k, v in item.items() if not k.startswith("_")})
+    return {
+        "kind": "collection",
+        "id": collection["id"],
+        "title": collection["title"],
+        "artist": collection.get("artist") or "",
+        "cover": collection.get("cover") or "",
+        "url": collection["url"],
+        "items": public_items,
+    }
+
+
+def _try_page_collection(platform, url, public, proxy, platform_cookies):
+    try:
+        if platform == "xiaohongshu":
+            return _xiaohongshu_page_collection(url, public, proxy, platform_cookies)
+        if platform == "douyin":
+            return _douyin_page_collection(url, public, proxy, platform_cookies)
+        if platform == "tiktok":
+            return _tiktok_page_collection(url, public, proxy)
+        if platform == "instagram":
+            return _instagram_page_collection(url, public, proxy, platform_cookies)
+        if platform == "reddit":
+            return _reddit_json_collection(public, proxy)
+    except EngineError:
+        raise
+    except Exception:
+        return None
+    return None
+
+
+def _execute_collection_fetch(collection, platform, request, work, proxy, platform_cookies):
+    attachment = request.get("attachment")
+    target = next((it for it in collection["items"] if it.get("attachment") == attachment), None)
+    if target is None and len(collection["items"]) == 1:
+        target = collection["items"][0]
+    if target is None:
+        raise EngineError("TrackChanged")
+    transfer = transfer_control(request, work, emit)
+    if target.get("mediaType") == "ugoira":
+        zip_path = work / "ugoira.zip"
+        try:
+            _, zip_bytes = _download_direct_media(
+                target["_zipUrl"], "pixiv", zip_path, proxy, emit, transfer, platform_cookies, fallback_ext=".zip",
+            )
+            concat_path = _extract_ugoira_concat(zip_path, target["_frames"], work)
+            return {"file": concat_path.name, "ugoira": True, "extension": ".gif", "bytes": zip_bytes}
+        finally:
+            zip_path.unlink(missing_ok=True)
+    media_url_str = target.get("_mediaUrl")
+    if not media_url_str:
+        raise EngineError("PlatformUnavailable")
+    media_type = target.get("mediaType") or "image"
+    dest_name = "audio.track" if media_type == "audio" else ("video.track" if media_type == "video" else "media.track")
+    ext, size = _download_direct_media(
+        media_url_str, platform, work / dest_name, proxy, emit, transfer, platform_cookies,
+        fallback_ext=target.get("extension") or ".jpg",
+    )
+    if media_type == "video":
+        return {"audio": False, "format": target.get("attachment") or "direct", "height": 0, "file": dest_name, "extension": ext, "bytes": size}
+    if media_type == "audio":
+        return {"audio": True, "format": target.get("attachment") or "bgm", "height": 0, "file": dest_name, "extension": ext, "bytes": size}
+    return {"file": dest_name, "extension": ext, "bytes": size}
+
+
+def _playlist_entries_to_collection(info, platform, public, audio_only):
+    entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+    if not entries:
+        return None
+    title = str(info.get("title") or info.get("id") or platform)
+    artist = str(info.get("artist") or info.get("uploader") or "")
+    cover = platform_cover(platform, info.get("thumbnail"))
+    items = []
+    for idx, row in enumerate(entries[:100], 1):
+        entry_id = str(row.get("id") or f"{idx}")
+        if not PLATFORM_MEDIA_ID.fullmatch(entry_id):
+            entry_id = f"item_{idx}"
+        entry_url = row.get("webpage_url") or row.get("url") or ""
+        parsed = platform_url(platform, entry_url) if isinstance(entry_url, str) else None
+        item_url = parsed[0] if parsed else public
+        entry_cover = platform_cover(platform, row.get("thumbnail")) or cover
+        entry_title = str(row.get("track") or row.get("title") or f"{title} #{idx}")
+        entry_artist = str(row.get("artist") or row.get("uploader") or artist)
+        entry_album = str(row.get("album") or (title if audio_only else ""))
+        vids = compatible(row, platform)
+        auds = audio_choices(row, platform)
+        is_audio = audio_only or (not vids and bool(auds))
+        item = {
+            "id": entry_id,
+            "index": idx,
+            "title": entry_title if audio_only else title,
+            "partTitle": "" if audio_only else (str(row.get("title") or f"第 {idx} 项")),
+            "artist": entry_artist,
+            "album": entry_album,
+            "trackTitle": entry_title,
+            "cover": entry_cover,
+            "thumbnail": entry_cover,
+            "url": item_url,
+            "mediaType": "audio" if is_audio else "video",
+            "extension": ".m4a" if is_audio else ".mp4",
+            "attachment": f"entry-{idx}",
+            "variants": [r for r, _ in (auds if is_audio else vids)],
+            "audioVariants": [r for r, _ in auds] if not is_audio else [],
+        }
+        items.append(item)
+    return {"kind": "collection", "id": str(info.get("id") or "collection"), "title": title, "artist": artist, "cover": cover or (items[0]["cover"] if items else ""), "url": public, "items": items}
+
+
+def filter_platform_cookies(platform, raw_cookies):
+    allowed = PLATFORM_COOKIE_DOMAINS.get(platform)
+    if not allowed or not isinstance(raw_cookies, str) or not raw_cookies.strip():
+        return None
+    rows = []
+    for line in raw_cookies.splitlines():
+        row = line.rstrip("\r")
+        data = row[10:] if row.startswith("#HttpOnly_") else row
+        fields = data.split("\t")
+        if len(fields) != 7 or any(any(ord(ch) < 32 or ord(ch) == 127 for ch in f) for f in fields):
+            continue
+        host = fields[0].lstrip(".").lower()
+        if not any(host == d or host.endswith("." + d) for d in allowed):
+            continue
+        if fields[1] not in ("TRUE", "FALSE") or fields[3] not in ("TRUE", "FALSE") or not fields[2].startswith("/"):
+            continue
+        if not fields[5] or not fields[6]:
+            continue
+        fields[0] = ("." + host) if fields[1] == "TRUE" else host
+        rows.append("\t".join(fields))
+    if not rows:
+        return None
+    return "# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n"
 
 
 def platform_entry(info, platform, public):
@@ -684,27 +1682,377 @@ def platform_error(exc):
     return kind if kind in ("Protected", "Network") else "PlatformUnavailable"
 
 
+def _parse_osu_json_from_html(page_html):
+    match = re.search(r'<script[^>]+id=["\']json-beatmapset["\'][^>]*>(.*?)</script>', page_html, re.S | re.I)
+    if not match:
+        return None
+    try:
+        data = json.loads(html.unescape(match.group(1)).strip())
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        return None
+
+
+def _osu_resolve(url, proxy, platform_cookies):
+    set_match = re.search(r"/beatmapsets/([1-9][0-9]{0,15})", url)
+    map_match = re.search(r"/beatmaps/([1-9][0-9]{0,15})", url)
+    info = None
+    set_id = set_match[1] if set_match else None
+    if set_id is None and map_match:
+        bid = map_match[1]
+        try:
+            page = _platform_http_bytes(
+                f"https://osu.ppy.sh/beatmaps/{bid}", "osu", proxy, platform_cookies,
+                extra_headers={"Accept": "text/html,application/xhtml+xml"},
+            ).decode("utf-8", errors="replace")
+            info = _parse_osu_json_from_html(page)
+            if isinstance(info, dict) and info.get("id"):
+                set_id = str(info["id"])
+        except Exception:
+            info = None
+        if set_id is None:
+            try:
+                raw = _platform_http_bytes(
+                    f"https://catboy.best/api/v2/b/{bid}", "osu", proxy,
+                    extra_headers={"Accept": "application/json"},
+                ).decode("utf-8", errors="replace")
+                bdata = json.loads(raw)
+                if isinstance(bdata, dict) and bdata.get("beatmapset_id"):
+                    set_id = str(bdata["beatmapset_id"])
+            except Exception:
+                pass
+    if not set_id or not re.fullmatch(r"[1-9][0-9]{0,15}", str(set_id)):
+        raise EngineError("InvalidLink")
+    public = f"https://osu.ppy.sh/beatmapsets/{set_id}"
+    if info is None:
+        try:
+            page = _platform_http_bytes(
+                public, "osu", proxy, platform_cookies,
+                extra_headers={"Accept": "text/html,application/xhtml+xml"},
+            ).decode("utf-8", errors="replace")
+            info = _parse_osu_json_from_html(page)
+        except Exception:
+            info = None
+    if info is None:
+        try:
+            raw = _platform_http_bytes(
+                f"https://catboy.best/api/v2/s/{set_id}", "osu", proxy,
+                extra_headers={"Accept": "application/json"},
+            ).decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed.get("id"):
+                info = parsed
+        except Exception:
+            info = None
+    if not isinstance(info, dict):
+        raise EngineError("PlatformUnavailable")
+
+    title = str(info.get("title_unicode") or info.get("title") or f"Beatmapset {set_id}").strip()
+    artist = str(info.get("artist_unicode") or info.get("artist") or info.get("creator") or "").strip()
+    creator = str(info.get("creator") or "").strip()
+    display_title = f"{artist} - {title}" if artist and title and not title.lower().startswith(artist.lower()) else (title or f"Beatmapset {set_id}")
+    covers = info.get("covers") if isinstance(info.get("covers"), dict) else {}
+    raw_cover = covers.get("raw") or covers.get("cover@2x") or covers.get("cover") or f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg"
+    cover_url = platform_cover("osu", raw_cover) or f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg"
+    full_cover_url = platform_cover("osu", covers.get("raw") or covers.get("cover@2x") or cover_url) or cover_url
+    has_video = bool(info.get("video"))
+
+    items = []
+    def add_item(attachment, part_title, media_type, ext, extra=None):
+        row = {
+            "id": f"osu_{set_id}_{attachment}",
+            "index": len(items) + 1,
+            "title": display_title,
+            "partTitle": part_title,
+            "artist": artist or creator,
+            "album": f"osu! #{set_id}",
+            "trackTitle": title,
+            "cover": cover_url,
+            "thumbnail": cover_url,
+            "url": public,
+            "mediaType": media_type,
+            "extension": ext,
+            "attachment": attachment,
+            "_setId": str(set_id),
+            "_coverUrl": full_cover_url,
+        }
+        if extra:
+            row.update(extra)
+        items.append(row)
+
+    add_item("osz", "谱面文件（含视频）" if has_video else "谱面文件", "file", ".osz")
+    if has_video:
+        add_item("osz-novideo", "谱面文件（无视频）", "file", ".osz")
+    add_item("audio", "谱面音乐", "file", ".mp3")
+    if has_video:
+        add_item("video", "谱面背景视频", "file", ".mp4")
+    add_item("bg", "谱面背景原图", "image", ".jpg")
+    add_item("cover", "谱面封面", "image", ".jpg", {"_mediaUrl": full_cover_url})
+    return {
+        "kind": "collection",
+        "id": str(set_id),
+        "title": display_title,
+        "artist": artist or creator,
+        "cover": cover_url,
+        "url": public,
+        "items": items,
+    }
+
+
+def _parse_osu_assets_from_osz(zf):
+    """Parse .osu beatmap metadata inside an .osz archive to find AudioFilename, background image, and video."""
+    audio_name = None
+    bg_name = None
+    video_name = None
+    names = zf.namelist()
+    by_lower = {n.replace("\\", "/").lstrip("/").lower(): n for n in names if not n.endswith("/")}
+    for name in names:
+        if not name.lower().endswith(".osu"):
+            continue
+        try:
+            text = zf.read(name).decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        in_events = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("//"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_events = line.lower() == "[events]"
+                continue
+            if audio_name is None and line.lower().startswith("audiofilename:"):
+                cand = line.split(":", 1)[1].strip().replace("\\", "/").lstrip("/")
+                if cand and cand.lower() in by_lower:
+                    audio_name = by_lower[cand.lower()]
+            if in_events:
+                if bg_name is None and (line.startswith("0,0,") or line.startswith("0, 0,")):
+                    m = re.search(r'"([^"]+)"', line)
+                    if m:
+                        cand = m.group(1).strip().replace("\\", "/").lstrip("/")
+                        if cand.lower() in by_lower:
+                            bg_name = by_lower[cand.lower()]
+                if video_name is None and (line.lower().startswith("video,") or line.startswith("1,")):
+                    m = re.search(r'"([^"]+)"', line)
+                    if m:
+                        cand = m.group(1).strip().replace("\\", "/").lstrip("/")
+                        if cand.lower() in by_lower:
+                            video_name = by_lower[cand.lower()]
+        if audio_name and bg_name and video_name:
+            break
+
+    def largest_by_ext(exts):
+        cands = [zf.getinfo(n) for n in names if not n.endswith("/") and Path(n).suffix.lower() in exts]
+        return max(cands, key=lambda i: i.file_size).filename if cands else None
+
+    if audio_name is None:
+        audio_name = largest_by_ext({".mp3", ".ogg", ".wav", ".flac", ".m4a"})
+    if bg_name is None:
+        bg_name = largest_by_ext({".jpg", ".jpeg", ".png", ".webp"})
+    if video_name is None:
+        video_name = largest_by_ext({".mp4", ".avi", ".flv", ".mkv", ".webm", ".mov"})
+    return audio_name, bg_name, video_name
+
+
+def _download_osu_archive(set_id, no_video, dest_path, proxy, report, transfer, platform_cookies):
+    candidates = []
+    if platform_cookies:
+        official = f"https://osu.ppy.sh/beatmapsets/{set_id}/download" + ("?noVideo=1" if no_video else "")
+        candidates.append((official, platform_cookies))
+    candidates.append((f"https://catboy.best/d/{set_id}" + ("n" if no_video else ""), None))
+    candidates.append((f"https://api.nerinyan.moe/d/{set_id}" + ("?nv=1" if no_video else ""), None))
+
+    saw_login_wall = False
+    for cand_url, cand_cookies in candidates:
+        try:
+            dest_path.unlink(missing_ok=True)
+            _, size = _download_direct_media(
+                cand_url, "osu", dest_path, proxy, report, transfer, cand_cookies, fallback_ext=".osz",
+            )
+            if size < 64:
+                continue
+            with open(dest_path, "rb") as f:
+                magic = f.read(4)
+            if magic == b"PK\x03\x04":
+                return size
+            saw_login_wall = True
+        except EngineError as err:
+            if str(err) == "PlatformLogin":
+                saw_login_wall = True
+        except Exception:
+            continue
+    dest_path.unlink(missing_ok=True)
+    raise EngineError("PlatformLogin" if (saw_login_wall or not platform_cookies) else "PlatformUnavailable")
+
+
+def _extract_osz_entry(zf, member_name, dest_path):
+    info = zf.getinfo(member_name)
+    if info.file_size > 1024 * 1024 * 1024:
+        raise EngineError("PlatformUnavailable")
+    with zf.open(info, "r") as src, open(dest_path, "wb") as dst:
+        shutil.copyfileobj(src, dst, length=256 * 1024)
+    ext = Path(member_name).suffix.lower() or ".bin"
+    if ext == ".jpeg":
+        ext = ".jpg"
+    return ext, dest_path.stat().st_size
+
+
+def _execute_osu_fetch(collection, request, work, proxy, platform_cookies):
+    attachment = request.get("attachment") or "osz"
+    target = next((it for it in collection["items"] if it.get("attachment") == attachment), None)
+    if target is None:
+        raise EngineError("TrackChanged")
+    transfer = transfer_control(request, work, emit)
+    if attachment == "cover":
+        ext, size = _download_direct_media(
+            target["_coverUrl"], "osu", work / "media.track", proxy, emit, transfer, platform_cookies, fallback_ext=".jpg",
+        )
+        return {"file": "media.track", "extension": ext, "bytes": size}
+
+    set_id = target["_setId"]
+    no_video = attachment in ("osz-novideo", "audio", "bg")
+    osz_path = work / "beatmapset.osz"
+    size = _download_osu_archive(set_id, no_video, osz_path, proxy, emit, transfer, platform_cookies)
+    if attachment in ("osz", "osz-novideo"):
+        return {"file": osz_path.name, "extension": ".osz", "bytes": size}
+
+    try:
+        with zipfile.ZipFile(osz_path, "r") as zf:
+            audio_name, bg_name, video_name = _parse_osu_assets_from_osz(zf)
+            if attachment == "audio":
+                if not audio_name:
+                    raise EngineError("NoAudio")
+                ext, out_size = _extract_osz_entry(zf, audio_name, work / "media.track")
+                return {"file": "media.track", "extension": ext, "bytes": out_size}
+            if attachment == "video":
+                if not video_name:
+                    raise EngineError("NoFormat")
+                ext, out_size = _extract_osz_entry(zf, video_name, work / "media.track")
+                return {"file": "media.track", "extension": ext, "bytes": out_size}
+            if attachment == "bg":
+                if bg_name:
+                    ext, out_size = _extract_osz_entry(zf, bg_name, work / "media.track")
+                    return {"file": "media.track", "extension": ext, "bytes": out_size}
+                ext, out_size = _download_direct_media(
+                    target["_coverUrl"], "osu", work / "media.track", proxy, emit, transfer, platform_cookies, fallback_ext=".jpg",
+                )
+                return {"file": "media.track", "extension": ext, "bytes": out_size}
+            raise EngineError("TrackChanged")
+    finally:
+        osz_path.unlink(missing_ok=True)
+
+
 def execute_platform(request, work, proxy):
     platform = request["platform"]
     operation = request.get("op")
     source = platform_url(platform, request.get("url"))
     if operation not in ("inspect", "fetch", "subtitles") or source is None:
         raise EngineError("InvalidLink")
-    audio_only = request.get("mode", "audio" if platform == "soundcloud" else "video") == "audio"
-    opts = {"quiet": True, "no_warnings": True, "logger": QuietLogger(), "noplaylist": True, "extract_flat": "in_playlist",
+    audio_only = request.get("mode", "audio" if platform in AUDIO_ONLY_PLATFORMS else "video") == "audio"
+    platform_cookies = filter_platform_cookies(platform, request.get("platformCookies"))
+    attachment = request.get("attachment")
+    if platform == "osu":
+        if operation == "subtitles":
+            return {"body": []}
+        try:
+            collection = _osu_resolve(source[1], proxy, platform_cookies)
+            if operation == "inspect":
+                return _strip_internal_fields(collection)
+            return _execute_osu_fetch(collection, request, work, proxy, platform_cookies)
+        except Exception as exc:
+            raise EngineError(platform_error(exc)) from None
+    if platform == "pixiv":
+        if operation == "subtitles":
+            return {"body": []}
+        try:
+            collection = _pixiv_resolve(source[1], proxy, platform_cookies)
+            if operation == "inspect":
+                return _strip_internal_fields(collection)
+            return _execute_collection_fetch(collection, "pixiv", request, work, proxy, platform_cookies)
+        except Exception as exc:
+            raise EngineError(platform_error(exc)) from None
+
+    is_direct_attachment = isinstance(attachment, str) and (
+        attachment.startswith(("img-", "live-", "vid-", "p")) or attachment in ("bgm", "ugoira")
+    )
+    is_slideshow_url = (
+        (platform == "douyin" and "/note/" in source[0]) or
+        (platform == "tiktok" and "/photo/" in source[0])
+    )
+    if is_direct_attachment or is_slideshow_url:
+        try:
+            public, url, _ = platform_source(platform, source, proxy)
+            collection = _try_page_collection(platform, url, public, proxy, platform_cookies)
+            if collection is not None:
+                if operation == "inspect":
+                    return _strip_internal_fields(collection)
+                if operation == "fetch":
+                    return _execute_collection_fetch(collection, platform, request, work, proxy, platform_cookies)
+        except Exception as exc:
+            if is_direct_attachment:
+                raise EngineError(platform_error(exc)) from None
+
+    is_collection_url = (
+        (platform == "bandcamp" and "/album/" in source[0]) or
+        (platform == "soundcloud" and "/sets/" in source[0]) or
+        (platform == "instagram" and "/p/" in source[0])
+    )
+    timeout_sec = _request_timeout(request, default=12)
+    retries = _request_retries(request, default=2)
+    prefer_ipv4 = bool(request.get("preferIpv4"))
+    opts = {"quiet": True, "no_warnings": True, "logger": QuietLogger(), "noplaylist": not is_collection_url,
+            "extract_flat": False if is_collection_url else "in_playlist",
             "cachedir": request.get("cacheDir") or os.environ.get("YT_DLP_CACHE_DIR") or False,
-            "socket_timeout": 12, "retries": 2, "extractor_retries": 0, "fragment_retries": 2,
+            "socket_timeout": timeout_sec, "retries": retries, "extractor_retries": 0, "fragment_retries": retries,
             "skip_unavailable_fragments": False, "fixup": "never", "hls_prefer_native": True}
+    if prefer_ipv4:
+        opts["source_address"] = "0.0.0.0"
     if proxy is not None:
         opts["proxy"] = proxy
     if operation == "subtitles":
-        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
+        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=min(timeout_sec, 8), retries=0)
     try:
         with ydl_module.YoutubeDL(opts) as ydl:
+            if platform_cookies:
+                ydl.cookiejar.load(io.StringIO(platform_cookies), ignore_expires=False)
             public, url, _ = platform_source(platform, source, proxy)
-            info = ydl.extract_info(url, download=False)
-            if not isinstance(info, dict) or not info or info.get("_type") in ("playlist", "multi_video"):
+            try:
+                info = ydl.extract_info(url, download=False)
+            except Exception as ydl_exc:
+                # Fallback to page/gallery parser for photo/slideshow posts unsupported by yt-dlp.
+                if operation in ("inspect", "fetch") and platform in ("xiaohongshu", "douyin", "tiktok", "instagram", "reddit"):
+                    collection = _try_page_collection(platform, url, public, proxy, platform_cookies)
+                    if collection is not None:
+                        return _strip_internal_fields(collection) if operation == "inspect" else _execute_collection_fetch(collection, platform, request, work, proxy, platform_cookies)
+                raise ydl_exc
+            if not isinstance(info, dict) or not info:
                 raise EngineError("PlatformUnavailable")
+            if info.get("_type") in ("playlist", "multi_video"):
+                entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+                if not entries:
+                    if operation == "inspect" and platform in ("xiaohongshu", "douyin", "tiktok", "instagram", "reddit"):
+                        collection = _try_page_collection(platform, url, public, proxy, platform_cookies)
+                        if collection is not None:
+                            return _strip_internal_fields(collection)
+                    raise EngineError("PlatformUnavailable")
+                if operation == "inspect":
+                    # Instagram carousels can mix videos and images; prefer full page collection if available.
+                    if platform == "instagram":
+                        page_col = _try_page_collection(platform, url, public, proxy, platform_cookies)
+                        if page_col is not None and len(page_col["items"]) >= len(entries):
+                            return _strip_internal_fields(page_col)
+                    return _playlist_entries_to_collection(info, platform, public, audio_only)
+                # Fetch a specific entry from a multi-entry playlist/carousel
+                entry_idx = 1
+                if isinstance(attachment, str) and attachment.startswith("entry-") and attachment[6:].isdigit():
+                    entry_idx = int(attachment[6:])
+                if not (1 <= entry_idx <= len(entries)):
+                    raise EngineError("TrackChanged")
+                info = entries[entry_idx - 1]
+                if info.get("_type") == "url" and info.get("url"):
+                    info = ydl.extract_info(info["url"], download=False)
+                    if not isinstance(info, dict):
+                        raise EngineError("PlatformUnavailable")
             item = platform_entry(info, platform, public)
             if request.get("id") is not None and request["id"] != item["id"]:
                 raise EngineError("TrackChanged")
@@ -717,6 +2065,10 @@ def execute_platform(request, work, proxy):
                 extra = {"videoVariants": [row for row, _ in videos]} if audio_only else {"audioVariants": [row for row, _ in audio]}
                 return dict(item, variants=[row for row, _ in choices], **extra)
             if not choices:
+                if operation == "inspect" and platform in ("xiaohongshu", "douyin", "tiktok", "instagram", "reddit"):
+                    collection = _try_page_collection(platform, url, public, proxy, platform_cookies)
+                    if collection is not None:
+                        return _strip_internal_fields(collection)
                 if info.get("availability") in ("subscriber_only", "needs_auth", "private", "premium_only"):
                     raise EngineError("PlatformLogin")
                 if any(fmt.get("has_drm") for fmt in formats_of(info)):
@@ -727,14 +2079,30 @@ def execute_platform(request, work, proxy):
         raise EngineError(platform_error(exc)) from None
 
 
+def _request_timeout(request, default=12):
+    raw = request.get("connectTimeout")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(1, min(600, raw))
+    return default
+
+
+def _request_retries(request, default=2):
+    raw = request.get("retryCount")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(0, min(50, raw))
+    return default
+
+
 def execute(request, qjs, work, state=None):
     try:
         proxy = proxy_option(request)
+        prefer_ipv4 = bool(request.get("preferIpv4"))
         if request.get("platform") == "x":
             # The X entry point shares its environment across the lookup and CDN requests.
             transfer = transfer_control(request, work, emit) if request.get("op") == "fetch" else None
-            return xpost.execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit, transfer, proxy=proxy)
-        with xpost.proxy_environment(proxy), open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
+            with xpost.prefer_ipv4_context(prefer_ipv4):
+                return xpost.execute_x(request, work, ydl_module.YoutubeDL, QuietLogger(), emit, transfer, proxy=proxy)
+        with xpost.proxy_environment(proxy), xpost.prefer_ipv4_context(prefer_ipv4), open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
             return execute_request(request, qjs, work, state, proxy)
     except (EngineError, xpost.XError) as error:
         code = public_error(str(error))
@@ -758,16 +2126,21 @@ def execute_request(request, qjs, work, state, proxy):
     audio_only = request.get("mode") == "audio"
     start = max(1, int(request.get("start", 1)))
     cache_dir = request.get("cacheDir") or os.environ.get("YT_DLP_CACHE_DIR") or False
+    timeout_sec = _request_timeout(request, default=12)
+    retries = _request_retries(request, default=2)
+    prefer_ipv4 = bool(request.get("preferIpv4"))
     opts = {"quiet": True, "no_warnings": True, "logger": QuietLogger(), "cachedir": cache_dir,
-            "socket_timeout": 12, "retries": 2, "extractor_retries": 1, "fragment_retries": 2,
+            "socket_timeout": timeout_sec, "retries": retries, "extractor_retries": min(retries, 1), "fragment_retries": retries,
             "skip_unavailable_fragments": False, "fixup": "never", "hls_prefer_native": True,
             "js_runtimes": {"quickjs": {"path": qjs}}, "remote_components": set(),
             "extract_flat": "in_playlist", "playlist_items": f"{start}:{start + PAGE_SIZE}",
             "noplaylist": not listing}
+    if prefer_ipv4:
+        opts["source_address"] = "0.0.0.0"
     if proxy is not None:
         opts["proxy"] = proxy
     if operation == "subtitles":
-        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=8, retries=0)
+        opts.update(writesubtitles=True, writeautomaticsub=True, socket_timeout=min(timeout_sec, 8), retries=0)
     cookies = request.get("cookies")
     cookie_key = hash(cookies) if cookies else None
     if state is not None and state.get("cookie_key") != cookie_key:

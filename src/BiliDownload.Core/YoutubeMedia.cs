@@ -35,10 +35,13 @@ public sealed record YoutubeLink(string? Video, string? Playlist, bool Music = f
 
 public sealed record PlaylistCursor(string Id, int Start, bool Music = false, string? CollectionTitle = null,
     BiliCollectionLink? BiliCollection = null);
-public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Quality, string? Format);
+public record DownloadedTracks(IReadOnlyList<string> Video, string? Audio, int Quality, string? Format,
+    string? DirectFile = null, string? DirectExtension = null, bool IsUgoira = false);
 
 public sealed class YoutubeEngine(Func<string?> executable, string script, Func<string?> cookies,
-    Func<string?>? xCookies = null, Func<Uri, string?>? proxy = null)
+    Func<string?>? xCookies = null, Func<Uri, string?>? proxy = null,
+    Func<BridgePlatform, string?>? platformCookies = null,
+    Func<NetworkSettings>? network = null)
 {
     public async Task<JsonElement> RunAsync(object request, CancellationToken ct, string? work = null,
         Action<double>? progress = null, DownloadTransfer? transfer = null)
@@ -61,6 +64,15 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         {
             payload["url"] = link.RequestUrl;
             payload.Remove("cookies");
+            if (ExternalMediaLink.SupportsLoginSession(link.Platform) &&
+                platformCookies?.Invoke(link.Platform) is { Length: > 0 } extCookies)
+            {
+                payload["platformCookies"] = extCookies;
+            }
+            else
+            {
+                payload.Remove("platformCookies");
+            }
         }
         else payload["cookies"] = x ? xCookies?.Invoke() : cookies();
         if (proxy != null)
@@ -69,6 +81,12 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
                 ? "https://music.youtube.com" : "https://www.youtube.com"));
             var proxyAddress = await Task.Run(() => proxy(target), ct);
             if (proxyAddress != null) payload["proxy"] = proxyAddress;
+        }
+        if (network?.Invoke() is { } net)
+        {
+            if (net.PreferIpv4) payload["preferIpv4"] = true;
+            payload["connectTimeout"] = net.EffectiveConnectTimeoutSeconds;
+            payload["retryCount"] = net.EffectiveRetryCount;
         }
         var rateFile = work != null && transfer != null ? Path.Combine(work, ".bilidownload-rate") : null;
         var limit = transfer?.SpeedLimitKbPerSecond ?? 0;
@@ -198,8 +216,12 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         var label = ExternalMediaLink.Label(platform);
         return code switch
         {
-            "PlatformLogin" => new($"{label} 要求登录或验证，请在原平台确认内容可以公开播放后重试。"),
-            "PlatformRestricted" => new($"{label} 风控暂时限制了请求，请稍后重试。"),
+            "PlatformLogin" => ExternalMediaLink.SupportsLoginSession(platform)
+                ? new($"{label} 要求登录或验证，请到「设置 → 账号与平台会话」登录或导入 {label} 会话后重试。")
+                : new($"{label} 要求登录或验证，请在原平台确认内容可以公开播放后重试。"),
+            "PlatformRestricted" => ExternalMediaLink.SupportsLoginSession(platform)
+                ? new($"{label} 风控暂时限制了请求，建议到「设置 → 账号与平台会话」登录或更新 {label} 会话后重试。")
+                : new($"{label} 风控暂时限制了请求，请稍后重试。"),
             "Network" => new($"无法连接 {label}，请检查网络后重试。"),
             "Storage" => Failure(code),
             "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
@@ -251,6 +273,11 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
             if (ExternalMediaLink.Parse(uri) is { } external)
             {
                 var info = await runBridge(ExternalRequest(external, "inspect", external.AudioOnly), ct);
+                if (info.Str("kind") == "collection" && info.TryGetProperty("items", out var itemsElem) && itemsElem.ValueKind == JsonValueKind.Array)
+                {
+                    results.Add(ExternalCollection(info, itemsElem, external));
+                    continue;
+                }
                 var item = ExternalItem(info, external);
                 results.Add(new(item.Title, [item], item.Id, InitialVariants: external.AudioOnly ? null : Variants(info),
                     InitialAudio: external.AudioOnly ? AudioMedia.YoutubeTracks(info) : null));
@@ -322,6 +349,57 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
             new YoutubeLink(id, null, music).Canonical, 1, id, playlist, music, CollectionTitle: collectionTitle, SourceTags: tags);
     }
 
+    internal static MediaCatalog ExternalCollection(JsonElement root, JsonElement itemsElem, ExternalMediaLink source)
+    {
+        var collectionTitle = root.Str("title") is { Length: > 0 } t ? t : ExternalMediaLink.Label(source.Platform);
+        var rawItems = itemsElem.EnumerateArray().ToArray();
+        var count = rawItems.Length;
+        var list = new List<MediaItem>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var row = rawItems[i];
+            var mediaKind = row.Str("mediaType") is { Length: > 0 } mk ? mk : null;
+            var attachment = row.Str("attachment") is { Length: > 0 } att ? att : null;
+            var ext = row.Str("extension") is { Length: > 0 } e ? e : null;
+            var baseItem = ExternalItem(row, source);
+            var partTitle = row.Str("partTitle");
+            var idx = (int)row.Num("index") is > 0 and var parsedIdx ? parsedIdx : i + 1;
+            var isAudio = mediaKind == "audio" || (mediaKind == null && source.AudioOnly);
+            list.Add(baseItem with
+            {
+                PartTitle = partTitle.Length > 0 ? partTitle : baseItem.PartTitle,
+                Index = idx,
+                PartCount = count,
+                Music = isAudio,
+                CollectionTitle = count > 1 ? collectionTitle : null,
+                ExternalAttachment = attachment,
+                ExternalMediaKind = mediaKind,
+                ExternalExtension = ext,
+            });
+        }
+        if (list.Count == 0) throw YoutubeEngine.ExternalFailure(source.Platform, "PlatformUnavailable");
+        IReadOnlyList<MediaVariant>? initVariants = null;
+        IReadOnlyList<AudioTrack>? initAudio = null;
+        if (list.Count == 1)
+        {
+            var single = list[0];
+            if (single.IsExternalDirectMedia)
+            {
+                initVariants = [];
+            }
+            else if (single.IsExternalAudioItem && rawItems[0].TryGetProperty("variants", out _))
+            {
+                initAudio = AudioMedia.YoutubeTracks(rawItems[0]);
+            }
+            else if (rawItems[0].TryGetProperty("variants", out _))
+            {
+                initVariants = Variants(rawItems[0]);
+            }
+        }
+        return new(collectionTitle, list, list.Count == 1 ? list[0].Id : null,
+            InitialVariants: initVariants, InitialAudio: initAudio);
+    }
+
     internal static MediaItem ExternalItem(JsonElement row, ExternalMediaLink source)
     {
         var id = row.Str("id");
@@ -354,16 +432,17 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
     }
 
     private static object ExternalRequest(ExternalMediaLink link, string op, bool audio = false, string? format = null,
-        int? height = null, bool? mixed = null, string? id = null) => new
+        int? height = null, bool? mixed = null, string? id = null, string? attachment = null) => new
     {
-        platform = link.WirePlatform, url = link.RequestUrl, id, op, mode = audio ? "audio" : "video", format, height, mixed
+        platform = link.WirePlatform, url = link.RequestUrl, id, op, mode = audio ? "audio" : "video", format, height, mixed, attachment
     };
 
     private static object ExternalRequest(MediaItem item, string op, bool audio = false, string? format = null,
         int? height = null, bool? mixed = null)
     {
         var link = ExternalSource(item);
-        return ExternalRequest(link, op, audio, format, height, mixed, ExternalId(item, link));
+        return ExternalRequest(link, op, audio, format, height, mixed,
+            item.ExternalAttachment != null ? null : ExternalId(item, link), item.ExternalAttachment);
     }
 
     private Task<JsonElement> Inspect(string id, CancellationToken ct, bool music, bool? audio = null) =>
@@ -388,7 +467,7 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
             v.Num("bytes") is > 0 and var bytes ? bytes : null, v.Str("format"))).ToArray();
     public async Task<IReadOnlyList<MediaVariant>> GetVariantsAsync(MediaItem item, CancellationToken ct = default) =>
         item.Netease != null ? NeteaseQuality.Variants(item) :
-        item.ExternalPlatform == BridgePlatform.SoundCloud ? [] :
+        item.IsExternalDirectMedia || item.IsExternalAudioItem || item.ExternalAttachment is not null && !item.ExternalAttachment.StartsWith("entry-", StringComparison.Ordinal) ? [] :
         item.ExternalPlatform != null ? Variants(await runBridge(ExternalRequest(item, "inspect"), ct)) :
         item.X is {} x ? x.Variants ?? [] : item.YoutubeId != null ? Variants(await Inspect(item.YoutubeId, ct, item.Music, audio: false)) : await bili.GetVariantsAsync(item, ct);
     public Task<DownloadPlan> GetPlanAsync(MediaItem item, int quality, CancellationToken ct = default) =>
@@ -438,6 +517,14 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
         DownloadTransfer? transfer = null)
     {
         var external = task.Item.ExternalPlatform != null;
+        if (task.Item.IsExternalDirectMedia)
+        {
+            var directResult = await runBridge(ExternalRequest(task.Item, "fetch"), ct, work, progress, transfer);
+            var file = directResult.Str("file");
+            var ext = directResult.Str("extension", task.Item.ExternalExtension ?? ".jpg");
+            var isUgoira = directResult.TryGetProperty("ugoira", out var u) && u.ValueKind == JsonValueKind.True;
+            return new([], null, 0, task.Item.ExternalAttachment, Path.Combine(work, file), ext, isUgoira);
+        }
         if (task.AudioOutput is { } audio)
         {
             var request = external ? ExternalRequest(task.Item, "fetch", true, audio.Track.Id, mixed: audio.Track.Mixed) :
@@ -448,6 +535,14 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
         var videoRequest = external ? ExternalRequest(task.Item, "fetch", format: task.FormatId, height: task.Quality) :
             new { op = "fetch", id = task.Item.YoutubeId, music = task.Item.Music, height = task.Quality, format = task.FormatId };
         var result = await runBridge(videoRequest, ct, work, progress, transfer);
+        if (result.TryGetProperty("file", out var directFileProp) && directFileProp.GetString() is { Length: > 0 } directName)
+        {
+            var ext = result.Str("extension", task.Item.ExternalExtension ?? ".mp4");
+            if (result.TryGetProperty("audio", out var audioBool) && audioBool.ValueKind == JsonValueKind.True && directName == "audio.track")
+                return new([Path.Combine(work, directName)], null, 0, result.Str("format"), Path.Combine(work, directName), ext);
+            if (directName == "media.track")
+                return new([], null, 0, result.Str("format"), Path.Combine(work, directName), ext);
+        }
         return new([Path.Combine(work, "video.track")], result.GetProperty("audio").GetBoolean() ? Path.Combine(work, "audio.track") : null,
             (int)result.Num("height"), result.Str("format"));
     }

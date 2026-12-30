@@ -39,7 +39,7 @@ class PlatformTests(unittest.TestCase):
             ("soundcloud", "https://soundcloud.com.example/performer/track"),
             ("soundcloud", "https://alice:private@soundcloud.com/performer/track"),
             ("soundcloud", "https://soundcloud.com:8080/performer/track"),
-            ("soundcloud", "https://soundcloud.com/performer/sets/album"),
+            ("soundcloud", "https://soundcloud.com/only-performer"),
             ("douyin", "https://v.douyin.com/share/other"),
             ("douyin", "https://www.douyin.com/video/invalid"),
             ("douyin", "https://douyin.com\\@www.douyin.com/video/" + DOUYIN_ID),
@@ -194,3 +194,218 @@ class PlatformTests(unittest.TestCase):
         result = self.call("douyin", "https://v.douyin.com/Short403")
         self.assertEqual(result["url"], f"https://www.douyin.com/video/{DOUYIN_ID}")
         self.assertEqual([call.args[0].get_method() for call in self.open.call_args_list], ["HEAD", "GET"])
+
+    def test_platform_cookies_are_domain_scoped_and_loaded_only_for_matching_site(self):
+        mixed_cookies = "\n".join([
+            "# Netscape HTTP Cookie File",
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tforeign-yt",
+            ".douyin.com\tTRUE\t/\tTRUE\t0\tsessionid\tdy-secret",
+            ".xiaohongshu.com\tTRUE\t/\tTRUE\t0\tweb_session\txhs-secret",
+            ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tig-secret",
+        ])
+        self.client.extract_info.return_value = dict(id=DOUYIN_ID, title="Video", formats=[stream("play")])
+        self.call("douyin", f"https://www.douyin.com/video/{DOUYIN_ID}", platformCookies=mixed_cookies)
+        self.client.cookiejar.load.assert_called_once()
+        loaded = self.client.cookiejar.load.call_args.args[0].getvalue()
+        self.assertIn("dy-secret", loaded)
+        self.assertNotIn("foreign-yt", loaded)
+        self.assertNotIn("xhs-secret", loaded)
+        self.assertNotIn("ig-secret", loaded)
+
+        # Non-cookie platforms ignore platformCookies completely.
+        self.client.cookiejar.load.reset_mock()
+        self.client.extract_info.return_value = dict(id="sm9", title="Nico", formats=[stream("h264")])
+        self.call("niconico", "https://www.nicovideo.jp/watch/sm9", platformCookies=mixed_cookies)
+        self.client.cookiejar.load.assert_not_called()
+
+    def test_external_platforms_accept_hevc_fallback_and_prefer_avc(self):
+        avc = stream("avc720", vcodec="avc1.64001f", height=720, width=1280)
+        hevc_720 = stream("hevc720", vcodec="hvc1.1.6.L93", height=720, width=1280)
+        hevc_1080 = stream("hevc1080", vcodec="hev1.1.6.L120", height=1080, width=1920)
+        self.client.extract_info.return_value = dict(
+            id="7359099606373231907", title="TikTok", formats=[hevc_720, avc, hevc_1080])
+        result = self.call("tiktok", "https://www.tiktok.com/@creator/video/7359099606373231907")
+        self.assertEqual([(v["height"], v["format"]) for v in result["variants"]], [(720, "avc720"), (1080, "hevc1080")])
+
+    def test_bandcamp_defaults_to_audio_only(self):
+        audio = stream("mp3-128", vcodec="none", acodec="mp3", ext="mp3", abr=128)
+        self.client.extract_info.return_value = dict(
+            id="123456", title="Sweden", artist="C418", album="Minecraft",
+            thumbnail="https://f4.bcbits.com/img/a123456_10.jpg?tracking=1",
+            formats=[audio], duration=215)
+        result = self.call("bandcamp", "https://c418.bandcamp.com/track/sweden")
+        self.assertEqual(result["cover"], "https://f4.bcbits.com/img/a123456_10.jpg")
+        self.assertEqual(result["videoVariants"], [])
+        self.assertEqual(result["variants"][0]["format"], "mp3-128")
+
+    def test_pixiv_multi_page_and_ugoira_concat(self):
+        import io, json, zipfile
+        illust_json = json.dumps({
+            "error": False,
+            "body": {
+                "illustTitle": "Ark Artwork",
+                "userName": "ArtistA",
+                "illustType": 0,
+                "urls": {"regular": "https://i.pximg.net/img-master/img/1_p0.jpg"},
+            },
+        }).encode("utf-8")
+        pages_json = json.dumps({
+            "error": False,
+            "body": [
+                {"urls": {"original": "https://i.pximg.net/img-original/img/1_p0.png", "regular": "https://i.pximg.net/img-master/img/1_p0.jpg"}},
+                {"urls": {"original": "https://i.pximg.net/img-original/img/1_p1.jpg", "regular": "https://i.pximg.net/img-master/img/1_p1.jpg"}},
+            ],
+        }).encode("utf-8")
+        with patch.object(bridge, "_platform_http_bytes", side_effect=[illust_json, pages_json]):
+            res = self.call("pixiv", "https://www.pixiv.net/artworks/123456")
+        self.assertEqual(res["kind"], "collection")
+        self.assertEqual(len(res["items"]), 2)
+        self.assertEqual([(i["attachment"], i["mediaType"], i["extension"]) for i in res["items"]],
+                         [("p1", "image", ".png"), ("p2", "image", ".jpg")])
+
+        # Verify Ugoira ZIP extraction builds exact per-frame concat script and blocks path traversal.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            zpath = work / "ugoira.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("000000.jpg", b"\xff\xd8\xff\xe0frame0")
+                zf.writestr("000001.jpg", b"\xff\xd8\xff\xe0frame1")
+                zf.writestr("../escape.jpg", b"evil")
+            frames = [{"file": "000000.jpg", "delay": 40}, {"file": "000001.jpg", "delay": 80}]
+            concat = bridge._extract_ugoira_concat(zpath, frames, work)
+            text = concat.read_text(encoding="utf-8")
+            self.assertIn("file 'ugoira_frames/000000.jpg'", text)
+            self.assertIn("duration 0.0400", text)
+            self.assertIn("duration 0.0800", text)
+            self.assertFalse((work / "escape.jpg").exists())
+
+    def test_bandcamp_album_expands_all_tracks_into_collection(self):
+        track1 = dict(id="101", title="Key", track="Key", artist="C418", album="Alpha",
+                      webpage_url="https://c418.bandcamp.com/track/key",
+                      thumbnail="https://f4.bcbits.com/img/a1.jpg",
+                      formats=[stream("mp3-128", vcodec="none", acodec="mp3", ext="mp3", abr=128)])
+        track2 = dict(id="102", title="Sweden", track="Sweden", artist="C418", album="Alpha",
+                      webpage_url="https://c418.bandcamp.com/track/sweden",
+                      thumbnail="https://f4.bcbits.com/img/a1.jpg",
+                      formats=[stream("mp3-128", vcodec="none", acodec="mp3", ext="mp3", abr=128)])
+        self.client.extract_info.return_value = dict(
+            _type="playlist", id="alpha", title="Alpha", artist="C418",
+            thumbnail="https://f4.bcbits.com/img/a1.jpg", entries=[track1, track2])
+        res = self.call("bandcamp", "https://c418.bandcamp.com/album/alpha")
+        self.assertEqual(res["kind"], "collection")
+        self.assertEqual([i["title"] for i in res["items"]], ["Key", "Sweden"])
+        self.assertTrue(all(i["mediaType"] == "audio" for i in res["items"]))
+
+    def test_xiaohongshu_image_note_falls_back_to_page_gallery_parser(self):
+        import json
+        self.client.extract_info.side_effect = Exception("No video formats found")
+        state = {"note": {"noteDetailMap": {XHS_ID: {"note": {
+            "title": "旅行图集",
+            "user": {"nickname": "博主"},
+            "imageList": [
+                {"urlDefault": "https://sns-webpic-qc.xhscdn.com/a.jpg", "livePhoto": True,
+                 "stream": {"h264": [{"masterUrl": "https://sns-video-bd.xhscdn.com/live1.mp4"}]}},
+                {"urlDefault": "https://sns-webpic-qc.xhscdn.com/b.png"},
+            ],
+        }}}}}
+        html_bytes = f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>".encode("utf-8")
+        with patch.object(bridge, "_platform_http_bytes", return_value=html_bytes):
+            res = self.call("xiaohongshu", f"https://www.xiaohongshu.com/explore/{XHS_ID}")
+        self.assertEqual(res["kind"], "collection")
+        self.assertEqual([(i["attachment"], i["mediaType"]) for i in res["items"]],
+                         [("img-1", "image"), ("live-1", "video"), ("img-2", "image")])
+
+    def test_osu_resolve_and_fetch_extracts_all_beatmapset_assets(self):
+        import io
+        import json
+        import tempfile
+        import zipfile
+
+        payload = {
+            "id": 1234567,
+            "artist": "Camellia",
+            "title": "GHOST",
+            "creator": "Dank",
+            "video": True,
+            "covers": {"cover@2x": "https://assets.ppy.sh/beatmaps/1234567/covers/cover@2x.jpg"},
+        }
+        html_bytes = (
+            '<script id="json-beatmapset" type="application/json">'
+            + json.dumps(payload)
+            + "</script>"
+        ).encode("utf-8")
+        with patch.object(bridge, "_platform_http_bytes", return_value=html_bytes):
+            res = self.call("osu", "https://osu.ppy.sh/beatmapsets/1234567#osu/2567890")
+        self.assertEqual(res["kind"], "collection")
+        self.assertEqual(res["id"], "1234567")
+        attachments = [(i["attachment"], i["mediaType"], i["extension"]) for i in res["items"]]
+        self.assertEqual(
+            attachments,
+            [
+                ("osz", "file", ".osz"),
+                ("osz-novideo", "file", ".osz"),
+                ("audio", "file", ".mp3"),
+                ("video", "file", ".mp4"),
+                ("bg", "image", ".jpg"),
+                ("cover", "image", ".jpg"),
+            ],
+        )
+
+        # Build a synthetic .osz archive containing .osu metadata + audio + video + background
+        osu_text = (
+            "osu file format v14\n"
+            "[General]\nAudioFilename: song.ogg\n"
+            "[Events]\n"
+            '0,0,"bg_art.png",0,0\n'
+            'Video,0,"story_mv.mp4"\n'
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Camellia - GHOST (Dank) [Insane].osu", osu_text)
+            zf.writestr("song.ogg", b"OggS" + b"\x00" * 64)
+            zf.writestr("story_mv.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+            zf.writestr("bg_art.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        osz_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            osz_file = tmp_path / "sample.osz"
+            osz_file.write_bytes(osz_bytes)
+            with zipfile.ZipFile(osz_file, "r") as zf:
+                audio_name, bg_name, video_name = bridge._parse_osu_assets_from_osz(zf)
+            self.assertEqual(audio_name, "song.ogg")
+            self.assertEqual(bg_name, "bg_art.png")
+            self.assertEqual(video_name, "story_mv.mp4")
+
+            def fake_download(set_id, no_video, dest_path, proxy, report, transfer, platform_cookies):
+                dest_path.write_bytes(osz_bytes)
+                return len(osz_bytes)
+
+            with patch.object(bridge, "_platform_http_bytes", return_value=html_bytes), \
+                    patch.object(bridge, "_download_osu_archive", side_effect=fake_download):
+                audio_res = bridge.execute(
+                    {"op": "fetch", "platform": "osu", "url": "https://osu.ppy.sh/beatmapsets/1234567", "attachment": "audio"},
+                    "",
+                    tmp_path,
+                )
+                self.assertEqual(audio_res["extension"], ".ogg")
+                self.assertTrue((tmp_path / audio_res["file"]).read_bytes().startswith(b"OggS"))
+
+                video_res = bridge.execute(
+                    {"op": "fetch", "platform": "osu", "url": "https://osu.ppy.sh/beatmapsets/1234567", "attachment": "video"},
+                    "",
+                    tmp_path,
+                )
+                self.assertEqual(video_res["extension"], ".mp4")
+                self.assertIn(b"ftyp", (tmp_path / video_res["file"]).read_bytes())
+
+                bg_res = bridge.execute(
+                    {"op": "fetch", "platform": "osu", "url": "https://osu.ppy.sh/beatmapsets/1234567", "attachment": "bg"},
+                    "",
+                    tmp_path,
+                )
+                self.assertEqual(bg_res["extension"], ".png")
+                self.assertTrue((tmp_path / bg_res["file"]).read_bytes().startswith(b"\x89PNG"))
+
+        for site in ("osu", "niconico", "facebook", "tiktok", "twitch"):
+            self.assertIn(site, bridge.PLATFORM_COOKIE_DOMAINS)

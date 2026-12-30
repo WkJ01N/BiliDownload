@@ -21,7 +21,7 @@ public sealed partial class HomePage
         var format = new MediaVariant(720, "720p", 720, "H.264", 2304, "fixture");
         resolvedItems =
         [
-            new("x:smoke-gif", "已选动图 · 用长标题验证窄窗口换行", "", cover, MediaKind.Video, 0, "", 0, 0, 1, source,
+            new("x:smoke-gif", "已选动图，用长标题验证窄窗口换行", "", cover, MediaKind.Video, 0, "", 0, 0, 1, source,
                 X: new("123", "fixture", "gif", "gif", ".mp4", Bytes: 2304, Variants: [format], Text: SmokePostText)),
             new("x:smoke-audio", "可选视频音轨", "", cover, MediaKind.Video, 0, "", 0, 0, 2, source,
                 X: new("123", "fixture", "audio", "video", ".mp4", Variants: [format], HasAudio: true)),

@@ -17,8 +17,11 @@ import java.io.IOException
 import java.io.OutputStream
 
 /** Copy with bounded memory and allow cancellation between large I/O requests. */
-internal suspend fun copyMediaFile(file: File, output: OutputStream) {
+internal suspend fun copyMediaFile(file: File, output: OutputStream, onProgress: ((Float) -> Unit)? = null) {
     val coroutine = currentCoroutineContext()
+    val total = file.length()
+    var copied = 0L
+    var lastReportNs = 0L
     file.inputStream().use { input ->
         val buffer = ByteArray(512 * 1024)
         while (true) {
@@ -26,8 +29,17 @@ internal suspend fun copyMediaFile(file: File, output: OutputStream) {
             val size = input.read(buffer)
             if (size < 0) break
             output.write(buffer, 0, size)
+            copied += size
+            if (onProgress != null && total > 0L) {
+                val nowNs = System.nanoTime()
+                if (nowNs - lastReportNs >= 80_000_000L || copied >= total) {
+                    lastReportNs = nowNs
+                    onProgress((copied.toDouble() / total).toFloat().coerceIn(0f, 1f))
+                }
+            }
         }
     }
+    if (onProgress != null) onProgress(1f)
 }
 
 internal const val MKV_VIDEO_MIME = "video/x-matroska"
@@ -73,6 +85,7 @@ internal class MediaPublisher(private val context: Context) {
     suspend fun publish(file: File, requested: String, mime: String, destination: XDestination?, x: XContent?,
                         tree: String? = if (destination != null) destination.tree else selectedTree(),
                         sidecars: List<MediaSidecar> = emptyList(), collectionDirectory: String? = null,
+                        onProgress: ((Float) -> Unit)? = null,
                         onSaved: (Uri) -> Unit = {}): Uri {
         val (target, slot, sidecarKeys) = synchronized(reservations) {
             // MediaStore restricts placing arbitrary document sidecars beside media in Movies/Music.
@@ -96,7 +109,7 @@ internal class MediaPublisher(private val context: Context) {
         }
         try {
             val uri = write(slot) { uri ->
-                resolver.openOutputStream(uri, "w")?.use { copyMediaFile(file, it) }
+                resolver.openOutputStream(uri, "w")?.use { copyMediaFile(file, it, onProgress) }
                     ?: throw IOException("无法写入目录")
             }
             // The main URI is now permanent. Record it outside write's rollback boundary

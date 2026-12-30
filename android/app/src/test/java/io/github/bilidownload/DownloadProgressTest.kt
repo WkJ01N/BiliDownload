@@ -95,4 +95,68 @@ class DownloadProgressTest {
             assertEquals(3, emitted.size)
         }
     }
+
+    @Test fun compositeDashProgressWeightsVideoAndNeverJumpsBackwards() {
+        // Video probing, small 5 MB audio already done -> ~4.8% with 105 MB estimate, ~8.3% without estimate (never 50%).
+        val withEst = computeCompositeDownloadProgress(
+            received = longArrayOf(0L, 5_000_000L),
+            total = longArrayOf(0L, 5_000_000L),
+            fraction = floatArrayOf(0f, 1f),
+            videoPartCount = 1,
+            estimatedTotalBytes = 105_000_000L,
+        )
+        assertEquals(5f / 105f, withEst, 0.005f)
+
+        val noEst = computeCompositeDownloadProgress(
+            received = longArrayOf(0L, 5_000_000L),
+            total = longArrayOf(0L, 5_000_000L),
+            fraction = floatArrayOf(0f, 1f),
+            videoPartCount = 1,
+            estimatedTotalBytes = null,
+        )
+        assertEquals(1f / 12f, noEst, 0.005f)
+
+        // Monotonicity when real video total exceeds an underestimate.
+        val p1 = computeCompositeDownloadProgress(
+            received = longArrayOf(0L, 5_000_000L),
+            total = longArrayOf(0L, 5_000_000L),
+            fraction = floatArrayOf(0f, 1f),
+            videoPartCount = 1,
+            estimatedTotalBytes = 50_000_000L,
+            previousProgress = 0f,
+        )
+        val p2 = computeCompositeDownloadProgress(
+            received = longArrayOf(0L, 5_000_000L),
+            total = longArrayOf(100_000_000L, 5_000_000L),
+            fraction = floatArrayOf(0f, 1f),
+            videoPartCount = 1,
+            estimatedTotalBytes = 50_000_000L,
+            previousProgress = p1,
+        )
+        assertEquals(p1, p2, 0.0001f)
+
+        val p3 = computeCompositeDownloadProgress(
+            received = longArrayOf(50_000_000L, 5_000_000L),
+            total = longArrayOf(100_000_000L, 5_000_000L),
+            fraction = floatArrayOf(0.5f, 1f),
+            videoPartCount = 1,
+            estimatedTotalBytes = 50_000_000L,
+            previousProgress = p2,
+        )
+        assertEquals(55f / 105f, p3, 0.001f)
+    }
+
+    @Test fun ffmpegProgressParserTracksDurationOutTimeAndProgressEnd() {
+        val values = mutableListOf<Float>()
+        val parser = FfmpegProgressParser { values += it }
+        parser.onLine("  Duration: 00:02:00.00, start: 0.000000, bitrate: 1000 kb/s")
+        parser.onLine("out_time_us=N/A")
+        parser.onLine("out_time_us=30000000")
+        parser.onLine("out_time_us=15000000")
+        parser.onLine("out_time=00:01:00.000000")
+        parser.onLine("progress=end")
+        parser.onLine("progress=end")
+        assertEquals(listOf(0.25f, 0.5f, 1.0f), values)
+        assertEquals(25 * 3600.0 + 30 * 60.0 + 10.5, requireNotNull(FfmpegProgressParser.parseClockSeconds("25:30:10.50")), 0.001)
+    }
 }

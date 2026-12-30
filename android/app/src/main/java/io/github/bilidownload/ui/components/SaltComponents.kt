@@ -63,9 +63,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
@@ -92,10 +94,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
@@ -464,8 +470,16 @@ private fun SaltSurfaceButton(
         pressedAlpha = pressedAlpha,
         highlightAlpha = highlightAlpha,
     )
-    val containerColor = if (enabled) colors.containerColor else colors.disabledContainerColor
-    val contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
+    val containerColor by animateColorAsState(
+        targetValue = if (enabled) colors.containerColor else colors.disabledContainerColor,
+        animationSpec = tween(150),
+        label = "saltBtnContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) colors.contentColor else colors.disabledContentColor,
+        animationSpec = tween(150),
+        label = "saltBtnContent",
+    )
     val haptics = LocalAppHaptics.current
     Surface(
         onClick = {
@@ -486,6 +500,7 @@ private fun SaltSurfaceButton(
             Row(
                 modifier = Modifier
                     .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f))
                     .drawBehind {
                         val a = press.highlightAlpha()
                         if (a > 0.001f) {
@@ -498,6 +513,24 @@ private fun SaltSurfaceButton(
                 content = content,
             )
         }
+    }
+}
+
+@Composable
+fun SaltAnimatedButtonText(
+    text: String,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+) {
+    AnimatedContent(
+        targetState = text,
+        transitionSpec = {
+            (fadeIn(tween(150)) + scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f)))
+                .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.90f, animationSpec = tween(100)))
+        },
+        label = "saltAnimatedButtonText",
+    ) { label ->
+        Text(text = label, modifier = modifier, maxLines = maxLines)
     }
 }
 
@@ -1180,12 +1213,14 @@ fun SaltLeadingIconBox(
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     containerColor: Color = saltColors().subCard,
+    borderColor: Color? = null,
 ) {
     Box(
         modifier = modifier
             .size(36.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(containerColor),
+            .background(containerColor)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, RoundedCornerShape(10.dp)) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -1204,6 +1239,9 @@ fun SaltItemRow(
     subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconContainerColor: Color = saltColors().subCard,
+    iconBorderColor: Color? = null,
 ) {
     val rowModifier = Modifier
         .fillMaxWidth()
@@ -1215,7 +1253,12 @@ fun SaltItemRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SaltLeadingIconBox(iconRes = iconRes)
+        SaltLeadingIconBox(
+            iconRes = iconRes,
+            tint = iconTint,
+            containerColor = iconContainerColor,
+            borderColor = iconBorderColor,
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (!subtitle.isNullOrBlank()) {
@@ -1426,19 +1469,84 @@ internal object PlatformBrandPalette {
                 foreground = if (isDark) Color(0xFFFF5263) else Color(0xFFC20C0C),
             )
             key.contains("soundcloud") -> PlatformBrandColors(
-                background = Color(0xFFFF5500).copy(alpha = if (isDark) 0.22f else 0.14f),
-                foreground = if (isDark) Color(0xFFFF7A33) else Color(0xFFD44500),
+                background = Color(0xFFFF7A00).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFFFFA040) else Color(0xFFC25900),
             )
             key.contains("抖音") || key.contains("douyin") -> PlatformBrandColors(
                 background = if (isDark) Color(0xFF12131C) else Color(0xFF161823),
                 foreground = Color.White,
                 gradientBorderColors = DouyinGradient,
             )
+            key.contains("tiktok") -> PlatformBrandColors(
+                background = Color(0xFF00BFA5).copy(alpha = if (isDark) 0.20f else 0.13f),
+                foreground = if (isDark) Color(0xFF5CF6F0) else Color(0xFF007A70),
+            )
             key.contains("小红书") || key.contains("xiaohongshu") -> PlatformBrandColors(
                 background = Color(0xFFFF2442).copy(alpha = if (isDark) 0.22f else 0.13f),
                 foreground = if (isDark) Color(0xFFFF5C72) else Color(0xFFD91B36),
             )
+            key.contains("instagram") -> PlatformBrandColors(
+                background = Color(0xFFD62976).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFFF472B6) else Color(0xFFB81D64),
+            )
+            key.contains("pixiv") -> PlatformBrandColors(
+                background = Color(0xFF0096FA).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFF47B5FF) else Color(0xFF006EC7),
+            )
+            key.contains("twitch") -> PlatformBrandColors(
+                background = Color(0xFF9146FF).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFFB78BFA) else Color(0xFF6E28D9),
+            )
+            key.contains("niconico") -> PlatformBrandColors(
+                background = Color(0xFF71717A).copy(alpha = if (isDark) 0.20f else 0.13f),
+                foreground = if (isDark) Color(0xFFE4E4E7) else Color(0xFF27272A),
+            )
+            key.contains("reddit") -> PlatformBrandColors(
+                background = Color(0xFFFF4500).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFFFF7849) else Color(0xFFCC3700),
+            )
+            key.contains("vimeo") -> PlatformBrandColors(
+                background = Color(0xFF1AB7EA).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFF54D1F7) else Color(0xFF027CA5),
+            )
+            key.contains("facebook") -> PlatformBrandColors(
+                background = Color(0xFF1877F2).copy(alpha = if (isDark) 0.22f else 0.13f),
+                foreground = if (isDark) Color(0xFF60A5FA) else Color(0xFF125BC4),
+            )
+            key.contains("bandcamp") -> PlatformBrandColors(
+                background = Color(0xFF1DA0C3).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFF4CC3E0) else Color(0xFF0F728C),
+            )
+            key.contains("osu") -> PlatformBrandColors(
+                background = Color(0xFFFF66AA).copy(alpha = if (isDark) 0.22f else 0.14f),
+                foreground = if (isDark) Color(0xFFFF8CC2) else Color(0xFFC72C76),
+            )
             else -> PlatformBrandColors(background = fallbackBg, foreground = fallbackFg)
+        }
+    }
+
+    @DrawableRes
+    fun iconRes(label: String): Int? {
+        val key = label.trim().lowercase()
+        return when {
+            key.startsWith("bilibili") || key.contains("b 站") || key.contains("b站") -> R.drawable.ic_brand_bilibili
+            key.startsWith("yt music") || key.contains("youtube") || key == "yt" -> R.drawable.ic_brand_youtube
+            key == "x" || key.startsWith("x（") || key.startsWith("x(") || key.contains("twitter") -> R.drawable.ic_brand_x
+            key.contains("网易云") || key.contains("netease") -> R.drawable.ic_brand_netease
+            key.contains("soundcloud") || key == "sc" -> R.drawable.ic_brand_soundcloud
+            key.contains("抖音") || key.contains("douyin") -> R.drawable.ic_brand_douyin
+            key.contains("小红书") || key.contains("xiaohongshu") -> R.drawable.ic_brand_xiaohongshu
+            key.contains("tiktok") -> R.drawable.ic_brand_tiktok
+            key.contains("instagram") -> R.drawable.ic_brand_instagram
+            key.contains("twitch") -> R.drawable.ic_brand_twitch
+            key.contains("niconico") -> R.drawable.ic_brand_niconico
+            key.contains("reddit") -> R.drawable.ic_brand_reddit
+            key.contains("vimeo") -> R.drawable.ic_brand_vimeo
+            key.contains("facebook") -> R.drawable.ic_brand_facebook
+            key.contains("bandcamp") -> R.drawable.ic_brand_bandcamp
+            key.contains("pixiv") -> R.drawable.ic_brand_pixiv
+            key.contains("osu") -> R.drawable.ic_brand_osu
+            else -> null
         }
     }
 }
@@ -1535,16 +1643,27 @@ fun SaltDualStageProgressBar(
     )
     val latestProgressProvider by rememberUpdatedState(progressProvider)
     val animatedProgress = remember { Animatable(progressProvider().coerceIn(0f, 1f)) }
+    var lastStage by remember { mutableStateOf(isSecondStage) }
     LaunchedEffect(isSecondStage) {
+        if (isSecondStage != lastStage) {
+            lastStage = isSecondStage
+            if (isSecondStage) {
+                animatedProgress.snapTo(0f)
+            }
+        }
         snapshotFlow { latestProgressProvider().coerceIn(0f, 1f) }.collectLatest { target ->
             val current = animatedProgress.value
-            if (target < current - 0.15f) {
-                animatedProgress.snapTo(target)
-            } else if (kotlin.math.abs(target - current) > 0.001f) {
-                animatedProgress.animateTo(
-                    targetValue = target,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                )
+            val delta = target - current
+            when {
+                delta < -0.15f -> animatedProgress.snapTo(target)
+                kotlin.math.abs(delta) <= 0.001f -> Unit
+                else -> {
+                    val durationMs = (kotlin.math.abs(delta) * 1400f).toInt().coerceIn(75, 160)
+                    animatedProgress.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(durationMillis = durationMs, easing = LinearEasing),
+                    )
+                }
             }
         }
     }
@@ -1632,11 +1751,103 @@ fun SaltDualStageProgressBar(
     )
 }
 
+internal class FocusedTextFieldTracker {
+    var boundsInRoot: Rect? = null
+}
+
+internal val LocalFocusedTextFieldTracker = compositionLocalOf<FocusedTextFieldTracker?> { null }
+
+@Composable
+fun Modifier.saltTrackFocusedInput(): Modifier {
+    val tracker = LocalFocusedTextFieldTracker.current ?: return this
+    var isFocused by remember { mutableStateOf(false) }
+    var lastBounds by remember { mutableStateOf<Rect?>(null) }
+    DisposableEffect(tracker) {
+        onDispose {
+            if (isFocused && tracker.boundsInRoot == lastBounds) {
+                tracker.boundsInRoot = null
+            }
+        }
+    }
+    return this
+        .onGloballyPositioned { coords ->
+            val bounds = coords.boundsInRoot()
+            lastBounds = bounds
+            if (isFocused) tracker.boundsInRoot = bounds
+        }
+        .onFocusChanged { state ->
+            isFocused = state.isFocused
+            if (state.isFocused) {
+                tracker.boundsInRoot = lastBounds
+            } else if (tracker.boundsInRoot == lastBounds) {
+                tracker.boundsInRoot = null
+            }
+        }
+}
+
+@Composable
+fun SaltTapOutsideToClearFocus(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val tracker = remember { FocusedTextFieldTracker() }
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    CompositionLocalProvider(LocalFocusedTextFieldTracker provides tracker) {
+        Box(
+            modifier = modifier
+                .onGloballyPositioned { coords ->
+                    rootOffset = coords.positionInRoot()
+                }
+                .pointerInput(focusManager, tracker) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val activeBounds = tracker.boundsInRoot ?: return@awaitEachGesture
+                        val rootPoint = rootOffset + down.position
+                        if (!activeBounds.contains(rootPoint)) {
+                            focusManager.clearFocus(force = false)
+                            keyboardController?.hide()
+                        }
+                    }
+                },
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun Modifier.clearFocusOnOutsideTap(
+    focusManager: FocusManager,
+    excludeBoundsInRoot: () -> Rect? = { null },
+): Modifier {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val latestExclude by rememberUpdatedState(excludeBoundsInRoot)
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    return this
+        .onGloballyPositioned { coords ->
+            rootOffset = coords.positionInRoot()
+        }
+        .pointerInput(focusManager) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val rootPoint = rootOffset + down.position
+                val excluded = latestExclude()
+                if (excluded == null || !excluded.contains(rootPoint)) {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                }
+            }
+        }
+}
+
 @Composable
 fun SaltPlatformChip(
     name: String,
     active: Boolean,
     badge: String? = null,
+    showDot: Boolean = true,
+    @DrawableRes iconRes: Int? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val salt = saltColors()
@@ -1681,7 +1892,14 @@ fun SaltPlatformChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (active) {
+        if (iconRes != null) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = fg,
+            )
+        } else if (active && showDot) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
@@ -1719,6 +1937,8 @@ fun SaltTextField(
     singleLine: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var fieldBounds by remember { mutableStateOf<Rect?>(null) }
+    val tracker = LocalFocusedTextFieldTracker.current
     val colors = MaterialTheme.colorScheme
     val salt = saltColors()
     val borderColor by animateColorAsState(
@@ -1726,6 +1946,13 @@ fun SaltTextField(
         animationSpec = tween(150),
         label = "fieldBorder",
     )
+    DisposableEffect(tracker) {
+        onDispose {
+            if (tracker != null && fieldBounds != null && tracker.boundsInRoot == fieldBounds) {
+                tracker.boundsInRoot = null
+            }
+        }
+    }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!label.isNullOrBlank()) {
@@ -1738,6 +1965,11 @@ fun SaltTextField(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    val rect = coords.boundsInRoot()
+                    fieldBounds = rect
+                    if (focused) tracker?.boundsInRoot = rect
+                }
                 .clip(RoundedCornerShape(12.dp))
                 .background(salt.subCard)
                 .border(if (focused) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
@@ -1764,7 +1996,14 @@ fun SaltTextField(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (singleLine) Modifier.semantics { contentDescription = placeholder } else Modifier)
-                        .onFocusChanged { focused = it.isFocused },
+                        .onFocusChanged {
+                            focused = it.isFocused
+                            if (focused) {
+                                tracker?.boundsInRoot = fieldBounds
+                            } else if (tracker != null && fieldBounds != null && tracker.boundsInRoot == fieldBounds) {
+                                tracker.boundsInRoot = null
+                            }
+                        },
                 )
             }
             androidx.compose.animation.AnimatedVisibility(
@@ -2090,6 +2329,7 @@ fun SaltAlertBanner(
     onDismiss: () -> Unit,
     countdownProgress: (() -> Float)? = null,
     elevated: Boolean = false,
+    dismissible: Boolean = true,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val salt = saltColors()
@@ -2136,21 +2376,23 @@ fun SaltAlertBanner(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
-                    val closeInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .saltPressBounce(interactionSource = closeInteraction, pressedScale = 0.85f, pressedAlpha = 0.75f)
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .clickable(interactionSource = closeInteraction, indication = null, onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_clear),
-                            contentDescription = "关闭提示",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    if (dismissible) {
+                        val closeInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .saltPressBounce(interactionSource = closeInteraction, pressedScale = 0.85f, pressedAlpha = 0.75f)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(interactionSource = closeInteraction, indication = null, onClick = onDismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_clear),
+                                contentDescription = "关闭提示",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 if (actions != null) {
@@ -2172,6 +2414,7 @@ fun SaltAnimatedAlertBanner(
     autoDismissMs: Long? = null,
     allowAutoDismissWithActions: Boolean = false,
     floating: Boolean = false,
+    dismissible: Boolean = true,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     var displayMessage by remember { mutableStateOf("") }
@@ -2222,6 +2465,7 @@ fun SaltAnimatedAlertBanner(
                 onDismiss = onDismiss,
                 countdownProgress = if (shouldAutoDismiss) ({ countdown.value }) else null,
                 elevated = floating,
+                dismissible = dismissible,
                 actions = actions,
             )
         }
@@ -3191,29 +3435,31 @@ fun SaltDialog(
                     tonalElevation = 0.dp,
                     shadowElevation = 12.dp,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (title != null) {
-                            ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)) {
-                                title()
-                            }
-                        }
-                        if (text != null) {
-                            Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
-                                    ProvideTextStyle(MaterialTheme.typography.bodyMedium, content = text)
+                    SaltTapOutsideToClearFocus {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (title != null) {
+                                ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)) {
+                                    title()
                                 }
                             }
-                        }
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            dismissButton?.invoke(dialogScope)
-                            confirmButton(dialogScope)
+                            if (text != null) {
+                                Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                                        ProvideTextStyle(MaterialTheme.typography.bodyMedium, content = text)
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                dismissButton?.invoke(dialogScope)
+                                confirmButton(dialogScope)
+                            }
                         }
                     }
                 }

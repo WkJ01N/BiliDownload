@@ -639,7 +639,7 @@ internal fun HomeScreen(
                             SaltInsetDivider(Modifier.padding(vertical = 1.dp))
                             GuideStep("02", "音画与格式", "自由勾选条目，支持视频画质、原音/MP3 导出与动图格式切换")
                             SaltInsetDivider(Modifier.padding(vertical = 1.dp))
-                            GuideStep("03", "高速下载与分享", "后台下载混流并自动写入音乐标签与封面，完成后一键分享")
+                            GuideStep("03", "下载与分享", "后台下载混流并自动写入音乐标签与封面，完成后一键分享")
                         }
                     }
                 }
@@ -682,7 +682,7 @@ internal fun HomeScreen(
                             Text(collection.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             val details = listOfNotNull(collection.subtitle.takeIf { it.isNotBlank() },
-                                collection.trackCount.takeIf { it > 0 }?.let { "$it 首" }).joinToString(" · ")
+                                collection.trackCount.takeIf { it > 0 }?.let { "$it 首" }).joinToString("  ")
                             if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -1121,7 +1121,7 @@ internal fun HomeScreen(
                                             }
                                         }
                                         val audioSummary = if (item.netease != null && output != null && output.mp3Kbps > 0) {
-                                            "MP3 ${output.mp3Kbps} kb/s · ${MediaSize.format(output.estimatedBytes)}"
+                                            "MP3 ${output.mp3Kbps} kb/s  ${MediaSize.format(output.estimatedBytes)}"
                                         } else output?.summary
                                         var stableAudioSummary by remember(item.id) { mutableStateOf(audioSummary) }
                                         if (audioSummary != null) {
@@ -1151,9 +1151,9 @@ internal fun HomeScreen(
                                         if (burnProfile != DanmakuBurnProfile.None) {
                                             val prefix = MediaSize.burnProfileBadgePrefix(burnProfile)
                                             val burnText = variant.estimateBurn(burnProfile)?.let { "${prefix}约 ${MediaSize.format(it.nominalBytes)}" } ?: "${prefix}大小未知"
-                                            "${variant.label} · $burnText"
+                                            "${variant.label}  $burnText"
                                         } else {
-                                            "${variant.label} · ${MediaSize.format(variant.estimatedBytes)}"
+                                            "${variant.label}  ${MediaSize.format(variant.estimatedBytes)}"
                                         }
                                     } ?: "没有兼容画质，可选择音频"
                                 }
@@ -1236,7 +1236,11 @@ internal fun HomeScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val homeFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) homeFocusManager.clearFocus(force = false)
+    }
+    SaltTapOutsideToClearFocus(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1474,7 +1478,7 @@ private fun HomeResultOptions(
                         onSelect = onNeteaseQualitySelect,
                     )
                     if (!neteaseLoggedIn) {
-                        Text("未登录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        Text("登录后可下载会员与无损音质", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

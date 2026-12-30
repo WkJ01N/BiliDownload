@@ -11,10 +11,24 @@ public record MediaItem(string Id, string Title, string PartTitle, string Cover,
     long Aid, string Bvid, long Cid, long EpisodeId, int Index, string PageUrl, int PartCount = 1,
     string? YoutubeId = null, string? PlaylistId = null, bool Music = false, XAttachment? X = null,
     NeteaseSong? Netease = null, string? CollectionTitle = null, MusicTags? SourceTags = null,
-    BridgePlatform? ExternalPlatform = null, string? ExternalSourceUrl = null)
+    BridgePlatform? ExternalPlatform = null, string? ExternalSourceUrl = null,
+    string? ExternalAttachment = null, string? ExternalMediaKind = null, string? ExternalExtension = null)
 {
     [JsonIgnore]
     public bool UsesBridge => YoutubeId != null || ExternalPlatform != null;
+    [JsonIgnore]
+    public bool IsExternalImage => ExternalPlatform != null && ExternalMediaKind == "image";
+    [JsonIgnore]
+    public bool IsExternalUgoira => ExternalPlatform != null && ExternalMediaKind == "ugoira";
+    [JsonIgnore]
+    public bool IsExternalFile => ExternalPlatform != null && ExternalMediaKind == "file";
+    [JsonIgnore]
+    public bool IsExternalDirectMedia => IsExternalImage || IsExternalUgoira || IsExternalFile;
+    [JsonIgnore]
+    public bool IsExternalAudioItem => ExternalPlatform != null &&
+        (ExternalMediaKind == "audio" || (ExternalMediaKind == null && ExternalMediaLink.IsAudioOnly(ExternalPlatform.Value)));
+
+    public string ItemExtension() => X?.OutputExtension ?? ExternalExtension ?? ".mp4";
 
     public string CanonicalPageUrl()
     {
@@ -37,7 +51,7 @@ public record MediaVariant(int Quality, string Label, int Height, string Codec, 
         var prefix = MediaSize.BurnProfileBadgePrefix(profile);
         return gpuBurnAvailable
             ? Label + "  " + (EstimateBurn(profile) is { } b ? $"{prefix}约 {MediaSize.Format(b.NominalBytes)}" : $"{prefix}大小未知")
-            : Label + "  " + (EstimatedBytes is > 0 ? $"原片 {MediaSize.Format(EstimatedBytes)} · 烧录不定" : "烧录大小不定");
+            : Label + "  " + (EstimatedBytes is > 0 ? $"原片 {MediaSize.Format(EstimatedBytes)}，烧录不定" : "烧录大小不定");
     }
 }
 public record StreamPart(string Key, string Url, string[] Backups);
@@ -78,7 +92,7 @@ public record AppSettings(string DownloadDirectory, string FfmpegPath = "ffmpeg"
     int ConcurrentDownloads = 2, int TaskSpeedLimitKbPerSecond = 0, bool AutoCollectionDirectory = false,
     NetworkSettings? Network = null, BiliDanmakuFormat BiliDanmaku = BiliDanmakuFormat.Disabled,
     bool AutoJumpToQueueOnDownload = false, bool AutoJumpToCompletedOnFinish = false,
-    bool ShowSettingDescriptions = true, bool ShowHomeQuickFab = true,
+    bool ShowSettingDescriptions = false, bool ShowHomeQuickFab = true,
     string ShortcutPasteAndParse = DesktopShortcut.DefaultPasteAndParse, string ShortcutParse = DesktopShortcut.DefaultParse,
     string ShortcutDownload = DesktopShortcut.DefaultDownload,
     int RecycleBinAutoDeleteDays = RecycleBinPolicy.DisabledDays,

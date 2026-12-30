@@ -93,6 +93,7 @@ public sealed partial class SettingsPage : Page
             noticeCts?.Cancel();
             danmakuCapabilityCheck?.Cancel();
             appUpdateCheck?.Cancel();
+            networkProbeCts?.Cancel();
         };
         Loaded += async (_, _) =>
         {
@@ -109,7 +110,7 @@ public sealed partial class SettingsPage : Page
             RefreshTheme();
             UpdateCategoryTabs(animate: false);
             if (selectedTab == 3) _ = RefreshBiliDanmakuHintAsync();
-            await Task.WhenAll(RefreshAccountAsync(token), ValidateNeteaseAsync(token));
+            await Task.WhenAll(RefreshAccountAsync(token), ValidateNeteaseAsync(token), ProbeYoutubeAndXUsernamesAsync(token));
         };
     }
 
@@ -122,7 +123,7 @@ public sealed partial class SettingsPage : Page
         AutoStartCaption.Text = disabledByTaskManager
             ? "已在 Windows 任务管理器中被禁用；重新开关此项可恢复自启。"
             : "登录 Windows 时自动启动 BiliDownload（当前用户，免管理员权限）";
-        SetSettingRowVisibility(AutoStartCaption, disabledByTaskManager || ShowSettingDescriptionsSwitch.IsOn, animate);
+        SetSettingRowVisibility(AutoStartCaption, disabledByTaskManager, animate);
     }
 
     private void SelectTab(int index, bool animate = true)
@@ -172,7 +173,7 @@ public sealed partial class SettingsPage : Page
         if (RecycleBinSummaryText == null) return;
         var count = App.Services.Queue.RecycleBinSnapshot().Count;
         var policy = RecycleBinPolicy.AutoDeleteLabel(App.Services.Settings.RecycleBinAutoDeleteDays);
-        RecycleBinSummaryText.Text = count > 0 ? $"当前 {count} 条记录 · {policy}" : $"暂无记录 · {policy}";
+        RecycleBinSummaryText.Text = count > 0 ? $"当前 {count} 条记录，{policy}" : $"暂无记录，{policy}";
     }
 
     private void OpenRecycleBin_Click(object sender, RoutedEventArgs e) => App.Main.OpenRecycleBin();
@@ -357,13 +358,11 @@ public sealed partial class SettingsPage : Page
     private void InstantSetting_Changed(object sender, RoutedEventArgs e)
     {
         if (!initialized || syncingControls) return;
-        if (ReferenceEquals(sender, ShowSettingDescriptionsSwitch) || ReferenceEquals(sender, ShowHomeQuickFabSwitch))
+        if (ReferenceEquals(sender, ShowHomeQuickFabSwitch))
         {
-            PersistInstant(s => ReferenceEquals(sender, ShowSettingDescriptionsSwitch)
-                ? s with { ShowSettingDescriptions = ShowSettingDescriptionsSwitch.IsOn }
-                : s with { ShowHomeQuickFab = ShowHomeQuickFabSwitch.IsOn });
+            PersistInstant(s => s with { ShowHomeQuickFab = ShowHomeQuickFabSwitch.IsOn });
             syncingControls = true;
-            try { SyncInteractionSettings(App.Services.Settings, animateDescriptions: true); }
+            try { SyncInteractionSettings(App.Services.Settings, animateDescriptions: false); }
             finally { syncingControls = false; }
             return;
         }
@@ -380,13 +379,12 @@ public sealed partial class SettingsPage : Page
 
     private void SyncInteractionSettings(AppSettings settings, bool animateDescriptions = false)
     {
-        ShowSettingDescriptionsSwitch.IsOn = settings.ShowSettingDescriptions;
         ShowHomeQuickFabSwitch.IsOn = settings.ShowHomeQuickFab;
         UpdateAutoStartCaption(AutoStartSwitch.IsOn, animateDescriptions && selectedTab == 0);
         for (var i = 0; i < settingDescriptions.Length; i++)
         {
             foreach (var description in settingDescriptions[i])
-                SetSettingRowVisibility(description, settings.ShowSettingDescriptions, animateDescriptions && i == selectedTab);
+                SetSettingRowVisibility(description, false, animate: false);
         }
     }
 
@@ -418,11 +416,76 @@ public sealed partial class SettingsPage : Page
             : settings with { AutoJumpToCompletedOnFinish = toggle.IsOn });
     }
 
+    private readonly Dictionary<string, string> draftPlatformProxies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ProxyPreset> draftProxyPresets = [];
+    private int draftConnectTimeoutSeconds = NetworkSettings.DefaultConnectTimeoutSeconds;
+    private int draftRetryCount = NetworkSettings.DefaultRetryCount;
+    private CancellationTokenSource? networkProbeCts;
+
     private ProxyMode SelectedProxyMode => NetworkProxyModeBox.SelectedValue is string value && Enum.TryParse<ProxyMode>(value, out var mode)
         ? mode : ProxyMode.System;
 
+    private ProxyRoutingMode SelectedRoutingMode => NetworkRoutingModeBox.SelectedValue is string value && Enum.TryParse<ProxyRoutingMode>(value, out var mode)
+        ? mode : ProxyRoutingMode.All;
+
     private void UpdateNetworkProxyAddressRow(bool animate = true) =>
         SetSettingRowVisibility(NetworkProxyAddressRow, SelectedProxyMode == ProxyMode.Custom, animate);
+
+    private void EnsureNetworkOverridePlatformItems()
+    {
+        if (NetworkOverridePlatformBox.Items.Count > 0) return;
+        foreach (var (key, label) in NetworkSettings.ConfigurablePlatforms)
+            NetworkOverridePlatformBox.Items.Add(new ComboBoxItem { Content = label, Tag = key });
+        NetworkOverridePlatformBox.SelectedIndex = 0;
+    }
+
+    private void SyncNetworkAdvancedControls(NetworkSettings network)
+    {
+        EnsureNetworkOverridePlatformItems();
+        NetworkRoutingModeBox.SelectedValue = network.RoutingMode.ToString();
+        NetworkPreferIpv4Switch.IsOn = network.PreferIpv4;
+        draftConnectTimeoutSeconds = network.EffectiveConnectTimeoutSeconds;
+        draftRetryCount = network.EffectiveRetryCount;
+        SyncNetworkSlidersFromDraft();
+        draftPlatformProxies.Clear();
+        if (network.PlatformProxies != null)
+            foreach (var (k, v) in network.PlatformProxies)
+                draftPlatformProxies[k] = v;
+        draftProxyPresets.Clear();
+        if (network.Presets != null)
+            draftProxyPresets.AddRange(network.Presets);
+        RenderNetworkOverridesList();
+        RenderNetworkPresetsList();
+    }
+
+    private void SyncNetworkSlidersFromDraft()
+    {
+        NetworkTimeoutValueBtn.Content = $"{draftConnectTimeoutSeconds} 秒";
+        NetworkTimeoutSlider.Value = Math.Clamp(
+            draftConnectTimeoutSeconds,
+            NetworkSettings.SliderMinConnectTimeoutSeconds,
+            NetworkSettings.SliderMaxConnectTimeoutSeconds);
+        NetworkRetryValueBtn.Content = $"{draftRetryCount} 次";
+        NetworkRetrySlider.Value = Math.Clamp(draftRetryCount, 0, NetworkSettings.SliderMaxRetryCount);
+    }
+
+    private NetworkSettings BuildDraftNetworkSettings(bool validate)
+    {
+        var existing = App.Services.Settings.EffectiveNetwork;
+        var mode = SelectedProxyMode;
+        var address = mode == ProxyMode.Custom ? NetworkProxyAddressBox.Text : existing.ProxyAddress;
+        var candidate = new NetworkSettings(
+            Mode: mode,
+            ProxyAddress: address,
+            NeteaseRealIp: NetworkRealIpBox.Text,
+            RoutingMode: SelectedRoutingMode,
+            PlatformProxies: draftPlatformProxies.Count == 0 ? null : new Dictionary<string, string>(draftPlatformProxies, StringComparer.OrdinalIgnoreCase),
+            PreferIpv4: NetworkPreferIpv4Switch.IsOn,
+            ConnectTimeoutSeconds: NetworkSettings.NormalizeConnectTimeout(draftConnectTimeoutSeconds),
+            RetryCount: NetworkSettings.NormalizeRetryCount(draftRetryCount),
+            Presets: draftProxyPresets.Count == 0 ? null : draftProxyPresets.ToArray());
+        return validate ? candidate.Validate() : candidate;
+    }
 
     private void NetworkProxyMode_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -431,20 +494,396 @@ public sealed partial class SettingsPage : Page
         SetSettingRowVisibility(NetworkValidationText, false);
     }
 
+    private void NetworkOption_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (initialized && !syncingControls) SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
+    private void NetworkToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (initialized && !syncingControls) SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
+    private void NetworkSlider_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!initialized || syncingControls) return;
+        if (ReferenceEquals(sender, NetworkTimeoutSlider))
+        {
+            draftConnectTimeoutSeconds = (int)Math.Round(e.NewValue);
+            NetworkTimeoutValueBtn.Content = $"{draftConnectTimeoutSeconds} 秒";
+        }
+        else if (ReferenceEquals(sender, NetworkRetrySlider))
+        {
+            draftRetryCount = (int)Math.Round(e.NewValue);
+            NetworkRetryValueBtn.Content = $"{draftRetryCount} 次";
+        }
+        SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
+    private async void NetworkValuePill_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } || XamlRoot is not { } root) return;
+        var isTimeout = tag == "Timeout";
+        var title = isTimeout ? "调整连接超时" : "调整失败自动重试次数";
+        var min = isTimeout ? NetworkSettings.MinConnectTimeoutSeconds : 0;
+        var max = isTimeout ? NetworkSettings.MaxConnectTimeoutSeconds : NetworkSettings.MaxRetryCount;
+        var cur = isTimeout ? draftConnectTimeoutSeconds : draftRetryCount;
+        var unit = isTimeout ? "秒" : "次";
+        var rangeText = $"{min} – {max} {unit}";
+        var box = new TextBox { Text = cur.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        box.SelectAll();
+        var err = new TextBlock
+        {
+            Foreground = ResolveThemeBrush("SystemFillColorCriticalBrush"),
+            FontSize = 12,
+            Visibility = Visibility.Collapsed,
+        };
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(new TextBlock { Text = rangeText, Opacity = 0.75, FontSize = 12.5 });
+        panel.Children.Add(box);
+        panel.Children.Add(err);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = title,
+            Content = panel,
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        int parsed = cur;
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (!int.TryParse(box.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var val) ||
+                val < min || val > max)
+            {
+                err.Text = $"请输入 {min} – {max} 的整数";
+                err.Visibility = Visibility.Visible;
+                args.Cancel = true;
+                return;
+            }
+            parsed = val;
+        };
+        if (await DialogCoordinator.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+        syncingControls = true;
+        try
+        {
+            if (isTimeout) draftConnectTimeoutSeconds = parsed;
+            else draftRetryCount = parsed;
+            SyncNetworkSlidersFromDraft();
+        }
+        finally { syncingControls = false; }
+        SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
     private void NetworkInput_Changed(object sender, TextChangedEventArgs e)
     {
         if (initialized && !syncingControls) SetSettingRowVisibility(NetworkValidationText, false);
     }
 
+    private void QuickProxyFill_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string address }) return;
+        NetworkProxyAddressBox.Text = address;
+        SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
+    private void NetworkOverrideDirect_Click(object sender, RoutedEventArgs e)
+    {
+        NetworkOverrideAddressBox.Text = NetworkSettings.DirectOverrideValue;
+        SetSettingRowVisibility(NetworkValidationText, false);
+    }
+
+    private void NetworkOverrideAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (NetworkOverridePlatformBox.SelectedValue is not string key || string.IsNullOrWhiteSpace(key)) return;
+        try
+        {
+            var normalized = NetworkSettings.ValidatePlatformProxyValue(NetworkOverrideAddressBox.Text);
+            if (normalized.Length == 0)
+                draftPlatformProxies.Remove(key);
+            else
+                draftPlatformProxies[key] = normalized;
+            NetworkOverrideAddressBox.Text = "";
+            SetSettingRowVisibility(NetworkValidationText, false);
+            RenderNetworkOverridesList();
+        }
+        catch (BiliException ex)
+        {
+            NetworkValidationText.Text = ex.Message;
+            SetSettingRowVisibility(NetworkValidationText, true);
+        }
+    }
+
+    private void RenderNetworkOverridesList()
+    {
+        NetworkOverridesList.Children.Clear();
+        if (draftPlatformProxies.Count == 0)
+        {
+            NetworkOverridesList.Children.Add(new TextBlock
+            {
+                Text = "当前未配置单平台独立代理覆盖。",
+                FontSize = 12,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+            });
+            return;
+        }
+        foreach (var (key, label) in NetworkSettings.ConfigurablePlatforms)
+        {
+            if (!draftPlatformProxies.TryGetValue(key, out var raw)) continue;
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            var addrText = new TextBlock
+            {
+                Text = NetworkSettings.MaskProxyAddress(raw),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+            };
+            Grid.SetColumn(addrText, 1);
+            row.Children.Add(addrText);
+            var removeBtn = new Button { Content = "移除", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            var captureKey = key;
+            removeBtn.Click += (_, _) =>
+            {
+                draftPlatformProxies.Remove(captureKey);
+                RenderNetworkOverridesList();
+            };
+            Grid.SetColumn(removeBtn, 2);
+            row.Children.Add(removeBtn);
+            NetworkOverridesList.Children.Add(new Border
+            {
+                Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltSubCardBackgroundBrush"],
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 6, 8, 6),
+                Child = row,
+            });
+        }
+    }
+
+    private void NetworkPresetSave_Click(object sender, RoutedEventArgs e)
+    {
+        var name = (NetworkPresetNameBox.Text ?? "").Trim();
+        if (name.Length is 0 or > 40)
+        {
+            NetworkValidationText.Text = "请输入 1 到 40 个字符的预设名称。";
+            SetSettingRowVisibility(NetworkValidationText, true);
+            return;
+        }
+        try
+        {
+            var draft = BuildDraftNetworkSettings(validate: true);
+            var preset = new ProxyPreset(name, draft.Mode, draft.ProxyAddress, draft.RoutingMode, draft.NeteaseRealIp);
+            var existingIdx = draftProxyPresets.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (existingIdx >= 0) draftProxyPresets[existingIdx] = preset;
+            else
+            {
+                if (draftProxyPresets.Count >= NetworkSettings.MaxPresets)
+                {
+                    NetworkValidationText.Text = $"最多保存 {NetworkSettings.MaxPresets} 组预设档位。";
+                    SetSettingRowVisibility(NetworkValidationText, true);
+                    return;
+                }
+                draftProxyPresets.Add(preset);
+            }
+            NetworkPresetNameBox.Text = "";
+            SetSettingRowVisibility(NetworkValidationText, false);
+            RenderNetworkPresetsList();
+        }
+        catch (BiliException ex)
+        {
+            NetworkValidationText.Text = ex.Message;
+            SetSettingRowVisibility(NetworkValidationText, true);
+        }
+    }
+
+    private void RenderNetworkPresetsList()
+    {
+        NetworkPresetsList.Children.Clear();
+        if (draftProxyPresets.Count == 0)
+        {
+            NetworkPresetsList.Children.Add(new TextBlock
+            {
+                Text = "尚未保存预设档位，输入名称后可将当前代理方案存为快捷档位。",
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+            });
+            return;
+        }
+        foreach (var preset in draftProxyPresets.ToArray())
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var modeText = preset.Mode switch
+            {
+                ProxyMode.Custom => NetworkSettings.MaskProxyAddress(preset.ProxyAddress),
+                ProxyMode.Disabled => "关闭代理",
+                _ => "跟随系统",
+            };
+            var routingSuffix = preset.RoutingMode == ProxyRoutingMode.OverseasOnly ? " | 仅海外走代理" : "";
+            var info = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = preset.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13 });
+            info.Children.Add(new TextBlock
+            {
+                Text = modeText + routingSuffix,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+            });
+            row.Children.Add(info);
+            var applyBtn = new Button { Content = "应用", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            var capturePreset = preset;
+            applyBtn.Click += (_, _) =>
+            {
+                syncingControls = true;
+                try
+                {
+                    NetworkProxyModeBox.SelectedValue = capturePreset.Mode.ToString();
+                    if (!string.IsNullOrEmpty(capturePreset.ProxyAddress))
+                        NetworkProxyAddressBox.Text = capturePreset.ProxyAddress;
+                    NetworkRoutingModeBox.SelectedValue = capturePreset.RoutingMode.ToString();
+                    NetworkRealIpBox.Text = capturePreset.NeteaseRealIp;
+                    UpdateNetworkProxyAddressRow(animate: true);
+                    SetSettingRowVisibility(NetworkValidationText, false);
+                }
+                finally { syncingControls = false; }
+                SaveNetworkSettings_Click(this, new RoutedEventArgs());
+            };
+            Grid.SetColumn(applyBtn, 1);
+            row.Children.Add(applyBtn);
+            var delBtn = new Button { Content = "删除", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            delBtn.Click += (_, _) =>
+            {
+                draftProxyPresets.RemoveAll(p => p.Name.Equals(capturePreset.Name, StringComparison.OrdinalIgnoreCase));
+                RenderNetworkPresetsList();
+            };
+            Grid.SetColumn(delBtn, 2);
+            row.Children.Add(delBtn);
+            NetworkPresetsList.Children.Add(new Border
+            {
+                Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltSubCardBackgroundBrush"],
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 6, 8, 6),
+                Child = row,
+            });
+        }
+    }
+
+    private async void NetworkProbe_Click(object sender, RoutedEventArgs e)
+    {
+        NetworkSettings draft;
+        try
+        {
+            draft = BuildDraftNetworkSettings(validate: true);
+            SetSettingRowVisibility(NetworkValidationText, false);
+        }
+        catch (BiliException ex)
+        {
+            NetworkValidationText.Text = ex.Message;
+            SetSettingRowVisibility(NetworkValidationText, true);
+            return;
+        }
+
+        networkProbeCts?.Cancel();
+        networkProbeCts?.Dispose();
+        networkProbeCts = pageLifetime != null
+            ? CancellationTokenSource.CreateLinkedTokenSource(pageLifetime.Token)
+            : new CancellationTokenSource();
+        var ct = networkProbeCts.Token;
+
+        NetworkProbeButton.IsEnabled = false;
+        UiMotion.SetButtonContentAnimated(NetworkProbeButton, "检测中...");
+        NetworkProbeStatusText.Text = "正在并行检测 7 个主要平台的连通性与延迟...";
+        NetworkProbeResultsCard.Visibility = Visibility.Collapsed;
+        try
+        {
+            var results = await NetworkProbe.ProbeAllAsync(draft, ct);
+            if (!IsActivePage(ct)) return;
+            NetworkProbeResultsList.Children.Clear();
+            var okCount = 0;
+            foreach (var r in results)
+            {
+                if (r.Status == NetworkProbeStatus.Reachable) okCount++;
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.Children.Add(new TextBlock
+                {
+                    Text = r.PlatformLabel,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    FontSize = 13,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                var routeText = new TextBlock
+                {
+                    Text = r.RouteLabel,
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                };
+                Grid.SetColumn(routeText, 1);
+                row.Children.Add(routeText);
+                var statusBrushKey = r.Status switch
+                {
+                    NetworkProbeStatus.Reachable => "SystemFillColorSuccessBrush",
+                    NetworkProbeStatus.Restricted => "SystemFillColorCautionBrush",
+                    _ => "SystemFillColorCriticalBrush",
+                };
+                var statusPrefix = r.Status switch
+                {
+                    NetworkProbeStatus.Reachable => "可达 ",
+                    NetworkProbeStatus.Restricted => "受限 ",
+                    NetworkProbeStatus.Timeout => "超时 ",
+                    _ => "失败 ",
+                };
+                var detailText = new TextBlock
+                {
+                    Text = statusPrefix + r.Detail,
+                    FontSize = 12.5,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[statusBrushKey],
+                };
+                Grid.SetColumn(detailText, 2);
+                row.Children.Add(detailText);
+                NetworkProbeResultsList.Children.Add(row);
+            }
+            NetworkProbeResultsCard.Visibility = Visibility.Visible;
+            NetworkProbeStatusText.Text = $"检测完成：{okCount}/{results.Count} 个平台直通可达";
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (IsLoaded)
+            {
+                NetworkProbeButton.IsEnabled = true;
+                UiMotion.SetButtonContentAnimated(NetworkProbeButton, "检测连通性");
+            }
+        }
+    }
+
     private void SaveNetworkSettings_Click(object sender, RoutedEventArgs e)
     {
         var settings = App.Services.Settings;
-        var mode = SelectedProxyMode;
-        var address = mode == ProxyMode.Custom ? NetworkProxyAddressBox.Text : settings.EffectiveNetwork.ProxyAddress;
         NetworkSettings network;
         try
         {
-            network = new NetworkSettings(mode, address, NetworkRealIpBox.Text).Validate();
+            network = BuildDraftNetworkSettings(validate: true);
         }
         catch (BiliException ex)
         {
@@ -456,8 +895,14 @@ public sealed partial class SettingsPage : Page
         try
         {
             App.Services.SaveSettings(settings with { Network = network });
-            NetworkProxyAddressBox.Text = network.ProxyAddress;
-            NetworkRealIpBox.Text = network.NeteaseRealIp;
+            syncingControls = true;
+            try
+            {
+                NetworkProxyAddressBox.Text = network.ProxyAddress;
+                NetworkRealIpBox.Text = network.NeteaseRealIp;
+                SyncNetworkAdvancedControls(network);
+            }
+            finally { syncingControls = false; }
             SetSettingRowVisibility(NetworkValidationText, false);
             Show("网络设置已保存", InfoBarSeverity.Success);
         }
@@ -1039,10 +1484,64 @@ public sealed partial class SettingsPage : Page
     internal void RefreshTheme()
     {
         SyncAccentSwatches();
+        SyncAccountBrandIcons();
         // Refresh colors without interrupting a pill that is already moving.
         UpdateCategoryTabs(animate: false, updatePill: false);
         UpdateThemeSegment(animate: false, updatePill: false);
         UpdateDensitySegment(animate: false, updatePill: false);
+    }
+
+    private void SyncAccountBrandIcons()
+    {
+        static void Apply(Border? container, Microsoft.UI.Xaml.Shapes.Path? path, string platform)
+        {
+            if (container == null || path == null) return;
+            var visual = PlatformBrandHelper.ResolveBadge(platform);
+            container.Background = visual.Background;
+            container.BorderBrush = visual.BorderBrush;
+            container.BorderThickness = visual.BorderThickness;
+            path.Fill = visual.Foreground;
+        }
+        Apply(BiliIconContainer, BiliIconPath, "Bilibili");
+        Apply(YoutubeIconContainer, YoutubeIconPath, "YouTube");
+        Apply(XIconContainer, XIconPath, "X");
+        Apply(NeteaseIconContainer, NeteaseIconPath, "网易云");
+        Apply(DouyinIconContainer, DouyinIconPath, "抖音");
+        Apply(XhsIconContainer, XhsIconPath, "小红书");
+        Apply(InstagramIconContainer, InstagramIconPath, "Instagram");
+        Apply(PixivIconContainer, PixivIconPath, "Pixiv");
+        Apply(OsuIconContainer, OsuIconPath, "osu!");
+        Apply(NicoNicoIconContainer, NicoNicoIconPath, "NicoNico");
+        Apply(FacebookIconContainer, FacebookIconPath, "Facebook");
+        Apply(TikTokIconContainer, TikTokIconPath, "TikTok");
+        Apply(TwitchIconContainer, TwitchIconPath, "Twitch");
+
+        if (SupportedPlatformsPanel != null)
+        {
+            foreach (var child in SupportedPlatformsPanel.Children)
+            {
+                if (child is not Border badge || badge.Tag is not string platformKey) continue;
+                var visual = PlatformBrandHelper.ResolveBadge(platformKey);
+                badge.Background = visual.Background;
+                badge.BorderBrush = visual.BorderBrush;
+                badge.BorderThickness = visual.BorderThickness;
+                if (badge.Child is StackPanel row)
+                {
+                    foreach (var item in row.Children)
+                    {
+                        if (item is Viewbox { Child: Canvas canvas })
+                        {
+                            foreach (var shape in canvas.Children)
+                                if (shape is Microsoft.UI.Xaml.Shapes.Path p) p.Fill = visual.Foreground;
+                        }
+                        else if (item is TextBlock tb)
+                        {
+                            tb.Foreground = visual.Foreground;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private void AccentSwatch_Click(object sender, RoutedEventArgs e)
@@ -1118,11 +1617,20 @@ public sealed partial class SettingsPage : Page
         PersistInstant(s => s with { ListDensity = selectedDensity });
     }
 
+    private bool IsResolvedDarkTheme() => selectedTheme switch
+    {
+        "Light" => false,
+        "Dark" => true,
+        _ => ActualTheme == ElementTheme.Dark,
+    };
+
     private void UpdateThemeSegment(bool animate, bool updatePill = true)
     {
         var buttons = new[] { ThemeBtnDefault, ThemeBtnLight, ThemeBtnDark };
         var idx = selectedTheme switch { "Light" => 1, "Dark" => 2, _ => 0 };
         ApplySegmentVisuals(ThemePill, buttons, idx, animate, updatePill);
+        if (ThemeSunIcon != null && ThemeMoonIcon != null)
+            UiMotion.AnimateThemeModeIcons(ThemeSunIcon, ThemeMoonIcon, IsResolvedDarkTheme(), animate);
     }
 
     private void UpdateDensitySegment(bool animate, bool updatePill = true)
@@ -1167,17 +1675,166 @@ public sealed partial class SettingsPage : Page
     private void RefreshYoutubeAccount()
     {
         var hasX = App.Services.HasSession(true);
-        XStatus.Text = hasX ? "已登录" : "未登录 · 点击登录以解析受限或需验证帖子";
-        XLoginButton.Content = hasX ? "重新登录" : "登录 X";
+        var xName = hasX ? PlatformProfileProbe.NormalizeXUsername(App.Services.GetSessionUsername(true)) : null;
+        XStatus.Text = hasX
+            ? (string.IsNullOrWhiteSpace(xName) ? "已登录" : xName)
+            : "点击登录以解析受限或需验证帖子";
+        XLoginButton.Content = hasX ? "重新登录" : "登录";
         XRemoveMenuItem.Visibility = hasX ? Visibility.Visible : Visibility.Collapsed;
         var saved = App.Services.HasSession(false);
-        YoutubeStatus.Text = saved ? "已登录" : "未登录 · 点击登录以访问会员或受限视频";
-        YoutubeLoginButton.Content = saved ? "重新登录" : "登录 YouTube";
+        var ytName = saved ? PlatformProfileProbe.CleanUsername(App.Services.GetSessionUsername(false)) : null;
+        YoutubeStatus.Text = saved
+            ? (string.IsNullOrWhiteSpace(ytName) ? "已登录" : ytName)
+            : "点击登录以访问会员或受限视频";
+        YoutubeLoginButton.Content = saved ? "重新登录" : "登录";
         YoutubeRemoveMenuItem.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+
+        RefreshExternalRow(BridgePlatform.Douyin, DouyinStatus, DouyinLoginButton, DouyinRemoveMenuItem,
+            "登录后可避免风控拦截并获取高画质");
+        RefreshExternalRow(BridgePlatform.Xiaohongshu, XhsStatus, XhsLoginButton, XhsRemoveMenuItem,
+            "登录后可解析无令牌或需登录笔记");
+        RefreshExternalRow(BridgePlatform.Instagram, InstagramStatus, InstagramLoginButton, InstagramRemoveMenuItem,
+            "登录后可绕过登录墙解析 Reels 与视频");
+        RefreshExternalRow(BridgePlatform.Pixiv, PixivStatus, PixivLoginButton, PixivRemoveMenuItem,
+            "登录后可下载 R-18 与受限原图/动图");
+        RefreshExternalRow(BridgePlatform.Osu, OsuStatus, OsuLoginButton, OsuRemoveMenuItem,
+            "登录后可直接从官方服务器下载谱面");
+        RefreshExternalRow(BridgePlatform.NicoNico, NicoNicoStatus, NicoNicoLoginButton, NicoNicoRemoveMenuItem,
+            "登录后可获取更高画质与会员限定视频");
+        RefreshExternalRow(BridgePlatform.Facebook, FacebookStatus, FacebookLoginButton, FacebookRemoveMenuItem,
+            "登录后可解析需登录或受限公开视频");
+        RefreshExternalRow(BridgePlatform.TikTok, TikTokStatus, TikTokLoginButton, TikTokRemoveMenuItem,
+            "登录后可绕过风控并解析受限视频");
+        RefreshExternalRow(BridgePlatform.Twitch, TwitchStatus, TwitchLoginButton, TwitchRemoveMenuItem,
+            "登录后可减少广告并访问订阅者回放");
+    }
+
+    private static void RefreshExternalRow(BridgePlatform platform, TextBlock status, Button loginBtn, MenuFlyoutItem removeItem, string signedOutHint)
+    {
+        var has = App.Services.HasExternalSession(platform);
+        var name = has ? PlatformProfileProbe.CleanUsername(App.Services.GetExternalSessionUsername(platform)) : null;
+        status.Text = has ? (string.IsNullOrWhiteSpace(name) ? "已登录" : name) : signedOutHint;
+        UiMotion.SetButtonContentAnimated(loginBtn, has ? "重新登录" : "登录");
+        removeItem.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task ProbeYoutubeAndXUsernamesAsync(CancellationToken token)
+    {
+        var tasks = new List<Task>(11);
+        if (App.Services.HasSession(false) && PlatformProfileProbe.CleanUsername(App.Services.GetSessionUsername(false)) == null)
+            tasks.Add(ProbeSinglePlatformUsernameAsync(isX: false, token));
+        if (App.Services.HasSession(true))
+        {
+            var rawX = App.Services.GetSessionUsername(true);
+            var normalizedX = PlatformProfileProbe.NormalizeXUsername(rawX);
+            if (normalizedX != null && normalizedX != rawX)
+            {
+                App.Services.SaveSessionUsername(true, normalizedX);
+                RefreshYoutubeAccount();
+            }
+            else if (normalizedX == null)
+            {
+                tasks.Add(ProbeSinglePlatformUsernameAsync(isX: true, token));
+            }
+        }
+        foreach (var ext in new[]
+        {
+            BridgePlatform.Douyin, BridgePlatform.Xiaohongshu, BridgePlatform.Instagram, BridgePlatform.Pixiv,
+            BridgePlatform.Osu, BridgePlatform.NicoNico, BridgePlatform.Facebook, BridgePlatform.TikTok, BridgePlatform.Twitch,
+        })
+        {
+            if (App.Services.HasExternalSession(ext))
+            {
+                var rawExt = App.Services.GetExternalSessionUsername(ext);
+                if (PlatformProfileProbe.CleanUsername(rawExt) == null)
+                {
+                    if (!string.IsNullOrWhiteSpace(rawExt)) App.Services.SaveExternalSessionUsername(ext, null);
+                    tasks.Add(ProbeExternalPlatformUsernameAsync(ext, token));
+                }
+            }
+        }
+        if (tasks.Count > 0) await Task.WhenAll(tasks);
+    }
+
+    private async Task ProbeSinglePlatformUsernameAsync(bool isX, CancellationToken token)
+    {
+        try
+        {
+            var username = await App.Services.RefreshPlatformUsernameAsync(isX, token);
+            if (!IsActivePage(token) || string.IsNullOrWhiteSpace(username)) return;
+            RefreshYoutubeAccount();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception) { }
+    }
+
+    private async Task ProbeExternalPlatformUsernameAsync(BridgePlatform platform, CancellationToken token)
+    {
+        try
+        {
+            var username = await App.Services.RefreshExternalPlatformUsernameAsync(platform, token);
+            if (!IsActivePage(token) || string.IsNullOrWhiteSpace(username)) return;
+            RefreshYoutubeAccount();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception) { }
     }
 
     private async void YoutubeLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.YouTube);
     private async void XLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.X);
+    private async void DouyinLogin_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await ConfirmPlatformLoginNoticeAsync(WebLoginPlatform.Douyin)) return;
+        await StartWebLoginAsync(WebLoginPlatform.Douyin);
+    }
+    private async void XhsLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Xiaohongshu);
+    private async void InstagramLogin_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await ConfirmPlatformLoginNoticeAsync(WebLoginPlatform.Instagram)) return;
+        await StartWebLoginAsync(WebLoginPlatform.Instagram);
+    }
+    private async void PixivLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Pixiv);
+    private async void OsuLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Osu);
+    private async void NicoNicoLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.NicoNico);
+    private async void FacebookLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Facebook);
+    private async void TikTokLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.TikTok);
+    private async void TwitchLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Twitch);
+
+    private async Task<bool> ConfirmPlatformLoginNoticeAsync(WebLoginPlatform platform)
+    {
+        if (XamlRoot is not { } root) return true;
+        var body = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (platform == WebLoginPlatform.Instagram)
+        {
+            body.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "若无Instagram账户，请使用" });
+            var boldClean = new Microsoft.UI.Xaml.Documents.Bold();
+            boldClean.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "干净" });
+            body.Inlines.Add(boldClean);
+            body.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "的支持地区的网络环境，并在官方" });
+            var boldInApp = new Microsoft.UI.Xaml.Documents.Bold();
+            boldInApp.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "应用内" });
+            body.Inlines.Add(boldInApp);
+            body.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "进行注册，否则账号可能会被风控" });
+        }
+        else
+        {
+            body.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "登录后若遇到扫描二维码验证，" });
+            var boldSend = new Microsoft.UI.Xaml.Documents.Bold();
+            boldSend.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "请将二维码发送至其他设备" });
+            body.Inlines.Add(boldSend);
+            body.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "，然后使用已登录抖音的设备进行扫描" });
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = platform == WebLoginPlatform.Instagram ? "Instagram 登录提示" : "抖音登录提示",
+            Content = body,
+            PrimaryButtonText = "继续登录",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        return await DialogCoordinator.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
 
     private async Task StartWebLoginAsync(WebLoginPlatform platform)
     {
@@ -1186,13 +1843,86 @@ public sealed partial class SettingsPage : Page
         if (!IsActivePage(token)) return;
         RefreshYoutubeAccount();
         if (result.Outcome == LoginOutcome.Success)
-            Show($"{(platform == WebLoginPlatform.X ? "X" : "YouTube")} 登录成功，可返回重试。", InfoBarSeverity.Success);
+        {
+            if (platform is WebLoginPlatform.YouTube or WebLoginPlatform.X)
+            {
+                var isX = platform == WebLoginPlatform.X;
+                if (string.IsNullOrWhiteSpace(App.Services.GetSessionUsername(isX)))
+                    _ = ProbeSinglePlatformUsernameAsync(isX, token);
+                Show($"{(isX ? "X" : "YouTube")} 登录成功，可返回重试。", InfoBarSeverity.Success);
+            }
+            else
+            {
+                var ext = platform switch
+                {
+                    WebLoginPlatform.Douyin => BridgePlatform.Douyin,
+                    WebLoginPlatform.Xiaohongshu => BridgePlatform.Xiaohongshu,
+                    WebLoginPlatform.Instagram => BridgePlatform.Instagram,
+                    WebLoginPlatform.Pixiv => BridgePlatform.Pixiv,
+                    WebLoginPlatform.Osu => BridgePlatform.Osu,
+                    WebLoginPlatform.NicoNico => BridgePlatform.NicoNico,
+                    WebLoginPlatform.Facebook => BridgePlatform.Facebook,
+                    WebLoginPlatform.TikTok => BridgePlatform.TikTok,
+                    WebLoginPlatform.Twitch => BridgePlatform.Twitch,
+                    _ => (BridgePlatform?)null,
+                };
+                if (ext is { } bp && string.IsNullOrWhiteSpace(App.Services.GetExternalSessionUsername(bp)))
+                    _ = ProbeExternalPlatformUsernameAsync(bp, token);
+                var name = ext is { } p ? ExternalMediaLink.Label(p) : "平台";
+                Show($"{name} 会话已保存，可返回重试。", InfoBarSeverity.Success);
+            }
+        }
         else if (result.Outcome == LoginOutcome.Failed && result.Message != null)
             Show(result.Message, InfoBarSeverity.Error);
     }
 
     private async void YoutubeImport_Click(object sender, RoutedEventArgs e) => await ImportCookiesFileAsync(false);
     private async void XImport_Click(object sender, RoutedEventArgs e) => await ImportCookiesFileAsync(true);
+    private async void DouyinImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Douyin);
+    private async void XhsImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Xiaohongshu);
+    private async void InstagramImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Instagram);
+    private async void PixivImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Pixiv);
+    private async void OsuImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Osu);
+    private async void NicoNicoImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.NicoNico);
+    private async void FacebookImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Facebook);
+    private async void TikTokImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.TikTok);
+    private async void TwitchImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Twitch);
+
+    private async Task ImportExternalCookiesFileAsync(BridgePlatform platform)
+    {
+        try
+        {
+            var picker = new FileOpenPicker(); picker.FileTypeFilter.Add(".txt");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
+            var file = await picker.PickSingleFileAsync(); if (file == null) return;
+            App.Services.ImportExternalSession(platform, file.Path);
+            RefreshYoutubeAccount();
+            if (pageLifetime?.Token is { } token) _ = ProbeExternalPlatformUsernameAsync(platform, token);
+            Show($"{ExternalMediaLink.Label(platform)} 会话已导入，可返回重试。", InfoBarSeverity.Success);
+        }
+        catch (Exception ex) { Show(ex is BiliException ? ex.Message : "无法导入会话文件。", InfoBarSeverity.Error); }
+    }
+
+    private void DouyinRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Douyin);
+    private void XhsRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Xiaohongshu);
+    private void InstagramRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Instagram);
+    private void PixivRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Pixiv);
+    private void OsuRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Osu);
+    private void NicoNicoRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.NicoNico);
+    private void FacebookRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Facebook);
+    private void TikTokRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.TikTok);
+    private void TwitchRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Twitch);
+
+    private void ClearExternalPlatformSession(BridgePlatform platform)
+    {
+        try
+        {
+            App.Services.ClearExternalSession(platform);
+            RefreshYoutubeAccount();
+            Show($"{ExternalMediaLink.Label(platform)} 会话已移除。", InfoBarSeverity.Success);
+        }
+        catch (IOException) { Show("无法移除本机会话。", InfoBarSeverity.Error); }
+    }
 
     private async Task ImportCookiesFileAsync(bool isX)
     {
@@ -1201,7 +1931,9 @@ public sealed partial class SettingsPage : Page
             var picker = new FileOpenPicker(); picker.FileTypeFilter.Add(".txt");
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main));
             var file = await picker.PickSingleFileAsync(); if (file == null) return;
-            App.Services.ImportSession(file.Path, isX); RefreshYoutubeAccount(); Show("会话已导入，可返回重试。", InfoBarSeverity.Success);
+            App.Services.ImportSession(file.Path, isX); RefreshYoutubeAccount();
+            if (pageLifetime?.Token is { } token) _ = ProbeSinglePlatformUsernameAsync(isX, token);
+            Show("会话已导入，可返回重试。", InfoBarSeverity.Success);
         }
         catch (Exception ex) { Show(ex is BiliException ? ex.Message : "无法导入会话文件。", InfoBarSeverity.Error); }
     }
@@ -1221,9 +1953,9 @@ public sealed partial class SettingsPage : Page
         var account = App.Services.Netease;
         var nickname = account.Nickname;
         NeteaseStatus.Text = saved && !account.IsLoggedIn ? "会话不可用，请重新登录" : saved
-            ? string.IsNullOrWhiteSpace(nickname) ? "已登录" : $"已登录 · {nickname}"
-            : "未登录 · 登录后可下载会员或无损音质";
-        NeteaseLoginButton.Content = saved ? "重新登录" : "登录网易云音乐";
+            ? string.IsNullOrWhiteSpace(nickname) ? "已登录" : nickname
+            : "登录后可下载会员或无损音质";
+        NeteaseLoginButton.Content = saved ? "重新登录" : "登录";
         NeteaseRemoveMenuItem.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1241,13 +1973,13 @@ public sealed partial class SettingsPage : Page
             if (!Current()) return;
             if (account is { } value)
             {
-                NeteaseStatus.Text = $"已登录 · {value.Nickname}" + (value.IsVip ? " · VIP" : "");
+                NeteaseStatus.Text = string.IsNullOrWhiteSpace(value.Nickname) ? "已登录" : value.Nickname;
             }
             else
             {
                 App.Services.ClearNeteaseSession();
-                NeteaseStatus.Text = "登录已失效 · 请重新登录网易云音乐";
-                NeteaseLoginButton.Content = "登录网易云音乐";
+                NeteaseStatus.Text = "登录已过期，请重新登录网易云音乐";
+                NeteaseLoginButton.Content = "登录";
                 NeteaseRemoveMenuItem.Visibility = Visibility.Collapsed;
             }
         }
@@ -1366,7 +2098,7 @@ public sealed partial class SettingsPage : Page
     private void ComponentChoice_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (ComponentChoice.SelectedItem is not ComponentPackage package) return;
-        ComponentSize.Text = $"下载约 {package.DownloadBytes / 1048576.0:F1} MiB  ·  安装约 {package.InstalledBytes / 1048576.0:F1} MiB";
+        ComponentSize.Text = $"下载约 {package.DownloadBytes / 1048576.0:F1} MiB，安装约 {package.InstalledBytes / 1048576.0:F1} MiB";
         RefreshComponents();
     }
 
@@ -1482,19 +2214,30 @@ public sealed partial class SettingsPage : Page
             var data = await App.Services.Bili.ApiAsync("https://api.bilibili.com/x/web-interface/nav", validation.Token);
             if (!Current()) return;
             var loggedIn = data.Num("isLogin") != 0;
-            AccountStatus.Text = loggedIn ? data.Str("uname") : "未登录";
-            AccountLoginButton.Visibility = loggedIn ? Visibility.Collapsed : Visibility.Visible;
-            AccountLogoutButton.Visibility = loggedIn ? Visibility.Visible : Visibility.Collapsed;
+            AccountStatus.Text = loggedIn ? data.Str("uname") : "登录后可下载高画质与大会员视频";
+            AccountLoginButton.Content = loggedIn ? "重新登录" : "登录";
+            AccountLogoutMenuItem.Visibility = loggedIn ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (BiliException ex)
         {
-            if (Current()) AccountStatus.Text = ex.Kind == BiliErrorKind.RequestRestricted ? "请求受限，暂时无法验证登录状态" : "未登录或登录已过期";
+            if (Current()) AccountStatus.Text = ex.Kind == BiliErrorKind.RequestRestricted
+                ? "请求受限，暂时无法验证登录状态"
+                : App.Services.Bili.SessionState == SessionState.Expired
+                    ? "登录已过期"
+                    : "登录后可下载高画质与大会员视频";
         }
         catch (Exception)
         {
             if (Current()) AccountStatus.Text = "暂时无法验证登录状态，请检查网络";
         }
         finally { if (ReferenceEquals(biliValidation, validation)) biliValidation = null; }
+    }
+
+    private async void AccountRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (pageLifetime?.Token is not { } token) return;
+        AccountStatus.Text = "正在验证登录状态…";
+        await RefreshAccountAsync(token);
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)

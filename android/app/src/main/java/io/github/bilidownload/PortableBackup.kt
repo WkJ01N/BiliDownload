@@ -110,11 +110,14 @@ internal object PortableBackup {
             accentColor = normalizeAccent(settings.accentColor),
             listDensity = settings.listDensity.takeIf(densities::contains) ?: "Standard",
             fileNameTemplate = settings.fileNameTemplate.takeIf(::validTemplate) ?: FileNaming.DEFAULT,
-            network = settings.network.takeIf { it.proxyAddress.length <= 512 } ?: NetworkSettings.validate(
-                if (settings.network.mode == ProxyMode.Custom) ProxyMode.System else settings.network.mode,
-                "",
-                settings.network.neteaseRealIp,
-            ),
+            network = run {
+                val safeProxy = NetworkSettings.stripProxyCredentials(settings.network.proxyAddress)
+                val safeMode = if (settings.network.mode == ProxyMode.Custom && (safeProxy.isEmpty() || safeProxy.length > 512)) {
+                    ProxyMode.System
+                } else settings.network.mode
+                val finalProxy = if (safeProxy.length <= 512) safeProxy else ""
+                NetworkSettings.validate(safeMode, finalProxy, settings.network.neteaseRealIp)
+            },
             concurrentDownloads = settings.concurrentDownloads.coerceIn(1, 4),
             taskSpeedLimitKbPerSecond = settings.taskSpeedLimitKbPerSecond.coerceAtLeast(0),
         ), pending.toList(), completed.toList())
@@ -200,7 +203,9 @@ internal object PortableBackup {
         val template = settings.string("fileNameTemplate").also { require(validTemplate(it)) { formatError } }
         val network = settings.objectField("network").requireFields("mode", "proxyAddress", "neteaseRealIp")
         val mode = ProxyMode.entries.firstOrNull { it.name == network.string("mode") } ?: invalid()
-        val address = network.string("proxyAddress").also { require(it.length <= 512) { formatError } }
+        val address = network.string("proxyAddress").also {
+            require(it.length <= 512 && !NetworkSettings.hasProxyCredentials(it)) { formatError }
+        }
         val realIp = network.string("neteaseRealIp").also { require(it.length <= 15) { formatError } }
         val networkSettings = try {
             NetworkSettings.validate(mode, address, realIp)

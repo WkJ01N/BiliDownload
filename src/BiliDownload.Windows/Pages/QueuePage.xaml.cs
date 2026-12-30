@@ -67,6 +67,7 @@ public sealed partial class QueuePage : Page
             await CheckVisibleFilesAsync();
         };
         InitializeComponent();
+        UiMotion.EnableTapOutsideTextBoxUnfocus(this, TaskSearchBox);
         Tasks.ItemsSource = rows;
         QueueScrollTopButton.IndicatorProvider = QueueScrollIndicator;
         QueueScrollTopButton.LandmarksProvider = QueueScrollLandmarks;
@@ -732,8 +733,8 @@ public sealed partial class QueuePage : Page
         var task = Item(sender);
         var item = task.Item;
         var isGif = item.X?.Kind == "gif";
-        var canVideo = item.Netease == null && item.ExternalPlatform != BridgePlatform.SoundCloud && (item.X == null || item.X.Kind == "video");
-        var canAudio = item.Netease != null || item.X == null || (item.X.Kind == "video" && item.X.HasAudio);
+        var canVideo = item.Netease == null && !item.IsExternalAudioItem && !item.IsExternalDirectMedia && (item.X == null || item.X.Kind == "video");
+        var canAudio = !item.IsExternalDirectMedia && (item.Netease != null || item.X == null || (item.X.Kind == "video" && item.X.HasAudio));
 
         var modeItems = new List<(string Key, string Label)>();
         if (isGif)

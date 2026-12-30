@@ -208,7 +208,7 @@ class ProxyTests(unittest.TestCase):
                     self.assertFalse(any(isinstance(h, xpost.CdnProxy) for h in direct.handlers))
 
     def test_rejects_invalid_explicit_and_inherited_routes_before_extraction(self):
-        for value in ("http://bad:COOKIE_CANARY@host", "http://300.2.3.4", "socks4://localhost",
+        for value in ("http://:COOKIE_CANARY@host", "http://bad@COOKIE_CANARY@host", "http://300.2.3.4", "socks4://localhost",
                       "http://localhost:/", "http://localhost:99999", "http://host/path", "http://host#fragment"):
             with self.subTest(value=value), patch.object(bridge, "execute_request") as execute:
                 with self.assertRaisesRegex(bridge.EngineError, "^InvalidProxy$"):

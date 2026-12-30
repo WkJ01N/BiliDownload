@@ -125,7 +125,7 @@ private fun CompactQueueProgressStatusText(
         derivedStateOf { progressProvider().progressPercent() }
     }
     Text(
-        text = "$stateLabel $pct% · $statusMessage",
+        text = "$stateLabel $pct%  $statusMessage",
         style = MaterialTheme.typography.bodySmall,
         color = if (isFailed) saltColors().error else MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
@@ -397,23 +397,9 @@ internal fun QueueScreen(
             val isSecondStage = entry.state == "Merging"
             val progressProvider: () -> Float = if (completedOnly) {
                 remember { { 1f } }
-            } else if (!observeProgress) {
-                remember(entry.progress) { { entry.progress.coerceIn(0f, 1f) } }
             } else {
-                val stageProgressAnim = remember(entry.id) { Animatable(entry.progress.coerceIn(0f, 1f)) }
-                var prevStage by remember(entry.id) { mutableStateOf(isSecondStage) }
-                LaunchedEffect(entry.progress, isSecondStage) {
-                    val target = entry.progress.coerceIn(0f, 1f)
-                    if (isSecondStage != prevStage) {
-                        prevStage = isSecondStage
-                        if (isSecondStage) {
-                            // Entering Stage 2: start cleanly from 0% without backward slide from 100%
-                            stageProgressAnim.snapTo(0f)
-                        }
-                    }
-                    stageProgressAnim.animateTo(target, tween(220))
-                }
-                remember(stageProgressAnim) { { stageProgressAnim.value } }
+                val latestProgress = rememberUpdatedState(entry.progress.coerceIn(0f, 1f))
+                remember { { latestProgress.value } }
             }
             val fileName = entry.finalFileName ?: entry.outputFileName
             val downloadStatus = if (entry.state == "Downloading") {
@@ -567,8 +553,11 @@ internal fun QueueScreen(
         }
     }
 
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) focusManager.clearFocus(force = false)
+    }
     val showScrollToTop = visible.isNotEmpty() && awayFromTop
-    Box(Modifier.fillMaxSize()) {
+    SaltTapOutsideToClearFocus(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -870,7 +859,7 @@ private fun QueueFilterSheet(
             }
             Column(
                 modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 val platforms = filter.platforms.takeUnless { QueuePlatform.All in it }.orEmpty()
                 QueueFilterGroup("平台 / 来源") {
@@ -951,7 +940,7 @@ private fun QueueFilterSheet(
 
 @Composable
 private fun QueueFilterGroup(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge)
         content()
     }
@@ -988,31 +977,47 @@ private fun <T> QueueFilterChips(
 ) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        for (option in options) {
-            val selected = isSelected(option)
-            val interaction = remember { MutableInteractionSource() }
-            val fill by animateColorAsState(if (selected) salt.accentSoftBg else salt.subCard, label = "queueChipFill")
-            val tint by animateColorAsState(if (selected) salt.accentSoftFg else colors.onSurfaceVariant, label = "queueChipTint")
-            val outline by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.45f) else salt.subtleBorder, label = "queueChipBorder")
-            FilterChip(
-                selected = selected,
-                onClick = { onSelect(option) },
-                label = { Text(label(option)) },
-                modifier = Modifier.saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
-                shape = RoundedCornerShape(10.dp),
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = fill,
-                    labelColor = tint,
-                    selectedContainerColor = fill,
-                    selectedLabelColor = tint,
-                ),
-                border = BorderStroke(1.dp, outline),
-                interactionSource = interaction,
-            )
+    val haptics = LocalAppHaptics.current
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in options) {
+                val selected = isSelected(option)
+                val interaction = remember { MutableInteractionSource() }
+                val fill by animateColorAsState(if (selected) salt.accentSoftBg else salt.subCard, label = "queueChipFill")
+                val tint by animateColorAsState(if (selected) salt.accentSoftFg else colors.onSurfaceVariant, label = "queueChipTint")
+                val outline by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.45f) else salt.subtleBorder, label = "queueChipBorder")
+                Surface(
+                    selected = selected,
+                    onClick = {
+                        haptics.perform(AppHapticKind.SubtleTick)
+                        onSelect(option)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .saltPressBounce(interactionSource = interaction, pressedScale = 0.94f, pressedAlpha = 0.86f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = fill,
+                    contentColor = tint,
+                    border = BorderStroke(1.dp, outline),
+                    interactionSource = interaction,
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label(option),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -2420,7 +2425,7 @@ fun RedownloadFormatSheet(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     ) {
                                         Text(
-                                            text = "${variant.label} · ${MediaSize.format(variant.estimatedBytes)}",
+                                            text = "${variant.label}  ${MediaSize.format(variant.estimatedBytes)}",
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                             ),

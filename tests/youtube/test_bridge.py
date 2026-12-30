@@ -58,26 +58,31 @@ class EngineTests(unittest.TestCase):
 
     def test_proxy_option_reaches_youtube_client(self):
         for value, expected in [(None, None), ("", ""), ("HTTP://localhost/", "http://localhost:80"),
+                                ("http://user:secret@localhost:8080", "http://user:secret@localhost:8080"),
+                                ("socks5://user:pass@127.0.0.1:1080", "socks5h://user:pass@127.0.0.1:1080"),
                                 ("socks5://[::1]:1081", "socks5h://[::1]:1081"),
                                 ("socks5h://[::1]:1081", "socks5h://[::1]:1081")]:
             with self.subTest(value=value):
                 module = MagicMock()
                 module.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = self.info
-                request = dict(op="inspect", id=self.info["id"])
+                request = dict(op="inspect", id=self.info["id"], preferIpv4=True, connectTimeout=25, retryCount=4)
                 if value is not None:
                     request["proxy"] = value
                 with patch.object(bridge, "ydl_module", module, create=True):
                     bridge.execute(request, "", Path.cwd())
                 options = module.YoutubeDL.call_args.args[0]
+                self.assertEqual(options["source_address"], "0.0.0.0")
+                self.assertEqual(options["socket_timeout"], 25)
+                self.assertEqual(options["retries"], 4)
                 if value is None:
                     self.assertNotIn("proxy", options)
                 else:
                     self.assertEqual(options["proxy"], expected)
 
-    def test_proxy_rejects_credentials_and_malformed_addresses(self):
-        invalid = ["http://user:secret@localhost:80", "http://localhost/%40secret", "http://localhost:",
-                   "socks5://localhost:65536", "http://localhost:0", "https://localhost", "http://localhost?",
-                   " http://localhost", "http://localhost\n:80", "http://[::1]extra:80", [], 1, False]
+    def test_proxy_rejects_malformed_addresses(self):
+        invalid = ["http://:secret@localhost:80", "http://a@b@localhost:80", "http://localhost/%40secret",
+                   "http://localhost:", "socks5://localhost:65536", "http://localhost:0", "https://localhost",
+                   "http://localhost?", " http://localhost", "http://localhost\n:80", "http://[::1]extra:80", [], 1, False]
         for value in invalid:
             with self.subTest(value=value), self.assertRaisesRegex(bridge.EngineError, "^InvalidProxy$"):
                 bridge.execute(dict(op="inspect", id=self.info["id"], proxy=value), "", Path.cwd())
@@ -336,3 +341,45 @@ class EngineTests(unittest.TestCase):
             self.assertFalse((Path(temp) / "video.track").exists())
         self.assertIsNone(bridge.exact_size(dict(self.video, protocol="m3u8_native")))
         self.assertIsNone(bridge.exact_size(dict(self.video, filesize=None, url="https://media.example/?clen=broken")))
+
+    def test_dual_track_progress_is_weighted_by_bytes_not_equal_halves(self):
+        video = track("137", "avc1.2", "none", 2000)
+        audio = track("140", "none", "mp4a.40.2", 100)
+        info = dict(self.info, formats=[video, audio])
+        choices = bridge.compatible(info)
+        reports = []
+
+        class FakeDownloader:
+            def __init__(self, *args):
+                self.hooks = []
+            def add_progress_hook(self, hook):
+                self.hooks.append(hook)
+            def download(self, name, data):
+                size = data["filesize"]
+                for h in self.hooks:
+                    h({"status": "downloading", "downloaded_bytes": size // 2, "total_bytes": size})
+                    h({"status": "finished", "downloaded_bytes": size, "total_bytes": size})
+                Path(name).write_bytes(b"x" * size)
+                return True, True
+
+        module = MagicMock()
+        module.downloader.get_suitable_downloader.return_value = FakeDownloader
+        with tempfile.TemporaryDirectory() as temp, patch.object(bridge, "ydl_module", module, create=True):
+            bridge.fetch_tracks(MagicMock(), info, choices, {"height": 1080, "format": "137+140"},
+                                Path(temp), lambda **row: reports.append(row.get("progress")))
+        values = [p for p in reports if p is not None]
+        self.assertTrue(all(a <= b for a, b in zip(values, values[1:])), f"non-monotonic: {values}")
+        # After video (2000 bytes) finishes out of 2100 total, progress must be ~0.952, not 0.5.
+        self.assertTrue(any(0.94 <= v <= 0.96 for v in values), f"expected ~0.952 after video, got {values}")
+        self.assertAlmostEqual(values[-1], 1.0, places=6)
+
+    def test_weighted_track_progress_handles_unknown_sizes_without_50_50_split(self):
+        # Video size known, audio size unknown: video gets ~92% share.
+        p_video_done = bridge.weighted_track_progress([1000, None], [0, 0], 0, 1000, 1000, True)
+        self.assertGreater(p_video_done, 0.90)
+        self.assertLess(p_video_done, 0.95)
+        # Neither size known: 92% / 8% fallback for video + audio.
+        p_unknown = bridge.weighted_track_progress([None, None], [0, 0], 0, 0, 0, True)
+        self.assertAlmostEqual(p_unknown, 0.92, places=3)
+        p_end = bridge.weighted_track_progress([None, None], [1000, 0], 1, 0, 0, True, previous=p_unknown)
+        self.assertEqual(p_end, 1.0)

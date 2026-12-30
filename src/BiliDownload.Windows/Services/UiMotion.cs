@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
@@ -396,5 +399,244 @@ public static class UiMotion
             }
             cts?.Dispose();
         }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, CancellationTokenSource> ButtonAnimTokens = new();
+
+    public static void SetButtonContentAnimated(Button button, string newText)
+    {
+        if (button.Content is string existing && string.Equals(existing, newText, StringComparison.Ordinal))
+            return;
+        if (IsSmokeTest || !button.IsLoaded)
+        {
+            button.Content = newText;
+            return;
+        }
+        if (ButtonAnimTokens.TryGetValue(button, out var prev))
+        {
+            prev.Cancel();
+            prev.Dispose();
+            ButtonAnimTokens.Remove(button);
+        }
+        var cts = new CancellationTokenSource();
+        ButtonAnimTokens.Add(button, cts);
+        _ = RunButtonTextTransitionAsync(button, newText, cts);
+    }
+
+    private static async Task RunButtonTextTransitionAsync(Button button, string newText, CancellationTokenSource cts)
+    {
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(button);
+            var compositor = visual.Compositor;
+            if (button.ActualWidth > 0 && button.ActualHeight > 0)
+                visual.CenterPoint = new Vector3((float)(button.ActualWidth / 2.0), (float)(button.ActualHeight / 2.0), 0f);
+
+            var fadeOut = compositor.CreateScalarKeyFrameAnimation();
+            fadeOut.InsertKeyFrame(1f, 0.55f);
+            fadeOut.Duration = TimeSpan.FromMilliseconds(90);
+            var scaleOut = compositor.CreateVector3KeyFrameAnimation();
+            scaleOut.InsertKeyFrame(1f, new Vector3(0.94f, 0.94f, 1f));
+            scaleOut.Duration = TimeSpan.FromMilliseconds(90);
+            visual.StartAnimation("Opacity", fadeOut);
+            visual.StartAnimation("Scale", scaleOut);
+
+            await Task.Delay(90, cts.Token);
+            button.Content = newText;
+
+            var fadeIn = compositor.CreateScalarKeyFrameAnimation();
+            fadeIn.InsertKeyFrame(1f, 1f);
+            fadeIn.Duration = TimeSpan.FromMilliseconds(150);
+            var scaleIn = compositor.CreateSpringVector3Animation();
+            scaleIn.FinalValue = new Vector3(1f, 1f, 1f);
+            scaleIn.DampingRatio = 0.72f;
+            scaleIn.Period = TimeSpan.FromMilliseconds(45);
+            visual.StartAnimation("Opacity", fadeIn);
+            visual.StartAnimation("Scale", scaleIn);
+        }
+        catch (OperationCanceledException)
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(button);
+            visual.Opacity = 1f;
+            visual.Scale = new Vector3(1f, 1f, 1f);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Button text animation failed: {ex.GetType().Name}");
+            button.Content = newText;
+        }
+        finally
+        {
+            if (ButtonAnimTokens.TryGetValue(button, out var active) && ReferenceEquals(active, cts))
+                ButtonAnimTokens.Remove(button);
+            cts.Dispose();
+        }
+    }
+
+    public static void AnimateThemeModeIcons(UIElement sunIcon, UIElement moonIcon, bool isDark, bool animate)
+    {
+        var sunVisual = ElementCompositionPreview.GetElementVisual(sunIcon);
+        var moonVisual = ElementCompositionPreview.GetElementVisual(moonIcon);
+        static void Center(Visual v, UIElement el)
+        {
+            var w = el is FrameworkElement fe && fe.ActualWidth > 0 ? (float)(fe.ActualWidth / 2.0) : 9f;
+            var h = el is FrameworkElement fe2 && fe2.ActualHeight > 0 ? (float)(fe2.ActualHeight / 2.0) : 9f;
+            v.CenterPoint = new Vector3(w, h, 0f);
+        }
+        Center(sunVisual, sunIcon);
+        Center(moonVisual, moonIcon);
+
+        var sunOpacity = isDark ? 0f : 1f;
+        var moonOpacity = isDark ? 1f : 0f;
+        var sunScale = isDark ? 0.55f : 1f;
+        var moonScale = isDark ? 1f : 0.55f;
+        var sunAngle = isDark ? 90f : 0f;
+        var moonAngle = isDark ? 0f : -90f;
+
+        if (!animate || IsSmokeTest)
+        {
+            sunVisual.StopAnimation("Opacity");
+            sunVisual.StopAnimation("Scale");
+            sunVisual.StopAnimation("RotationAngleInDegrees");
+            moonVisual.StopAnimation("Opacity");
+            moonVisual.StopAnimation("Scale");
+            moonVisual.StopAnimation("RotationAngleInDegrees");
+            sunVisual.Opacity = sunOpacity;
+            sunVisual.Scale = new Vector3(sunScale, sunScale, 1f);
+            sunVisual.RotationAngleInDegrees = sunAngle;
+            moonVisual.Opacity = moonOpacity;
+            moonVisual.Scale = new Vector3(moonScale, moonScale, 1f);
+            moonVisual.RotationAngleInDegrees = moonAngle;
+            return;
+        }
+
+        // Retargetable spring animations naturally interrupt and preserve velocity on rapid switching.
+        void StartSpring(Visual visual, float targetOpacity, float targetScale, float targetAngle)
+        {
+            var c = visual.Compositor;
+            var op = c.CreateSpringScalarAnimation();
+            op.FinalValue = targetOpacity;
+            op.DampingRatio = 0.85f;
+            op.Period = TimeSpan.FromMilliseconds(48);
+            visual.StartAnimation("Opacity", op);
+
+            var sc = c.CreateSpringVector3Animation();
+            sc.FinalValue = new Vector3(targetScale, targetScale, 1f);
+            sc.DampingRatio = 0.70f;
+            sc.Period = TimeSpan.FromMilliseconds(55);
+            visual.StartAnimation("Scale", sc);
+
+            var rot = c.CreateSpringScalarAnimation();
+            rot.FinalValue = targetAngle;
+            rot.DampingRatio = 0.72f;
+            rot.Period = TimeSpan.FromMilliseconds(60);
+            visual.StartAnimation("RotationAngleInDegrees", rot);
+        }
+
+        StartSpring(sunVisual, sunOpacity, sunScale, sunAngle);
+        StartSpring(moonVisual, moonOpacity, moonScale, moonAngle);
+    }
+
+    public static void EnableTapOutsideAnyTextInputUnfocus(FrameworkElement rootContainer)
+    {
+        rootContainer.UseSystemFocusVisuals = false;
+        rootContainer.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (rootContainer.XamlRoot is not { } root) return;
+            if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is not DependencyObject focused) return;
+            var focusedInput = FindTextInputAncestor(focused, rootContainer);
+            if (focusedInput == null) return;
+            if (e.OriginalSource is DependencyObject source)
+            {
+                if (IsSameOrDescendant(source, focusedInput)) return;
+                if (HasInteractiveControlAncestor(source, rootContainer)) return;
+            }
+            if (rootContainer is Control ctrl)
+            {
+                ctrl.IsTabStop = true;
+                ctrl.Focus(FocusState.Programmatic);
+            }
+            else if (FindFocusablePage(focusedInput) is { } page)
+            {
+                page.UseSystemFocusVisuals = false;
+                page.IsTabStop = true;
+                page.Focus(FocusState.Programmatic);
+            }
+        }), handledEventsToo: true);
+    }
+
+    private static DependencyObject? FindTextInputAncestor(DependencyObject? node, DependencyObject stopAt)
+    {
+        var current = node;
+        while (current != null && !ReferenceEquals(current, stopAt))
+        {
+            if (current is TextBox or PasswordBox or NumberBox or AutoSuggestBox)
+                return current;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private static Page? FindFocusablePage(DependencyObject? node)
+    {
+        var current = node;
+        while (current != null)
+        {
+            if (current is Page page) return page;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    public static void EnableTapOutsideTextBoxUnfocus(Page page, params TextBox[] boxes)
+    {
+        if (boxes.Length == 0) return;
+        page.UseSystemFocusVisuals = false;
+        page.IsTabStop = true;
+        page.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (page.XamlRoot is not { } root) return;
+            if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is not DependencyObject focused) return;
+            TextBox? focusedBox = null;
+            foreach (var box in boxes)
+            {
+                if (IsSameOrDescendant(focused, box))
+                {
+                    focusedBox = box;
+                    break;
+                }
+            }
+            if (focusedBox == null) return;
+            if (e.OriginalSource is DependencyObject source)
+            {
+                if (IsSameOrDescendant(source, focusedBox)) return;
+                if (HasInteractiveControlAncestor(source, page)) return;
+            }
+            page.Focus(FocusState.Programmatic);
+        }), handledEventsToo: true);
+    }
+
+    private static bool IsSameOrDescendant(DependencyObject? node, DependencyObject ancestor)
+    {
+        var current = node;
+        while (current != null)
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private static bool HasInteractiveControlAncestor(DependencyObject? node, DependencyObject stopAt)
+    {
+        var current = node;
+        while (current != null && !ReferenceEquals(current, stopAt))
+        {
+            if (current is TextBox or PasswordBox or NumberBox or AutoSuggestBox or ComboBox
+                or Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)
+                return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return false;
     }
 }

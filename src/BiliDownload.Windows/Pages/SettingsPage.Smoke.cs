@@ -32,14 +32,9 @@ public sealed partial class SettingsPage
             CheckSegmentBounds(ThemeRow, ThemeSegment);
             CheckSegmentBounds(DensityRow, DensitySegment);
 
-            ShowSettingDescriptionsSwitch.IsOn = false;
             var descriptions = settingDescriptions.SelectMany(group => group).ToArray();
-            if (descriptions.Length == 0 || descriptions.Any(element => element.Visibility != Visibility.Collapsed) ||
-                App.Services.Settings.ShowSettingDescriptions)
-                throw new InvalidOperationException("Hiding setting descriptions did not update the panels or preferences.");
-            ShowSettingDescriptionsSwitch.IsOn = true;
-            if (descriptions.Any(element => element.Visibility != Visibility.Visible) || !App.Services.Settings.ShowSettingDescriptions)
-                throw new InvalidOperationException("Showing setting descriptions did not restore the panels or preferences.");
+            if (descriptions.Length == 0 || descriptions.Any(element => element.Visibility != Visibility.Collapsed))
+                throw new InvalidOperationException("Setting descriptions should stay collapsed.");
 
             var proxy = new NetworkSettings(ProxyMode.Custom, " SOCKS5://LOCALHOST:1080/ ", "1.2.3.4");
             var legacy = PortableBackup.Create(original with { Network = proxy, ShowHomeQuickFab = false }, [],
@@ -60,7 +55,7 @@ public sealed partial class SettingsPage
             App.Services.SaveSettings(imported);
             SyncPortableControls(imported);
             var parseShortcut = ShortcutSettings.FindName("ParseShortcut") as Button;
-            if (ShowSettingDescriptionsSwitch.IsOn || ShowHomeQuickFabSwitch.IsOn ||
+            if (ShowHomeQuickFabSwitch.IsOn ||
                 AutoJumpQueueSwitch.IsOn != imported.AutoJumpToQueueOnDownload ||
                 AutoJumpCompletedSwitch.IsOn != imported.AutoJumpToCompletedOnFinish ||
                 parseShortcut?.Content as string != "Alt + Enter")

@@ -61,7 +61,7 @@ public static class AudioExporter
     }
 
     public static async Task ExportAsync(string executable, IReadOnlyList<string> inputs, AudioOutput output, MediaItem item, string path,
-        CancellationToken ct, HttpClient? coverRequests = null)
+        CancellationToken ct, HttpClient? coverRequests = null, Func<double, string, Task>? onProgress = null)
     {
         var head = new byte[12];
         using (var file = File.OpenRead(inputs[0])) file.ReadExactly(head);
@@ -71,14 +71,40 @@ public static class AudioExporter
             ".mp3" => magic.StartsWith("ID3") || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0), _ => false };
         if (direct)
         {
+            if (onProgress != null) await onProgress(0.05, "复制原始音频");
             await using var input = File.OpenRead(inputs[0]); await using var dest = File.Create(path);
-            await input.CopyToAsync(dest, ct);
+            var totalBytes = input.Length;
+            if (onProgress == null || totalBytes <= 0)
+            {
+                await input.CopyToAsync(dest, ct);
+            }
+            else
+            {
+                var buffer = new byte[128 * 1024];
+                long copied = 0;
+                var lastTick = Environment.TickCount64;
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct)) > 0)
+                {
+                    await dest.WriteAsync(buffer.AsMemory(0, read), ct);
+                    copied += read;
+                    var now = Environment.TickCount64;
+                    if (now - lastTick >= 150 || copied >= totalBytes)
+                    {
+                        lastTick = now;
+                        var frac = Math.Clamp((double)copied / totalBytes, 0, 1);
+                        await onProgress(0.05 + frac * 0.81, $"复制原始音频 ({(int)Math.Round(frac * 100)}%)");
+                    }
+                }
+            }
         }
         else
         {
             var muxer = Muxer(output.Extension);
             if (!await Supports(executable, "-muxers", muxer, ct)) throw NeedTool();
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", "file" };
+            var label = output.Mp3Kbps > 0 ? "正在转码 MP3" : "正在封装音频";
+            if (onProgress != null) await onProgress(0.05, label);
+            var args = new List<string> { "-hide_banner", "-loglevel", onProgress == null ? "error" : "info", "-nostdin", "-y", "-protocol_whitelist", "file" };
             if (inputs.Count > 1)
             {
                 var list = Path.Combine(Path.GetDirectoryName(path)!, "audio-segments.txt");
@@ -89,13 +115,23 @@ public static class AudioExporter
             args.AddRange(["-map","0:a:0","-vn","-c:a",output.Mp3Kbps > 0 ? "libmp3lame" : "copy"]);
             if (output.Mp3Kbps > 0) args.AddRange(["-b:a",output.Mp3Kbps+"k","-ac",output.Track.Channels == 1 ? "1" : "2"]);
             if (muxer == "mp4") args.AddRange(["-movflags","+faststart"]);
+            if (onProgress != null) args.AddRange(["-nostats", "-progress", "pipe:1"]);
             args.AddRange(["-f",muxer,path]);
-            try { await MediaDownloader.RunAsync(executable, args, ct, requireAudio: item.X != null); }
+            var tracker = onProgress == null ? null : new FfmpegProgressTracker(frac =>
+                onProgress(0.05 + Math.Clamp(frac, 0, 1) * 0.81, $"{label} ({(int)Math.Round(Math.Clamp(frac, 0, 1) * 100)}%)"));
+            try
+            {
+                await MediaDownloader.RunWithDiagnosticsAsync(executable, args, ct, requireAudio: item.X != null,
+                    onOutputLine: tracker == null ? null : tracker.ReportAsync,
+                    onDiagnosticLine: tracker == null ? null : tracker.ReadDiagnostic);
+            }
             catch (BiliException ex) when (ex.Kind != BiliErrorKind.NoAudio && (output.Track.Mixed || output.Mp3Kbps == 0)) { throw new BiliException("音轨封装失败。请确认已安装完整版 FFmpeg，并检查源文件。", BiliErrorKind.AudioComponent); }
         }
         var tags = output.Track.Tags ?? new MusicTags(item.PartCount > 1 ? item.PartTitle : item.Title, Cover: item.Cover);
         byte[]? image = null;
         if (Uri.TryCreate(tags.Cover, UriKind.Absolute, out var raw) && BiliMediaCdn.SecureUri(raw) is { } url)
+        {
+            if (onProgress != null) await onProgress(0.88, "获取封面");
             try {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
@@ -114,7 +150,9 @@ public static class AudioExporter
                     break;
                 }
             } catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or IOException) { }
+        }
         ct.ThrowIfCancellationRequested();
+        if (onProgress != null) await onProgress(0.92, "写入音频标签");
         using var tagged = TagLib.File.Create(path, TagLib.ReadStyle.None);
         tagged.Tag.Title = tags.Title;
         if (!string.IsNullOrWhiteSpace(tags.Artist)) tagged.Tag.Performers = [tags.Artist];
