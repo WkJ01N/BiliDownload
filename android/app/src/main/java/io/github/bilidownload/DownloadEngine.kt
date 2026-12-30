@@ -547,11 +547,14 @@ class DownloadEngine(private val context: Application) {
             selection.mp3Kbps > 0 -> "正在转码 MP3"
             else -> "处理音频"
         }
-        status(.05f, stageLabel)
+        status(.35f, stageLabel)
+        val stageStartNs = System.nanoTime()
         val reportBodyProgress: (Float) -> Unit = { frac ->
             val clamped = frac.coerceIn(0f, 1f)
-            val pct = (clamped * 100f).toInt().coerceIn(0, 100)
-            status(0.05f + clamped * 0.81f, "$stageLabel ($pct%)")
+            if (clamped > 0.02f && clamped < 0.99f && System.nanoTime() - stageStartNs >= 250_000_000L) {
+                val pct = (clamped * 100f).toInt().coerceIn(1, 99)
+                status(0.35f + clamped * 0.45f, "$stageLabel ($pct%)")
+            }
         }
         val ffmpeg: suspend () -> Unit = {
             timedAudioStage("FFmpeg") { BiliApplication.audio.convert(videos, output, selection, onProgress = reportBodyProgress) }
@@ -572,9 +575,9 @@ class DownloadEngine(private val context: Application) {
         }
         ensureActive()
         if (youtubeOriginal) {
-            if (cover != null && !cover.isCompleted) status(.88f, "获取封面")
+            if (cover != null && !cover.isCompleted) status(.82f, "获取封面")
             val bytes = cover?.await()
-            status(.91f, "写入音频标签")
+            status(.90f, "写入音频标签")
             timedAudioStage("tags") { AudioTags.writePrepared(output, tags, bytes) }
         } else {
             status(.90f, "写入音频标签")

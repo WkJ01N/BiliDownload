@@ -154,9 +154,10 @@ class DownloadProgressTest {
         parser.onLine("out_time_us=30000000")
         parser.onLine("out_time_us=15000000")
         parser.onLine("out_time=00:01:00.000000")
+        parser.onLine("size=     256kB time=00:01:30.00 bitrate= 128.0kbits/s speed=42.0x")
         parser.onLine("progress=end")
         parser.onLine("progress=end")
-        assertEquals(listOf(0.25f, 0.5f, 1.0f), values)
+        assertEquals(listOf(0.25f, 0.5f, 0.75f, 1.0f), values)
         assertEquals(25 * 3600.0 + 30 * 60.0 + 10.5, requireNotNull(FfmpegProgressParser.parseClockSeconds("25:30:10.50")), 0.001)
     }
 }

@@ -47,7 +47,7 @@ internal class FfmpegProgressParser(private val onProgress: (Float) -> Unit) {
                 trimmed.substring("out_time_us=".length).trim().toLongOrNull()?.takeIf { it >= 0L }?.let { it / 1_000_000.0 }
             trimmed.startsWith("out_time=") ->
                 parseClockSeconds(trimmed.substring("out_time=".length))
-            else -> null
+            else -> TIME_STAT.find(trimmed)?.groupValues?.getOrNull(1)?.let(::parseClockSeconds)
         } ?: return
         val fraction = (elapsedSeconds / duration).toFloat().coerceIn(0f, 1f)
         if (fraction > lastFraction) {
@@ -58,6 +58,7 @@ internal class FfmpegProgressParser(private val onProgress: (Float) -> Unit) {
 
     companion object {
         private val CLOCK = Regex("""^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$""")
+        private val TIME_STAT = Regex("""\btime=(\d+:\d{2}:\d{2}(?:\.\d+)?)""")
 
         internal fun parseClockSeconds(raw: String): Double? {
             val match = CLOCK.matchEntire(raw.trim()) ?: return null
@@ -142,7 +143,7 @@ class AudioProcessor(context: Context) {
                 "-filter_complex", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
                 "-loop", "0",
             )
-            if (onProgress != null) args += listOf("-nostats", "-progress", "pipe:1")
+            if (onProgress != null) args += "-stats"
             args + listOf("-f", "gif", staged.absolutePath)
         }
     }
@@ -169,7 +170,7 @@ class AudioProcessor(context: Context) {
         if (levelIdx >= 0 && levelIdx + 1 < result.size) result[levelIdx + 1] = "info"
         val formatIdx = result.lastIndexOf("-f")
         val insertAt = if (formatIdx >= 0) formatIdx else result.size
-        result.addAll(insertAt, listOf("-nostats", "-progress", "pipe:1"))
+        result.add(insertAt, "-stats")
         return result
     }
 
@@ -190,7 +191,7 @@ class AudioProcessor(context: Context) {
                 args += listOf("-f", "concat", "-safe", "0", "-i", playlist.absolutePath)
             }
             if (audio != null) args += listOf("-protocol_whitelist", "file", "-i", audio.absolutePath)
-            val progressFlags = if (onProgress != null) listOf("-nostats", "-progress", "pipe:1") else emptyList()
+            val progressFlags = if (onProgress != null) listOf("-stats") else emptyList()
             args + options + progressFlags + listOf("-f", muxer, staged.absolutePath)
         }
     }
@@ -244,8 +245,21 @@ class AudioProcessor(context: Context) {
         val readerJob = if (onLine != null) {
             async(Dispatchers.IO) {
                 runCatching {
-                    process.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach(onLine)
+                    process.inputStream.bufferedReader().use { reader ->
+                        val line = StringBuilder()
+                        while (true) {
+                            val ch = reader.read()
+                            if (ch < 0) break
+                            if (ch == '\r'.code || ch == '\n'.code) {
+                                if (line.isNotEmpty()) {
+                                    onLine(line.toString())
+                                    line.setLength(0)
+                                }
+                            } else if (line.length < 4096) {
+                                line.append(ch.toChar())
+                            }
+                        }
+                        if (line.isNotEmpty()) onLine(line.toString())
                     }
                 }
             }
