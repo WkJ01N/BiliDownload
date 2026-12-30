@@ -215,7 +215,7 @@ internal fun HomeScreen(
         if (audio.isEmpty() || other.isEmpty()) media else other + audio
     }
     val hasModeChoice = remember(media) {
-        media.any { it.netease == null && it.externalPlatform?.audioOnly != true && (it.x == null || it.x.audio) }
+        media.any { it.netease == null && !it.isExternalDirectMedia && !it.isExternalAudioItem && (it.x == null || it.x.audio) }
     }
     val hasAudio = remember(media, mode) { media.any(audioMode) }
     val hasVideo = remember(media, mode) { media.any(videoMode) }
@@ -960,18 +960,23 @@ internal fun HomeScreen(
                     item.youtubeId != null -> "YouTube"
                     else -> "Bilibili"
                 }
-                val kindLabel = when (item.x?.kind) {
-                    "markdown" -> "正文"
-                    "image" -> "图片"
-                    "gif" -> "动图"
-                    "video" -> "视频"
-                    else -> when {
-                        item.music -> "音乐"
-                        item.usesBridge -> "视频"
-                        item.kind == "bangumi" -> "番剧"
-                        item.kind == "course" -> "课程"
-                        else -> "投稿"
+                val kindLabel = when {
+                    item.x?.kind == "markdown" -> "正文"
+                    item.x?.kind == "image" || item.isExternalImage -> "图片"
+                    item.x?.kind == "gif" || item.isExternalUgoira -> "动图"
+                    item.isExternalFile -> when (item.externalExtension?.lowercase()) {
+                        ".osz" -> "谱面"
+                        ".mp3", ".ogg", ".flac", ".wav", ".m4a" -> "音频"
+                        ".mp4", ".mkv", ".webm", ".avi" -> "视频"
+                        else -> "文件"
                     }
+                    item.externalMediaKind == "audio" -> "音频"
+                    item.x?.kind == "video" || item.externalMediaKind == "video" -> "视频"
+                    item.music -> "音乐"
+                    item.usesBridge -> "视频"
+                    item.kind == "bangumi" -> "番剧"
+                    item.kind == "course" -> "课程"
+                    else -> "投稿"
                 }
 
                 SaltCard(

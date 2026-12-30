@@ -2035,17 +2035,16 @@ def execute_platform(request, work, proxy):
                         if collection is not None:
                             return _strip_internal_fields(collection)
                     raise EngineError("PlatformUnavailable")
-                if operation == "inspect":
+                has_entry_attachment = isinstance(attachment, str) and attachment.startswith("entry-") and attachment[6:].isdigit()
+                if operation == "inspect" and not has_entry_attachment:
                     # Instagram carousels can mix videos and images; prefer full page collection if available.
                     if platform == "instagram":
                         page_col = _try_page_collection(platform, url, public, proxy, platform_cookies)
                         if page_col is not None and len(page_col["items"]) >= len(entries):
                             return _strip_internal_fields(page_col)
                     return _playlist_entries_to_collection(info, platform, public, audio_only)
-                # Fetch a specific entry from a multi-entry playlist/carousel
-                entry_idx = 1
-                if isinstance(attachment, str) and attachment.startswith("entry-") and attachment[6:].isdigit():
-                    entry_idx = int(attachment[6:])
+                # Inspect or fetch a specific entry from a multi-entry playlist/carousel
+                entry_idx = int(attachment[6:]) if has_entry_attachment else 1
                 if not (1 <= entry_idx <= len(entries)):
                     raise EngineError("TrackChanged")
                 info = entries[entry_idx - 1]

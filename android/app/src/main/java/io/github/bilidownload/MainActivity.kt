@@ -553,10 +553,11 @@ class MainActivity : ComponentActivity() {
             val sizeCache = remember { mutableStateMapOf<String, List<Variant>>() }
 
             fun audioMode(item: MediaItem) = when {
-                item.netease != null || item.externalPlatform?.audioOnly == true -> true
+                item.isExternalDirectMedia -> false
+                item.netease != null || item.isExternalAudioItem -> true
                 else -> (item.x == null || item.x.audio && item.x.kind == "video") && (mode == 2 || mode == 0 && item.music)
             }
-            fun videoMode(item: MediaItem) = item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
+            fun videoMode(item: MediaItem) = !item.isExternalDirectMedia && item.netease == null && (item.x == null || item.x.video) && !audioMode(item)
             fun neteaseCode(item: MediaItem) = NeteaseQuality.selectedCode(item, neteaseQuality)
             fun output(item: MediaItem): AudioOutput? {
                 if (!audioMode(item)) return null
@@ -567,6 +568,7 @@ class MainActivity : ComponentActivity() {
                 return AudioOutput(actual, mp3Kbps)
             }
             fun ext(item: MediaItem) = when {
+                item.isExternalDirectMedia -> item.externalExtension ?: if (item.isExternalUgoira) ".gif" else ".jpg"
                 audioMode(item) -> output(item)?.extension ?: if (mp3) ".mp3" else ".m4a"
                 item.x?.kind == "gif" && item.id in gifIds -> ".gif"
                 else -> item.x?.extension ?: ".mp4"

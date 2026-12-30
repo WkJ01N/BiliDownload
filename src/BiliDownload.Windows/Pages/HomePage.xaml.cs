@@ -263,6 +263,17 @@ public sealed partial class HomePage : Page
                 : Item.PlaylistId?.StartsWith("ne:album:", StringComparison.Ordinal) == true ? "专辑"
                 : Item.PlaylistId?.StartsWith("ne:artist:", StringComparison.Ordinal) == true ? "歌手"
                 : "歌曲")
+            : Item.IsExternalImage ? "图片"
+            : Item.IsExternalUgoira ? "动图"
+            : Item.IsExternalFile ? (Item.ExternalExtension?.ToLowerInvariant() switch
+            {
+                ".osz" => "谱面",
+                ".mp3" or ".ogg" or ".flac" or ".wav" or ".m4a" => "音频",
+                ".mp4" or ".mkv" or ".webm" or ".avi" => "视频",
+                _ => "文件",
+            })
+            : Item.ExternalMediaKind == "audio" ? "音频"
+            : Item.ExternalMediaKind == "video" ? "视频"
             : Item.X?.Kind switch
         {
             "markdown" => "正文",
@@ -903,6 +914,12 @@ public sealed partial class HomePage : Page
                 }
                 else
                 {
+                    if (item.IsExternalDirectMedia)
+                    {
+                        if (item.IsExternalUgoira) await AudioExporter.CheckGifAsync(ffmpeg, default);
+                        pending.Add((request, 0, null, null, null));
+                        continue;
+                    }
                     if (item.X is { } x && x.Kind != "video")
                     {
                         if (x.Kind == "gif" && x.ExportGif) await AudioExporter.CheckGifAsync(ffmpeg, default);
@@ -932,7 +949,7 @@ public sealed partial class HomePage : Page
                             s.Audio?.Mp3Kbps == t.AudioOutput?.Mp3Kbps)).Select(t => t.Id.ToString()).ToArray();
                     item = item with { X = doc with { Related = related } };
                 }
-                var extension = task.Audio?.Extension ?? item.X?.OutputExtension ?? ".mp4";
+                var extension = task.Audio?.Extension ?? item.ItemExtension();
                 var customName = task.Request.CustomName;
                 var fileName = FileNaming.Render(item, settings.FileNameTemplate, customName, extension,
                     task.NamingQuality, task.Audio);
@@ -1024,7 +1041,7 @@ public sealed partial class HomePage : Page
         var anyAudio = resolvedItems.Any(AudioMode);
         UiMotion.SetVisibilityAnimated(ExportBox, anyAudio, offsetY: -4, revealMs: 180, hideMs: 120);
         UiMotion.SetVisibilityAnimated(RateBox, anyAudio && ExportBox.SelectedIndex == 1, offsetY: -4, revealMs: 180, hideMs: 120);
-        UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
+        UiMotion.SetVisibilityAnimated(ModeBox, resolvedItems.Any(i => !AudioOnly(i) && !i.IsExternalDirectMedia && (i.X == null || i.X.HasAudio)), offsetY: -4, revealMs: 180, hideMs: 120);
         var video = selected.FirstOrDefault(row => VideoQuality(row.Item))?.Item;
         UiMotion.SetVisibilityAnimated(QualityBox, video != null, offsetY: -4, revealMs: 180, hideMs: 120);
         SyncHomeDanmakuControls();
@@ -1050,7 +1067,12 @@ public sealed partial class HomePage : Page
                 await SetVideoQualityAsync(video, (QualityBox.SelectedItem as MediaVariant)?.Quality, ct);
             foreach (var row in selected)
             {
-                if (row.Item.X is { } x && !VideoQuality(row.Item) && !AudioMode(row.Item))
+                if (row.Item.IsExternalDirectMedia)
+                {
+                    row.SizeText = Extension(row.Item).TrimStart('.').ToUpperInvariant();
+                    summaryEntries.Add(new SelectionSizeEntry(NormalBytes: null));
+                }
+                else if (row.Item.X is { } x && !VideoQuality(row.Item) && !AudioMode(row.Item))
                 {
                     var bytes = x.Kind == "markdown" ? System.Text.Encoding.UTF8.GetByteCount(x.Markdown ?? "") : x.Bytes;
                     row.SizeText = Extension(row.Item).TrimStart('.').ToUpperInvariant() + "  " + MediaSize.Format(bytes);

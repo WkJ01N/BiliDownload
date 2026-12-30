@@ -25,8 +25,10 @@ data class MediaItem(val id: String, val title: String, val partTitle: String, v
     internal val isExternalImage: Boolean get() = externalPlatform != null && externalMediaKind == "image"
     internal val isExternalUgoira: Boolean get() = externalPlatform != null && externalMediaKind == "ugoira"
     internal val isExternalFile: Boolean get() = externalPlatform != null && externalMediaKind == "file"
-    internal val isExternalDirectMedia: Boolean get() = isExternalImage || isExternalUgoira || isExternalFile
-    internal val isExternalAudioItem: Boolean get() = externalPlatform != null &&
+    internal val isExternalDirectAttachment: Boolean get() = externalPlatform != null &&
+        externalAttachment != null && !externalAttachment.startsWith("entry-")
+    internal val isExternalDirectMedia: Boolean get() = isExternalImage || isExternalUgoira || isExternalFile || isExternalDirectAttachment
+    internal val isExternalAudioItem: Boolean get() = externalPlatform != null && !isExternalDirectAttachment &&
         (externalMediaKind == "audio" || (externalMediaKind == null && externalPlatform.audioOnly))
     fun canonicalUrl(): String =
         sourceUrl?.takeIf { it.isNotBlank() }

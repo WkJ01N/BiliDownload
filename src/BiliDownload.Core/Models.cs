@@ -23,9 +23,12 @@ public record MediaItem(string Id, string Title, string PartTitle, string Cover,
     [JsonIgnore]
     public bool IsExternalFile => ExternalPlatform != null && ExternalMediaKind == "file";
     [JsonIgnore]
-    public bool IsExternalDirectMedia => IsExternalImage || IsExternalUgoira || IsExternalFile;
+    public bool IsExternalDirectAttachment => ExternalPlatform != null &&
+        ExternalAttachment != null && !ExternalAttachment.StartsWith("entry-", StringComparison.Ordinal);
     [JsonIgnore]
-    public bool IsExternalAudioItem => ExternalPlatform != null &&
+    public bool IsExternalDirectMedia => IsExternalImage || IsExternalUgoira || IsExternalFile || IsExternalDirectAttachment;
+    [JsonIgnore]
+    public bool IsExternalAudioItem => ExternalPlatform != null && !IsExternalDirectAttachment &&
         (ExternalMediaKind == "audio" || (ExternalMediaKind == null && ExternalMediaLink.IsAudioOnly(ExternalPlatform.Value)));
 
     public string ItemExtension() => X?.OutputExtension ?? ExternalExtension ?? ".mp4";
