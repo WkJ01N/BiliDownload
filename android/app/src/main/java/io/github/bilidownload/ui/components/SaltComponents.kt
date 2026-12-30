@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationEndReason
 import androidx.compose.animation.core.Easing
@@ -37,6 +36,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
@@ -98,6 +100,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -445,6 +448,12 @@ fun Modifier.saltCombinedPressBounce(
         )
 }
 
+private object NoOpSaltIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = object : Modifier.Node() {}
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = 0
+}
+
 @Composable
 private fun SaltSurfaceButton(
     onClick: () -> Unit,
@@ -470,48 +479,44 @@ private fun SaltSurfaceButton(
         pressedAlpha = pressedAlpha,
         highlightAlpha = highlightAlpha,
     )
-    val containerColor by animateColorAsState(
-        targetValue = if (enabled) colors.containerColor else colors.disabledContainerColor,
-        animationSpec = tween(150),
-        label = "saltBtnContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (enabled) colors.contentColor else colors.disabledContentColor,
-        animationSpec = tween(150),
-        label = "saltBtnContent",
-    )
+    val containerColor = if (enabled) colors.containerColor else colors.disabledContainerColor
+    val contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
     val haptics = LocalAppHaptics.current
-    Surface(
-        onClick = {
-            haptics.perform(AppHapticKind.ButtonClick)
-            onClick()
-        },
-        modifier = modifier
-            .semantics { role = Role.Button }
-            .then(press.modifier),
-        enabled = enabled,
-        shape = shape,
-        color = containerColor,
-        contentColor = contentColor,
-        border = border,
-        interactionSource = interactionSource,
-    ) {
-        ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
-            Row(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
-                    .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f))
-                    .drawBehind {
-                        val a = press.highlightAlpha()
-                        if (a > 0.001f) {
-                            drawRect(highlightColor.copy(alpha = a))
-                        }
-                    }
-                    .padding(contentPadding),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-                content = content,
-            )
+    val outerIndication = LocalIndication.current
+    CompositionLocalProvider(LocalIndication provides NoOpSaltIndication) {
+        Surface(
+            onClick = {
+                haptics.perform(AppHapticKind.ButtonClick)
+                onClick()
+            },
+            modifier = modifier
+                .semantics { role = Role.Button }
+                .then(press.modifier),
+            enabled = enabled,
+            shape = shape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            interactionSource = interactionSource,
+        ) {
+            CompositionLocalProvider(LocalIndication provides outerIndication) {
+                ProvideTextStyle(value = MaterialTheme.typography.labelLarge) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
+                            .drawBehind {
+                                val a = press.highlightAlpha()
+                                if (a > 0.001f) {
+                                    drawRect(highlightColor.copy(alpha = a))
+                                }
+                            }
+                            .padding(contentPadding),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = content,
+                    )
+                }
+            }
         }
     }
 }
@@ -704,32 +709,37 @@ fun SaltIconButton(
     val containerColor = if (enabled) colors.containerColor else colors.disabledContainerColor
     val contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
     val haptics = LocalAppHaptics.current
-    Surface(
-        onClick = {
-            haptics.perform(AppHapticKind.ButtonClick)
-            onClick()
-        },
-        modifier = modifier
-            .semantics { role = Role.Button }
-            .then(press.modifier),
-        enabled = enabled,
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = contentColor,
-        interactionSource = interactionSource,
-    ) {
-        Box(
-            modifier = Modifier
-                .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
-                .drawBehind {
-                    val a = press.highlightAlpha()
-                    if (a > 0.001f) {
-                        drawRect(highlightColor.copy(alpha = a))
-                    }
-                },
-            contentAlignment = Alignment.Center,
-            content = { content() },
-        )
+    val outerIndication = LocalIndication.current
+    CompositionLocalProvider(LocalIndication provides NoOpSaltIndication) {
+        Surface(
+            onClick = {
+                haptics.perform(AppHapticKind.ButtonClick)
+                onClick()
+            },
+            modifier = modifier
+                .semantics { role = Role.Button }
+                .then(press.modifier),
+            enabled = enabled,
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = contentColor,
+            interactionSource = interactionSource,
+        ) {
+            CompositionLocalProvider(LocalIndication provides outerIndication) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                        .drawBehind {
+                            val a = press.highlightAlpha()
+                            if (a > 0.001f) {
+                                drawRect(highlightColor.copy(alpha = a))
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                    content = { content() },
+                )
+            }
+        }
     }
 }
 

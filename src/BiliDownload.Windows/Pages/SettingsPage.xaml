@@ -427,7 +427,7 @@
 
                 <Border x:Name="NetworkProbeResultsCard" Visibility="Collapsed"
                         Background="{ThemeResource SaltSubCardBackgroundBrush}"
-                        BorderBrush="{ThemeResource SaltCardBorderBrush}" BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         CornerRadius="12" Padding="12,10">
                   <StackPanel x:Name="NetworkProbeResultsList" Spacing="6"/>
                 </Border>

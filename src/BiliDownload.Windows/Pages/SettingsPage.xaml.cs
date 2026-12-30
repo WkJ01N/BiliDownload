@@ -624,7 +624,7 @@ public sealed partial class SettingsPage : Page
             {
                 Text = "当前未配置单平台独立代理覆盖。",
                 FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                Foreground = ResolveThemeBrush("RadixSecondaryTextBrush"),
             });
             return;
         }
@@ -648,7 +648,7 @@ public sealed partial class SettingsPage : Page
                 FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                Foreground = ResolveThemeBrush("RadixSecondaryTextBrush"),
             };
             Grid.SetColumn(addrText, 1);
             row.Children.Add(addrText);
@@ -663,7 +663,7 @@ public sealed partial class SettingsPage : Page
             row.Children.Add(removeBtn);
             NetworkOverridesList.Children.Add(new Border
             {
-                Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltSubCardBackgroundBrush"],
+                Background = ResolveThemeBrush("SaltSubCardBackgroundBrush"),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 6, 8, 6),
                 Child = row,
@@ -717,7 +717,7 @@ public sealed partial class SettingsPage : Page
                 Text = "尚未保存预设档位，输入名称后可将当前代理方案存为快捷档位。",
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                Foreground = ResolveThemeBrush("RadixSecondaryTextBrush"),
             });
             return;
         }
@@ -741,7 +741,7 @@ public sealed partial class SettingsPage : Page
                 Text = modeText + routingSuffix,
                 FontSize = 12,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                Foreground = ResolveThemeBrush("RadixSecondaryTextBrush"),
             });
             row.Children.Add(info);
             var applyBtn = new Button { Content = "应用", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
@@ -774,7 +774,7 @@ public sealed partial class SettingsPage : Page
             row.Children.Add(delBtn);
             NetworkPresetsList.Children.Add(new Border
             {
-                Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SaltSubCardBackgroundBrush"],
+                Background = ResolveThemeBrush("SaltSubCardBackgroundBrush"),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 6, 8, 6),
                 Child = row,
@@ -833,7 +833,7 @@ public sealed partial class SettingsPage : Page
                     Text = r.RouteLabel,
                     FontSize = 12,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["RadixSecondaryTextBrush"],
+                    Foreground = ResolveThemeBrush("RadixSecondaryTextBrush"),
                 };
                 Grid.SetColumn(routeText, 1);
                 row.Children.Add(routeText);
@@ -857,7 +857,7 @@ public sealed partial class SettingsPage : Page
                     HorizontalAlignment = HorizontalAlignment.Right,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[statusBrushKey],
+                    Foreground = ResolveThemeBrush(statusBrushKey),
                 };
                 Grid.SetColumn(detailText, 2);
                 row.Children.Add(detailText);
@@ -1485,6 +1485,8 @@ public sealed partial class SettingsPage : Page
     {
         SyncAccentSwatches();
         SyncAccountBrandIcons();
+        if (NetworkOverridesList != null) RenderNetworkOverridesList();
+        if (NetworkPresetsList != null) RenderNetworkPresetsList();
         // Refresh colors without interrupting a pill that is already moving.
         UpdateCategoryTabs(animate: false, updatePill: false);
         UpdateThemeSegment(animate: false, updatePill: false);
@@ -1652,6 +1654,8 @@ public sealed partial class SettingsPage : Page
             if (radix.ThemeDictionaries.TryGetValue(themeKey, out var dictObj) && dictObj is ResourceDictionary dict && dict.TryGetValue(key, out var themed) && themed is Brush b)
                 return b;
         }
+        if (Application.Current.Resources.TryGetValue(key, out var fallbackObj) && fallbackObj is Brush fallbackBrush)
+            return fallbackBrush;
         return new SolidColorBrush(Microsoft.UI.Colors.Gray);
     }
 

@@ -1609,9 +1609,9 @@ private fun HomeDanmakuSplitRow(
             HomeOptionToggleBox(
                 label = "高级弹幕",
                 checked = expanded && includeAdvanced,
-                enabled = splitProgress > 0.35f,
+                enabled = expanded,
                 onClick = {
-                    if (expanded) onToggleAdvanced()
+                    if (expanded && splitProgress > 0.35f) onToggleAdvanced()
                 },
                 modifier = Modifier.graphicsLayer {
                     val t = splitProgress.coerceIn(0f, 1f)
