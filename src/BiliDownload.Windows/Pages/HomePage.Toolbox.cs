@@ -18,6 +18,7 @@ public sealed partial class HomePage
     {
         if (files.NeedsChoice) return OpenToolboxAsync(files);
         if (files.Links.Count > 0) return ImportLinkFilesAsync(files.Links);
+        if (files.Videos.Count > 0) return ProcessDroppedVideosAsync(files.Videos);
         if (files.Encrypted.Count > 0) return ProcessDroppedAudioAsync(files.Encrypted, unlock: true);
         return ProcessDroppedAudioAsync(files.Audio, unlock: false);
     }
@@ -37,6 +38,10 @@ public sealed partial class HomePage
             {
                 case ToolboxAction.ImportLinks:
                     await ImportLinkFilesAsync(paths);
+                    break;
+                case ToolboxAction.CompressVideo:
+                    if (paths.Count == 0) await PickAndCompressLocalVideosAsync();
+                    else await ProcessDroppedVideosAsync(paths);
                     break;
                 case ToolboxAction.UnlockAudio:
                 case ToolboxAction.ConvertAudio:

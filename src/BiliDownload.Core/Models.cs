@@ -80,7 +80,8 @@ public record DownloadTaskData(Guid Id, MediaItem Item, int Quality, string Dire
     string? DanmakuFilePath = null,
     long? DanmakuFileSizeBytes = null,
     bool? DanmakuIncludeRegularOverride = null,
-    bool? DanmakuIncludeAdvancedOverride = null)
+    bool? DanmakuIncludeAdvancedOverride = null,
+    VideoCompressionPreset? VideoCompression = null)
 {
     [JsonIgnore]
     public DownloadTelemetry? Transfer { get; init; }
@@ -164,7 +165,7 @@ public static class StartupLaunch
         return $"\"{trimmed}\" {AutoStartArgument}";
     }
 }
-public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio, NeteaseSession, NeteaseVip, NeteaseWebLoginRequired }
+public enum BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, AudioComponent, TrackChanged, XSession, XComponent, NoAudio, NeteaseSession, NeteaseVip, NeteaseWebLoginRequired, BandcampVerify }
 public enum SessionState { Guest, Saved, Authenticated, Expired }
 public enum LoginOutcome { Success, Canceled, Failed }
 public record LoginResult(LoginOutcome Outcome, string? Message = null);

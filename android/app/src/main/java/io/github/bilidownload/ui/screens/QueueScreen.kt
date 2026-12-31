@@ -1197,12 +1197,12 @@ private fun CompactQueueCardContent(
                                             )
                                         }
                                     }
-                                    if (entry.item.x != null || entry.audioOutput != null) {
+                                    if (entry.canOpenFromCompleted) {
                                         Box(modifier = Modifier.padding(end = 2.dp)) {
                                             SaltIconButton(onClick = onOpenFile, modifier = Modifier.size(34.dp)) {
                                                 Icon(
                                                     painter = painterResource(R.drawable.ic_play),
-                                                    contentDescription = if (entry.audioOutput != null) "播放音频" else "打开文件",
+                                                    contentDescription = if (entry.isAudioFile) "播放音频" else "打开文件",
                                                     modifier = Modifier.size(17.dp),
                                                 )
                                             }
@@ -1212,7 +1212,7 @@ private fun CompactQueueCardContent(
                             }
                         }
                     } else {
-                        val showOpen = entry.state == "Completed" && (entry.item.x != null || entry.audioOutput != null)
+                        val showOpen = entry.state == "Completed" && entry.canOpenFromCompleted
                         val showShare = entry.state == "Completed"
                         val compactRecovery = when {
                             entry.state == "Failed" && entry.failureKind == "TrackChanged" -> "reparse"
@@ -1241,7 +1241,7 @@ private fun CompactQueueCardContent(
                             SaltIconButton(onClick = onOpenFile, modifier = Modifier.size(34.dp)) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_play),
-                                    contentDescription = if (entry.audioOutput != null) "播放音频" else "打开文件",
+                                    contentDescription = if (entry.isAudioFile) "播放音频" else "打开文件",
                                     modifier = Modifier.size(17.dp),
                                 )
                             }
@@ -1533,7 +1533,7 @@ private fun StandardQueueCardContent(
                                             Text("分享", style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
-                                    if (entry.item.x != null || entry.audioOutput != null) {
+                                    if (entry.canOpenFromCompleted) {
                                         Box(modifier = Modifier.padding(end = 6.dp)) {
                                             SaltTonalButton(
                                                 onClick = onOpenFile,
@@ -1543,7 +1543,7 @@ private fun StandardQueueCardContent(
                                             ) {
                                                 Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(14.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text(if (entry.audioOutput != null) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
+                                                Text(if (entry.isAudioFile) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
                                     }
@@ -1552,7 +1552,7 @@ private fun StandardQueueCardContent(
                         }
                     } else {
                         val isCompleted = entry.state == "Completed"
-                        val showOpen = isCompleted && (entry.item.x != null || entry.audioOutput != null)
+                        val showOpen = isCompleted && entry.canOpenFromCompleted
                         val showReparse = !isCompleted && entry.state == "Failed" && entry.failureKind == "TrackChanged"
                         val showManageSession = !isCompleted && entry.state == "Failed" && entry.failureKind in SessionFailureKinds
                         val showLogin = !isCompleted && entry.state == "Failed" && !showManageSession && AuthRecovery.needsLogin(entry.failureKind, sessionState)
@@ -1585,7 +1585,7 @@ private fun StandardQueueCardContent(
                             ) {
                                 Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (entry.audioOutput != null) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
+                                Text(if (entry.isAudioFile) "播放" else "打开", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                         SaltAnimatedAction(visible = showReparse, endSpacing = 6.dp) {
@@ -1902,10 +1902,10 @@ private fun ComfortableQueueCardContent(
                                         ) {
                                             Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text(if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频")
+                                            Text(if (entry.isAudioFile) "分享音频" else if (entry.item.x != null || entry.item.isExternalDirectMedia) "分享文件" else "分享视频")
                                         }
                                     }
-                                    if (entry.item.x != null || entry.audioOutput != null) {
+                                    if (entry.canOpenFromCompleted) {
                                         Box(modifier = Modifier.padding(end = 8.dp)) {
                                             SaltTonalButton(
                                                 onClick = onOpenFile,
@@ -1914,7 +1914,7 @@ private fun ComfortableQueueCardContent(
                                             ) {
                                                 Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(15.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text(if (entry.audioOutput != null) "播放音频" else "打开文件")
+                                                Text(if (entry.isAudioFile) "播放音频" else "打开文件")
                                             }
                                         }
                                     }
@@ -1923,7 +1923,7 @@ private fun ComfortableQueueCardContent(
                         }
                     } else {
                         val isCompleted = entry.state == "Completed"
-                        val showOpen = isCompleted && (entry.item.x != null || entry.audioOutput != null)
+                        val showOpen = isCompleted && entry.canOpenFromCompleted
                         val showReparse = !isCompleted && entry.state == "Failed" && entry.failureKind == "TrackChanged"
                         val showManageSession = !isCompleted && entry.state == "Failed" && entry.failureKind in SessionFailureKinds
                         val showLogin = !isCompleted && entry.state == "Failed" && !showManageSession && AuthRecovery.needsLogin(entry.failureKind, sessionState)
@@ -1943,7 +1943,7 @@ private fun ComfortableQueueCardContent(
                             ) {
                                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (entry.item.x != null) "分享文件" else if (entry.audioOutput == null) "分享视频" else "分享音频")
+                                Text(if (entry.isAudioFile) "分享音频" else if (entry.item.x != null || entry.item.isExternalDirectMedia) "分享文件" else "分享视频")
                             }
                         }
                         SaltAnimatedAction(visible = showOpen, endSpacing = 8.dp) {
@@ -1954,7 +1954,7 @@ private fun ComfortableQueueCardContent(
                             ) {
                                 Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (entry.audioOutput != null) "播放音频" else "打开文件")
+                                Text(if (entry.isAudioFile) "播放音频" else "打开文件")
                             }
                         }
                         SaltAnimatedAction(visible = showReparse, endSpacing = 8.dp) {
@@ -2070,16 +2070,22 @@ fun RedownloadFormatSheet(
     onDismiss: () -> Unit,
     onLoadVariants: suspend (MediaItem) -> List<Variant>,
     onLoadAudio: suspend (MediaItem) -> List<AudioTrack>,
+    onLoadCollectionAssets: suspend (MediaItem) -> List<MediaItem> = { emptyList() },
     onOpenInParse: (Boolean) -> Unit,
     onEnqueue: (item: MediaItem, cap: Int, formatId: String?, audio: AudioOutput?, extension: String) -> Unit,
 ) {
     val item = entry.item
     val x = item.x
     val isGif = x?.kind == "gif"
-    val canVideo = item.netease == null && item.externalPlatform?.audioOnly != true && (x == null || x.kind == "video")
-    val canAudio = item.netease != null || x == null || (x.kind == "video" && x.audio)
+    val isAssetCollection = item.externalPlatform == BridgePlatform.Osu ||
+        item.isExternalDirectAttachment ||
+        (x != null && (x.kind == "image" || x.kind == "markdown"))
+    val canVideo = !isAssetCollection && item.netease == null && item.externalPlatform?.audioOnly != true &&
+        !item.isExternalAudioItem && (x == null || x.kind == "video")
+    val canAudio = !isAssetCollection && (item.netease != null || x == null || (x.kind == "video" && x.audio))
     val modeOptions = remember(entry.id) {
         when {
+            isAssetCollection -> emptyList()
             isGif -> listOf("mp4" to "原始 MP4", "gif" to "动图 GIF")
             canVideo && canAudio -> listOf("video" to "视频", "audio" to "原音", "mp3" to "MP3")
             canVideo -> listOf("video" to "视频")
@@ -2090,6 +2096,7 @@ fun RedownloadFormatSheet(
     var selectedMode by rememberSaveable(entry.id) {
         mutableStateOf(
             when {
+                isAssetCollection -> "assets"
                 isGif -> if (entry.outputFileName?.endsWith(".gif", true) == true) "mp4" else "gif"
                 canVideo && canAudio -> if (entry.audioOutput == null) "audio" else "video"
                 modeOptions.isNotEmpty() -> modeOptions.first().first
@@ -2099,11 +2106,14 @@ fun RedownloadFormatSheet(
     }
     var videoState by remember(entry.id) { mutableStateOf<FormatLoadState<List<Variant>>>(FormatLoadState.Idle) }
     var audioState by remember(entry.id) { mutableStateOf<FormatLoadState<List<AudioTrack>>>(FormatLoadState.Idle) }
+    var assetsState by remember(entry.id) { mutableStateOf<FormatLoadState<List<MediaItem>>>(FormatLoadState.Idle) }
     var selectedQuality by rememberSaveable(entry.id) { mutableStateOf<Int?>(null) }
     var selectedTrackId by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    var selectedAssetId by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
     var mp3Bitrate by rememberSaveable(entry.id) { mutableIntStateOf(320) }
     var videoAttempt by remember(entry.id) { mutableIntStateOf(0) }
     var audioAttempt by remember(entry.id) { mutableIntStateOf(0) }
+    var assetsAttempt by remember(entry.id) { mutableIntStateOf(0) }
     var sheetSettled by remember(entry.id) { mutableStateOf(false) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2121,6 +2131,29 @@ fun RedownloadFormatSheet(
     LaunchedEffect(entry.id) {
         delay(190L)
         sheetSettled = true
+    }
+
+    LaunchedEffect(entry.id, selectedMode == "assets", assetsAttempt, sheetSettled) {
+        if (!sheetSettled || selectedMode != "assets") return@LaunchedEffect
+        if (assetsState is FormatLoadState.Ready || assetsState is FormatLoadState.Loading) return@LaunchedEffect
+        assetsState = FormatLoadState.Loading
+        try {
+            val loaded = onLoadCollectionAssets(item)
+            if (loaded.isEmpty()) throw BiliException("未能获取可下载的文件类型，可点击「在解析页打开」。")
+            if (loaded.none { it.id == selectedAssetId }) {
+                val other = loaded.firstOrNull {
+                    it.id != item.id && (item.externalAttachment == null || it.externalAttachment != item.externalAttachment)
+                }
+                selectedAssetId = (other ?: loaded.first()).id
+            }
+            assetsState = FormatLoadState.Ready(loaded)
+        } catch (e: CancellationException) {
+            if (assetsState is FormatLoadState.Loading) assetsState = FormatLoadState.Idle
+            throw e
+        } catch (e: Exception) {
+            val msg = if (e is BiliException) e.message.orEmpty() else "无法获取可下载项，请重试或在解析页打开。"
+            assetsState = FormatLoadState.Error(msg)
+        }
     }
 
     LaunchedEffect(entry.id, selectedMode == "video", videoAttempt, sheetSettled) {
@@ -2169,8 +2202,10 @@ fun RedownloadFormatSheet(
 
     val variants = (videoState as? FormatLoadState.Ready)?.data.orEmpty()
     val audioTracks = (audioState as? FormatLoadState.Ready)?.data.orEmpty()
+    val collectionAssets = (assetsState as? FormatLoadState.Ready)?.data.orEmpty()
     val chosenVariant = variants.firstOrNull { it.quality == selectedQuality } ?: variants.firstOrNull()
     val chosenTrack = audioTracks.firstOrNull { it.id == selectedTrackId } ?: audioTracks.firstOrNull()
+    val chosenAsset = collectionAssets.firstOrNull { it.id == selectedAssetId } ?: collectionAssets.firstOrNull()
     val chosenAudio = when (selectedMode) {
         "audio" -> chosenTrack?.let { AudioOutput(it, 0) }
         "mp3" -> chosenTrack?.let { AudioOutput(it, mp3Bitrate) }
@@ -2179,12 +2214,18 @@ fun RedownloadFormatSheet(
 
     // Derive display group & phase synchronously on Frame 0 so tab switches never flash an empty state
     val activeGroup = when {
+        selectedMode == "assets" -> "assets"
         selectedMode == "video" -> "video"
         needsAudioMode -> "audio_group"
         isGif -> "gif"
         else -> "direct"
     }
     val activePhase = when (activeGroup) {
+        "assets" -> when (assetsState) {
+            is FormatLoadState.Ready -> "ready"
+            is FormatLoadState.Error -> "error"
+            else -> "loading"
+        }
         "video" -> when (videoState) {
             is FormatLoadState.Ready -> "ready"
             is FormatLoadState.Error -> "error"
@@ -2199,15 +2240,27 @@ fun RedownloadFormatSheet(
     }
 
     val canEnqueue = activePhase == "ready" && when (selectedMode) {
+        "assets" -> chosenAsset != null
         "video" -> chosenVariant != null
         "audio", "mp3" -> chosenAudio != null
         else -> x?.available != false
     }
     val currentFormatLabel = when {
         entry.audioOutput != null -> entry.audioOutput.summary
+        item.externalPlatform == BridgePlatform.Osu || item.isExternalDirectAttachment ->
+            item.partTitle.ifBlank {
+                when (item.externalMediaKind) {
+                    "audio" -> "音频"
+                    "image" -> "图片"
+                    "ugoira" -> "动图"
+                    "video" -> "视频"
+                    else -> "文件"
+                }
+            }
         entry.outputFileName?.endsWith(".gif", true) == true -> "动图 GIF"
         x?.kind == "image" -> "图片"
         x?.document != null -> "正文 Markdown"
+        entry.isAudioFile -> "音频"
         else -> "视频"
     }
 
@@ -2331,7 +2384,11 @@ fun RedownloadFormatSheet(
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = if (group == "video") "正在获取可用画质…" else "正在获取可用音轨…",
+                                    text = when (group) {
+                                        "assets" -> if (item.externalPlatform == BridgePlatform.Osu) "正在获取谱面可用文件类型…" else "正在获取可用下载项…"
+                                        "video" -> "正在获取可用画质…"
+                                        else -> "正在获取可用音轨…"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -2355,10 +2412,10 @@ fun RedownloadFormatSheet(
                         }
                     }
                     phase == "error" -> {
-                        val errMsg = if (group == "video") {
-                            (videoState as? FormatLoadState.Error)?.message.orEmpty()
-                        } else {
-                            (audioState as? FormatLoadState.Error)?.message.orEmpty()
+                        val errMsg = when (group) {
+                            "assets" -> (assetsState as? FormatLoadState.Error)?.message.orEmpty()
+                            "video" -> (videoState as? FormatLoadState.Error)?.message.orEmpty()
+                            else -> (audioState as? FormatLoadState.Error)?.message.orEmpty()
                         }
                         Column(
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 84.dp),
@@ -2367,18 +2424,93 @@ fun RedownloadFormatSheet(
                             Text(errMsg, style = MaterialTheme.typography.bodySmall, color = saltColors().error)
                             SaltTonalButton(
                                 onClick = {
-                                    if (group == "video") {
-                                        videoState = FormatLoadState.Idle
-                                        videoAttempt++
-                                    } else {
-                                        audioState = FormatLoadState.Idle
-                                        audioAttempt++
+                                    when (group) {
+                                        "assets" -> {
+                                            assetsState = FormatLoadState.Idle
+                                            assetsAttempt++
+                                        }
+                                        "video" -> {
+                                            videoState = FormatLoadState.Idle
+                                            videoAttempt++
+                                        }
+                                        else -> {
+                                            audioState = FormatLoadState.Idle
+                                            audioAttempt++
+                                        }
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("重新获取")
+                            }
+                        }
+                    }
+                    group == "assets" -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (item.externalPlatform == BridgePlatform.Osu) "选择谱面文件类型" else "选择可下载项",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                collectionAssets.forEach { asset ->
+                                    val active = asset.id == chosenAsset?.id
+                                    val isCurrent = asset.id == item.id ||
+                                        (item.externalAttachment != null && asset.externalAttachment == item.externalAttachment)
+                                    val extTag = asset.externalExtension ?: asset.x?.extension ?: ""
+                                    val baseLabel = asset.partTitle.ifBlank { asset.title }
+                                    val chipLabel = buildString {
+                                        append(baseLabel)
+                                        if (extTag.isNotBlank() && !baseLabel.contains(extTag, ignoreCase = true)) {
+                                            append(" (").append(extTag).append(")")
+                                        }
+                                        if (isCurrent) append(" · 当前")
+                                    }
+                                    val borderWidth by animateDpAsState(
+                                        targetValue = if (active) 1.5.dp else 1.dp,
+                                        animationSpec = tween(160),
+                                        label = "aBorderW_${asset.id}",
+                                    )
+                                    val borderColor by animateColorAsState(
+                                        targetValue = if (active) MaterialTheme.colorScheme.primary else saltColors().subtleBorder,
+                                        animationSpec = tween(160),
+                                        label = "aBorderC_${asset.id}",
+                                    )
+                                    val containerColor by animateColorAsState(
+                                        targetValue = if (active) saltColors().accentSoftBg else saltColors().subCard,
+                                        animationSpec = tween(160),
+                                        label = "aBg_${asset.id}",
+                                    )
+                                    val contentColor by animateColorAsState(
+                                        targetValue = if (active) saltColors().accentSoftFg else MaterialTheme.colorScheme.onSurface,
+                                        animationSpec = tween(160),
+                                        label = "aFg_${asset.id}",
+                                    )
+                                    SaltOutlinedButton(
+                                        onClick = { selectedAssetId = asset.id },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(borderWidth, borderColor),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = containerColor,
+                                            contentColor = contentColor,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2456,7 +2588,11 @@ fun RedownloadFormatSheet(
                                     )
                                 }
                             }
-                            if (audioTracks.size > 1) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = audioTracks.size > 1,
+                                enter = expandVertically(expandSpec) + fadeIn(tween(180)),
+                                exit = shrinkVertically(shrinkSpec) + fadeOut(tween(130)),
+                            ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2576,6 +2712,11 @@ fun RedownloadFormatSheet(
                         enabled = canEnqueue,
                         onClick = {
                             when (selectedMode) {
+                                "assets" -> {
+                                    val target = chosenAsset ?: return@SaltButton
+                                    val ext = target.externalExtension ?: target.x?.extension ?: ".mp4"
+                                    dismissSmoothly { onEnqueue(target, 0, null, null, ext) }
+                                }
                                 "video" -> {
                                     val v = chosenVariant ?: return@SaltButton
                                     dismissSmoothly { onEnqueue(item, v.quality, v.formatId, null, x?.extension ?: ".mp4") }
@@ -2589,7 +2730,7 @@ fun RedownloadFormatSheet(
                                 }
                                 "gif" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".gif") }
                                 "mp4" -> dismissSmoothly { onEnqueue(item, 0, null, null, ".mp4") }
-                                else -> dismissSmoothly { onEnqueue(item, entry.quality, entry.formatId, entry.audioOutput, x?.extension ?: ".mp4") }
+                                else -> dismissSmoothly { onEnqueue(item, entry.quality, entry.formatId, entry.audioOutput, x?.extension ?: item.externalExtension ?: ".mp4") }
                             }
                         },
                         modifier = buttonModifier,
@@ -2602,7 +2743,9 @@ fun RedownloadFormatSheet(
                         ),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
-                        Text("加入下载队列", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        SaltAnimatedButtonText(
+                            text = if (activePhase == "loading") "正在获取…" else "加入下载队列",
+                        )
                     }
                 },
             )
@@ -2616,6 +2759,7 @@ fun RedownloadSheetHost(
     onDismiss: () -> Unit,
     onLoadVariants: suspend (MediaItem) -> List<Variant>,
     onLoadAudio: suspend (MediaItem) -> List<AudioTrack>,
+    onLoadCollectionAssets: suspend (MediaItem) -> List<MediaItem> = { emptyList() },
     onOpenInParse: (DownloadEntry, Boolean) -> Unit,
     onEnqueue: (item: MediaItem, cap: Int, formatId: String?, audio: AudioOutput?, extension: String) -> Unit,
 ) {
@@ -2625,6 +2769,7 @@ fun RedownloadSheetHost(
         onDismiss = onDismiss,
         onLoadVariants = onLoadVariants,
         onLoadAudio = onLoadAudio,
+        onLoadCollectionAssets = onLoadCollectionAssets,
         onOpenInParse = { preferAudio -> onOpenInParse(targetEntry, preferAudio) },
         onEnqueue = onEnqueue,
     )

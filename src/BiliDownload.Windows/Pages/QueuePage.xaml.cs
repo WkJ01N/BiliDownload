@@ -733,11 +733,18 @@ public sealed partial class QueuePage : Page
         var task = Item(sender);
         var item = task.Item;
         var isGif = item.X?.Kind == "gif";
-        var canVideo = item.Netease == null && !item.IsExternalAudioItem && !item.IsExternalDirectMedia && (item.X == null || item.X.Kind == "video");
-        var canAudio = !item.IsExternalDirectMedia && (item.Netease != null || item.X == null || (item.X.Kind == "video" && item.X.HasAudio));
+        var isAssetCollection = item.ExternalPlatform == BridgePlatform.Osu ||
+            item.IsExternalDirectAttachment ||
+            item.X is { Kind: "image" or "markdown" };
+        var canVideo = !isAssetCollection && item.Netease == null && !item.IsExternalAudioItem && !item.IsExternalDirectMedia && (item.X == null || item.X.Kind == "video");
+        var canAudio = !isAssetCollection && !item.IsExternalDirectMedia && (item.Netease != null || item.X == null || (item.X.Kind == "video" && item.X.HasAudio));
 
         var modeItems = new List<(string Key, string Label)>();
-        if (isGif)
+        if (isAssetCollection)
+        {
+            // Asset collection mode renders a dedicated file-type/attachment picker instead of video/audio tabs.
+        }
+        else if (isGif)
         {
             modeItems.Add(("mp4", "原始 MP4"));
             modeItems.Add(("gif", "动图 GIF"));
@@ -768,12 +775,8 @@ public sealed partial class QueuePage : Page
         };
         var coverInner = new Grid();
         coverInner.Children.Add(new FontIcon { Glyph = "\uE714", FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        if (!string.IsNullOrWhiteSpace(item.Cover))
-        {
-            var normalized = item.Cover.StartsWith("//", StringComparison.Ordinal) ? "https:" + item.Cover : item.Cover;
-            if (Uri.TryCreate(normalized, UriKind.Absolute, out var coverUri))
-                coverInner.Children.Add(new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(coverUri), Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill });
-        }
+        if (BiliDownload_Windows.Services.CoverImageLoader.Create(item.Cover) is { } coverImg)
+            coverInner.Children.Add(new Image { Source = coverImg, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill });
         coverBox.Child = coverInner;
         headerGrid.Children.Add(coverBox);
 
@@ -787,7 +790,9 @@ public sealed partial class QueuePage : Page
         });
         var currentFormatLabel = task.AudioOutput != null
             ? task.AudioOutput.Summary
-            : (item.X?.Kind == "gif" ? (item.X.ExportGif ? "动图 GIF" : "原始 MP4") : item.X?.Kind == "image" ? "图片" : item.X?.Kind == "markdown" ? "正文 Markdown" : "视频");
+            : isAssetCollection && !string.IsNullOrWhiteSpace(item.PartTitle)
+                ? item.PartTitle
+                : (item.X?.Kind == "gif" ? (item.X.ExportGif ? "动图 GIF" : "原始 MP4") : item.X?.Kind == "image" ? "图片" : item.X?.Kind == "markdown" ? "正文 Markdown" : item.ExternalMediaKind == "audio" || item.Music ? "音频" : "视频");
         titleStack.Children.Add(new TextBlock
         {
             Text = $"当前记录：{currentFormatLabel}",
@@ -807,9 +812,11 @@ public sealed partial class QueuePage : Page
         };
         panel.Children.Add(headerCard);
 
-        var defaultKey = isGif
-            ? (item.X?.ExportGif == true ? "mp4" : "gif")
-            : (canVideo && canAudio ? (task.AudioOutput == null ? "audio" : "video") : modeItems.FirstOrDefault().Key ?? "direct");
+        var defaultKey = isAssetCollection
+            ? "assets"
+            : isGif
+                ? (item.X?.ExportGif == true ? "mp4" : "gif")
+                : (canVideo && canAudio ? (task.AudioOutput == null ? "audio" : "video") : modeItems.FirstOrDefault().Key ?? "direct");
         var selectedModeIdx = Math.Max(0, modeItems.FindIndex(m => m.Key == defaultKey));
         var selectedMp3Rate = 320;
 
@@ -887,6 +894,12 @@ public sealed partial class QueuePage : Page
 
         var qualityBox = new ComboBox { Header = "选择画质", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         var trackBox = new ComboBox { Header = "选择音轨", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
+        var assetBox = new ComboBox
+        {
+            Header = item.ExternalPlatform == BridgePlatform.Osu ? "选择谱面文件类型" : "选择可下载项",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed,
+        };
 
         // MP3 bitrate segmented control
         var bitrateHost = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
@@ -949,6 +962,7 @@ public sealed partial class QueuePage : Page
         bitrateHost.Children.Add(bitrateSegBorder);
 
         var infoText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.82 };
+        panel.Children.Add(assetBox);
         panel.Children.Add(qualityBox);
         panel.Children.Add(bitrateHost);
         panel.Children.Add(trackBox);
@@ -969,15 +983,24 @@ public sealed partial class QueuePage : Page
         IReadOnlyList<MediaVariant>? cachedVariants = null;
         IReadOnlyList<AudioTrack>? cachedTracks = null;
         IReadOnlyList<MediaVariant>? cachedNeteaseVariants = null;
+        IReadOnlyList<MediaItem>? cachedAssets = null;
         CancellationTokenSource? modeRequest = null;
 
-        string CurrentKey() => modeItems.Count == 0 ? "direct" : modeItems[Math.Clamp(selectedModeIdx, 0, modeItems.Count - 1)].Key;
+        string CurrentKey() => isAssetCollection ? "assets" : modeItems.Count == 0 ? "direct" : modeItems[Math.Clamp(selectedModeIdx, 0, modeItems.Count - 1)].Key;
         int CurrentMp3Rate() => selectedMp3Rate;
 
         void UpdateSummary()
         {
             var key = CurrentKey();
-            if (key == "video" && cachedVariants is { Count: > 0 } && qualityBox.SelectedIndex >= 0 && qualityBox.SelectedIndex < cachedVariants.Count)
+            if (key == "assets" && cachedAssets is { Count: > 0 } && assetBox.SelectedIndex >= 0 && assetBox.SelectedIndex < cachedAssets.Count)
+            {
+                var chosen = cachedAssets[assetBox.SelectedIndex];
+                var label = string.IsNullOrWhiteSpace(chosen.PartTitle) ? chosen.Title : chosen.PartTitle;
+                infoText.Text = $"将下载：{label} ({chosen.ItemExtension()})";
+                UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+            else if (key == "video" && cachedVariants is { Count: > 0 } && qualityBox.SelectedIndex >= 0 && qualityBox.SelectedIndex < cachedVariants.Count)
             {
                 var v = cachedVariants[qualityBox.SelectedIndex];
                 infoText.Text = $"已选画质：{v.DisplayLabel}";
@@ -1030,6 +1053,7 @@ public sealed partial class QueuePage : Page
             modeRequest = request;
             var ct = request.Token;
             var key = CurrentKey();
+            UiMotion.AnimateHide(assetBox, durationMs: 0);
             UiMotion.AnimateHide(qualityBox, durationMs: 0);
             UiMotion.AnimateHide(trackBox, durationMs: 0);
             UiMotion.AnimateHide(infoText, durationMs: 0);
@@ -1046,7 +1070,39 @@ public sealed partial class QueuePage : Page
                     ct.ThrowIfCancellationRequested();
                 }
 
-                if (key == "video")
+                if (key == "assets")
+                {
+                    if (cachedAssets == null)
+                    {
+                        loadingLabel.Text = item.ExternalPlatform == BridgePlatform.Osu ? "正在获取谱面可用文件类型…" : "正在获取可用下载项…";
+                        SetLoading(true);
+                        var sourceUrl = item.ExternalSourceUrl ?? item.CanonicalPageUrl();
+                        var catalogs = string.IsNullOrWhiteSpace(sourceUrl)
+                            ? []
+                            : await App.Services.Media.ResolveAsync(sourceUrl, ct);
+                        ct.ThrowIfCancellationRequested();
+                        cachedAssets = catalogs.SelectMany(c => c.Items).DistinctBy(i => i.Id).ToArray();
+                        assetBox.Items.Clear();
+                        foreach (var a in cachedAssets)
+                        {
+                            var baseLabel = string.IsNullOrWhiteSpace(a.PartTitle) ? a.Title : a.PartTitle;
+                            var ext = a.ItemExtension();
+                            var isCur = a.Id == item.Id || (item.ExternalAttachment != null && a.ExternalAttachment == item.ExternalAttachment);
+                            var text = !baseLabel.Contains(ext, StringComparison.OrdinalIgnoreCase) ? $"{baseLabel} ({ext})" : baseLabel;
+                            if (isCur) text += " · 当前";
+                            assetBox.Items.Add(text);
+                        }
+                        var otherIdx = cachedAssets.ToList().FindIndex(a => a.Id != item.Id && (item.ExternalAttachment == null || a.ExternalAttachment != item.ExternalAttachment));
+                        assetBox.SelectedIndex = otherIdx >= 0 ? otherIdx : (cachedAssets.Count > 0 ? 0 : -1);
+                    }
+                    if (cachedAssets.Count > 0) UiMotion.AnimateReveal(assetBox, fromOffsetY: 6, durationMs: 200);
+                    else
+                    {
+                        infoText.Text = "未能获取可用下载项，可点击「在解析页打开」。";
+                        UiMotion.SetVisibilityAnimated(infoText, true, offsetY: 4, revealMs: 170);
+                    }
+                }
+                else if (key == "video")
                 {
                     if (cachedVariants == null)
                     {
@@ -1149,6 +1205,7 @@ public sealed partial class QueuePage : Page
                 }
             };
         }
+        assetBox.SelectionChanged += (_, _) => UpdateSummary();
         qualityBox.SelectionChanged += (_, _) => UpdateSummary();
         trackBox.SelectionChanged += (_, _) => UpdateSummary();
         dialog.Opened += async (_, _) =>
@@ -1183,9 +1240,17 @@ public sealed partial class QueuePage : Page
             int quality = 0;
             string? formatId = null;
             AudioOutput? audio = null;
-            string extension = item.X?.Extension ?? ".mp4";
+            string extension = item.X?.Extension ?? item.ItemExtension();
 
-            if (key == "video")
+            if (key == "assets" && cachedAssets is { Count: > 0 } && assetBox.SelectedIndex >= 0 && assetBox.SelectedIndex < cachedAssets.Count)
+            {
+                targetItem = cachedAssets[assetBox.SelectedIndex];
+                quality = 0;
+                formatId = null;
+                audio = null;
+                extension = targetItem.ItemExtension();
+            }
+            else if (key == "video")
             {
                 if (item.X == null) await MediaDownloader.CheckFfmpegAsync(App.Services.ResolveFfmpeg(), default);
                 var v = cachedVariants![qualityBox.SelectedIndex];

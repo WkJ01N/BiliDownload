@@ -135,17 +135,7 @@ class AudioProcessor(context: Context) {
     }
 
     suspend fun convertUgoiraGif(concatFile: File, output: File, onProgress: ((Float) -> Unit)? = null) {
-        convertTo(output, onProgress = onProgress) { _, staged ->
-            val args = mutableListOf(
-                "-nostdin", "-hide_banner", "-loglevel", if (onProgress == null) "error" else "info",
-                "-y", "-protocol_whitelist", "file",
-                "-f", "concat", "-safe", "0", "-i", concatFile.absolutePath,
-                "-filter_complex", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
-                "-loop", "0",
-            )
-            if (onProgress != null) args += "-stats"
-            args + listOf("-f", "gif", staged.absolutePath)
-        }
+        UgoiraGifEncoder.encodeFromConcat(concatFile, output, onProgress)
     }
 
     suspend fun muxVideo(video: File, audio: File, output: File, onProgress: ((Float) -> Unit)? = null) {

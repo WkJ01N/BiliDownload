@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,11 +32,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,6 +91,8 @@ internal fun SettingsScreen(
     facebookAccount: AccountInfo = AccountInfo(SessionState.Guest),
     tiktokAccount: AccountInfo = AccountInfo(SessionState.Guest),
     twitchAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    redditAccount: AccountInfo = AccountInfo(SessionState.Guest),
+    bandcampAccount: AccountInfo = AccountInfo(SessionState.Guest),
     componentState: ComponentState,
     legacyComponents: List<LegacyComponent>,
     theme: String,
@@ -195,6 +200,10 @@ internal fun SettingsScreen(
     onSaveNaming: () -> Unit,
     onResetNaming: () -> Unit,
     onOpenGithub: () -> Unit,
+    onResetAppearancePage: () -> Unit = {},
+    onResetNetworkPage: () -> Unit = {},
+    onResetDownloadPage: () -> Unit = {},
+    onCopyLogs: (String, Boolean) -> Unit = { _, _ -> },
     appUpdateState: AppUpdateCheckState = AppUpdateCheckState.Idle,
     onCheckAppUpdate: () -> Unit = {},
     recycleBinCount: Int = 0,
@@ -207,6 +216,8 @@ internal fun SettingsScreen(
     var showNavAnimParams by rememberSaveable { mutableStateOf(false) }
     var showDanmakuStylePanel by rememberSaveable { mutableStateOf(false) }
     var showCustomAccentDialog by rememberSaveable { mutableStateOf(false) }
+    var showDiagnosticsLogDialog by remember { mutableStateOf(false) }
+    var pendingResetPage by remember { mutableStateOf<String?>(null) }
     var biliMenuOpen by remember { mutableStateOf(false) }
     var ytMenuOpen by remember { mutableStateOf(false) }
     var xMenuOpen by remember { mutableStateOf(false) }
@@ -220,6 +231,8 @@ internal fun SettingsScreen(
     var facebookMenuOpen by remember { mutableStateOf(false) }
     var tiktokMenuOpen by remember { mutableStateOf(false) }
     var twitchMenuOpen by remember { mutableStateOf(false) }
+    var redditMenuOpen by remember { mutableStateOf(false) }
+    var bandcampMenuOpen by remember { mutableStateOf(false) }
     var pendingLoginNotice by remember { mutableStateOf<BridgePlatform?>(null) }
     val namingError = remember(namingDraft) { runCatching { FileNaming.validate(namingDraft) }.exceptionOrNull()?.message }
     val previewName = remember(namingDraft, namingPreviewSample) {
@@ -247,6 +260,135 @@ internal fun SettingsScreen(
             onApply = { newKey ->
                 showCustomAccentDialog = false
                 onAccentChange(newKey)
+            },
+        )
+    }
+
+    if (showDiagnosticsLogDialog) {
+        var desensitized by remember { mutableStateOf(false) }
+        var logSnapshot by remember { mutableStateOf(AppDiagnosticsLog.exportText(desensitized = false)) }
+        var logCount by remember { mutableIntStateOf(AppDiagnosticsLog.count()) }
+        SaltDialog(
+            onDismissRequest = { showDiagnosticsLogDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("运行日志")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AnimatedVisibility(
+                            visible = desensitized,
+                            enter = fadeIn(tween(170)) + scaleIn(tween(170), initialScale = 0.88f),
+                            exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.88f),
+                        ) {
+                            SaltStatusBadge("已脱敏", BadgeTone.Success)
+                        }
+                        SaltStatusBadge("$logCount 条", BadgeTone.Neutral)
+                    }
+                }
+            },
+            text = {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = saltColors().subCard,
+                    border = BorderStroke(1.dp, saltColors().subtleBorder),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        AnimatedContent(
+                            targetState = logSnapshot,
+                            transitionSpec = {
+                                fadeIn(tween(170)) togetherWith fadeOut(tween(120))
+                            },
+                            label = "diagnosticsLogSnapshot",
+                        ) { shown ->
+                            Text(
+                                text = shown,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                SaltTextButton(
+                    onClick = {
+                        onCopyLogs(logSnapshot, desensitized)
+                        dismissWithAnimation { showDiagnosticsLogDialog = false }
+                    },
+                    compact = true,
+                ) { Text("一键复制") }
+            },
+            dismissButton = {
+                SaltTextButton(
+                    onClick = {
+                        AppDiagnosticsLog.clear()
+                        logSnapshot = AppDiagnosticsLog.exportText(desensitized = desensitized)
+                        logCount = AppDiagnosticsLog.count()
+                    },
+                    compact = true,
+                ) { Text("清空") }
+                SaltTextButton(
+                    onClick = {
+                        desensitized = !desensitized
+                        logSnapshot = AppDiagnosticsLog.exportText(desensitized = desensitized)
+                    },
+                    compact = true,
+                ) { SaltAnimatedButtonText(if (desensitized) "还原" else "脱敏") }
+                SaltTextButton(
+                    onClick = { dismissWithAnimation { showDiagnosticsLogDialog = false } },
+                    compact = true,
+                ) { Text("关闭") }
+            },
+        )
+    }
+
+    pendingResetPage?.let { targetPage ->
+        val (pageTitle, pageDesc) = when (targetPage) {
+            "Appearance" -> "外观与交互" to "将恢复主题、强调色、列表密度、页面/导航栏动效、快捷悬浮按钮与震动反馈为默认设置。"
+            "Network" -> "网络与代理" to "将恢复代理模式、超时、重试次数与 IPv4 偏好为默认设置。"
+            else -> "下载与存储" to "将恢复并发任务数、线程数、限速、保存位置、文件命名模板、弹幕与字幕选项为默认设置。"
+        }
+        SaltDialog(
+            onDismissRequest = { pendingResetPage = null },
+            title = { Text("恢复「$pageTitle」默认设置？") },
+            text = {
+                Text(
+                    text = pageDesc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                SaltTextButton(onClick = {
+                    val resetTarget = targetPage
+                    dismissWithAnimation {
+                        pendingResetPage = null
+                        when (resetTarget) {
+                            "Appearance" -> onResetAppearancePage()
+                            "Network" -> onResetNetworkPage()
+                            "Download" -> onResetDownloadPage()
+                        }
+                    }
+                }) {
+                    Text("恢复默认", color = saltColors().error)
+                }
+            },
+            dismissButton = {
+                SaltTextButton(onClick = { dismissWithAnimation { pendingResetPage = null } }) { Text("取消") }
             },
         )
     }
@@ -401,6 +543,12 @@ internal fun SettingsScreen(
                     }
                     val twitchBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
                         PlatformBrandPalette.resolve("Twitch", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val redditBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Reddit", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
+                    }
+                    val bandcampBrand = remember(salt.isDark, salt.accentSoftBg, salt.accentSoftFg) {
+                        PlatformBrandPalette.resolve("Bandcamp", salt.isDark, salt.accentSoftBg, salt.accentSoftFg)
                     }
                     SaltCard {
                         SaltItemRow(
@@ -1008,6 +1156,86 @@ internal fun SettingsScreen(
                                 }
                             },
                         )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_reddit,
+                            iconTint = redditBrand.foreground,
+                            iconContainerColor = redditBrand.background,
+                            iconBorderColor = redditBrand.borderColor,
+                            title = "Reddit",
+                            subtitle = if (redditAccount.loggedIn) {
+                                redditAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可解析需登录、NSFW 或受限帖子视频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Reddit) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (redditAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { redditMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = redditMenuOpen, onDismissRequest = { redditMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { redditMenuOpen = false; onImportExternalCookies(BridgePlatform.Reddit) })
+                                            if (redditAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { redditMenuOpen = false; onClearExternalSession(BridgePlatform.Reddit) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        SaltInsetDivider()
+
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_brand_bandcamp,
+                            iconTint = bandcampBrand.foreground,
+                            iconContainerColor = bandcampBrand.background,
+                            iconBorderColor = bandcampBrand.borderColor,
+                            title = "Bandcamp",
+                            subtitle = if (bandcampAccount.loggedIn) {
+                                bandcampAccount.username?.takeIf { it.isNotBlank() } ?: "已登录"
+                            } else {
+                                "登录后可访问已购专辑与受限音频"
+                            },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SaltTonalButton(
+                                        onClick = { onLoginExternal(BridgePlatform.Bandcamp) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        SaltAnimatedButtonText(if (bandcampAccount.loggedIn) "重新登录" else "登录")
+                                    }
+                                    Box {
+                                        SaltIconButton(onClick = { bandcampMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                            Icon(painter = painterResource(R.drawable.ic_more_vert), contentDescription = "更多选项", modifier = Modifier.size(18.dp))
+                                        }
+                                        SaltDropdownMenu(expanded = bandcampMenuOpen, onDismissRequest = { bandcampMenuOpen = false }, alignEnd = true) {
+                                            SaltDropdownMenuItem(text = "导入 cookies.txt", onClick = { bandcampMenuOpen = false; onImportExternalCookies(BridgePlatform.Bandcamp) })
+                                            if (bandcampAccount.loggedIn) {
+                                                SaltDropdownMenuItem(text = "退出登录（移除会话）", destructive = true, onClick = { bandcampMenuOpen = false; onClearExternalSession(BridgePlatform.Bandcamp) })
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -1017,7 +1245,24 @@ internal fun SettingsScreen(
                 contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "appearance_header", contentType = "sub_header") { SettingsSubHeader("外观与交互", onBack = { onSubPageChange("Overview") }) }
+                item(key = "appearance_header", contentType = "sub_header") {
+                    SettingsSubHeader(
+                        title = "外观与交互",
+                        onBack = { onSubPageChange("Overview") },
+                        trailing = {
+                            SaltIconButton(
+                                onClick = { pendingResetPage = "Appearance" },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh),
+                                    contentDescription = "恢复外观与交互默认设置",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        },
+                    )
+                }
                 item(key = "appearance_theme", contentType = "card") {
                     SaltSectionTitle("主题与显示")
                     SaltCard {
@@ -1606,7 +1851,22 @@ internal fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "network_header", contentType = "sub_header") {
-                    SettingsSubHeader("网络与代理", onBack = { onSubPageChange("Overview") })
+                    SettingsSubHeader(
+                        title = "网络与代理",
+                        onBack = { onSubPageChange("Overview") },
+                        trailing = {
+                            SaltIconButton(
+                                onClick = { pendingResetPage = "Network" },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh),
+                                    contentDescription = "恢复网络与代理默认设置",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        },
+                    )
                 }
                 item(key = "network_controls", contentType = "card") {
                     NetworkSettingsControls(networkSettings, onSaveNetworkSettings)
@@ -1618,7 +1878,24 @@ internal fun SettingsScreen(
                 contentPadding = pagePadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "download_header", contentType = "sub_header") { SettingsSubHeader("下载与存储", onBack = { onSubPageChange("Overview") }) }
+                item(key = "download_header", contentType = "sub_header") {
+                    SettingsSubHeader(
+                        title = "下载与存储",
+                        onBack = { onSubPageChange("Overview") },
+                        trailing = {
+                            SaltIconButton(
+                                onClick = { pendingResetPage = "Download" },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh),
+                                    contentDescription = "恢复下载与存储默认设置",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        },
+                    )
+                }
                 item(key = "download_performance", contentType = "card") {
                     SaltSectionTitle("下载任务")
                     DownloadPerformanceControls(
@@ -2152,6 +2429,21 @@ internal fun SettingsScreen(
                             subtitle = "github.com/WkJ01N/BiliDownload",
                             onClick = onOpenGithub,
                         )
+                        SaltInsetDivider()
+                        SaltItemRow(
+                            iconRes = R.drawable.ic_info,
+                            title = "运行日志",
+                            subtitle = "查看本次启动以来的日志",
+                            onClick = { showDiagnosticsLogDialog = true },
+                            trailing = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_chevron_right),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
                     }
                 }
 
@@ -2202,6 +2494,7 @@ internal fun SettingsScreen(
                             douyinAccount.loggedIn, xhsAccount.loggedIn, instagramAccount.loggedIn, pixivAccount.loggedIn,
                             osuAccount.loggedIn, niconicoAccount.loggedIn, facebookAccount.loggedIn,
                             tiktokAccount.loggedIn, twitchAccount.loggedIn,
+                            redditAccount.loggedIn, bandcampAccount.loggedIn,
                         ) {
                             buildList {
                                 if (account.loggedIn) add("B 站")
@@ -2217,13 +2510,15 @@ internal fun SettingsScreen(
                                 if (facebookAccount.loggedIn) add("Facebook")
                                 if (tiktokAccount.loggedIn) add("TikTok")
                                 if (twitchAccount.loggedIn) add("Twitch")
+                                if (redditAccount.loggedIn) add("Reddit")
+                                if (bandcampAccount.loggedIn) add("Bandcamp")
                             }
                         }
                         SettingsOverviewEntry(
                             iconRes = R.drawable.ic_account,
                             title = "账号与平台会话",
                             subtitle = null,
-                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/13",
+                            badgeText = if (loggedPlatforms.isEmpty()) null else "${loggedPlatforms.size}/15",
                             badgeTone = BadgeTone.Success,
                             onClick = { onSubPageChange("Accounts") },
                         )
@@ -2586,7 +2881,13 @@ private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkS
         Column {
             SaltSectionTitle("单平台独立代理覆盖")
             SaltCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         "可为 Instagram、Pixiv 等敏感平台单独绑定干净住宅代理，或填 direct 强制直连。",
                         style = MaterialTheme.typography.bodySmall,
@@ -2605,10 +2906,11 @@ private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkS
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = RoundedCornerShape(10.dp),
                             ) { SaltAnimatedButtonText(currentLabel) }
-                            DropdownMenu(expanded = overrideMenuExpanded, onDismissRequest = { overrideMenuExpanded = false }) {
+                            SaltDropdownMenu(expanded = overrideMenuExpanded, onDismissRequest = { overrideMenuExpanded = false }) {
                                 for ((key, label) in NetworkSettings.configurablePlatforms) {
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
+                                    SaltDropdownMenuItem(
+                                        text = label,
+                                        selected = key == selectedOverridePlatform,
                                         onClick = {
                                             selectedOverridePlatform = key
                                             overrideMenuExpanded = false
@@ -2658,40 +2960,61 @@ private fun NetworkSettingsControls(settings: NetworkSettings, onSave: (NetworkS
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    if (platformProxies.isEmpty()) {
-                        Text(
-                            "当前未配置单平台独立代理覆盖。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for ((key, label) in NetworkSettings.configurablePlatforms) {
-                                val raw = platformProxies[key] ?: continue
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = salt.subCard,
-                                    border = BorderStroke(1.dp, salt.subtleBorder),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    AnimatedContent(
+                        targetState = platformProxies.isEmpty(),
+                        transitionSpec = {
+                            fadeIn(tween(180)) togetherWith fadeOut(tween(130))
+                        },
+                        label = "platformProxyOverridesState",
+                    ) { empty ->
+                        if (empty) {
+                            Text(
+                                "当前未配置单平台独立代理覆盖。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for ((key, label) in NetworkSettings.configurablePlatforms) {
+                                    val raw = platformProxies[key]
+                                    AnimatedVisibility(
+                                        visible = raw != null,
+                                        enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(170)),
+                                        exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(130)),
                                     ) {
-                                        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            NetworkSettings.maskProxyAddress(raw),
-                                            modifier = Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        SaltOutlinedButton(
-                                            onClick = { platformProxies = platformProxies - key },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                        ) { Text("移除") }
+                                        if (raw != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = salt.subCard,
+                                                border = BorderStroke(1.dp, salt.subtleBorder),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                                    Text(
+                                                        NetworkSettings.maskProxyAddress(raw),
+                                                        modifier = Modifier.weight(1f),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    SaltOutlinedButton(
+                                                        onClick = { platformProxies = platformProxies - key },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) { Text("移除") }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3075,7 +3398,11 @@ private fun DownloadPerformanceControls(
 }
 
 @Composable
-private fun SettingsSubHeader(title: String, onBack: () -> Unit) {
+private fun SettingsSubHeader(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3093,7 +3420,9 @@ private fun SettingsSubHeader(title: String, onBack: () -> Unit) {
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.weight(1f),
         )
+        trailing?.invoke()
     }
 }
 

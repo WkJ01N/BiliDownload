@@ -22,15 +22,27 @@ enum class BridgePlatform(val wire: String, val label: String) {
 
     val audioOnly: Boolean get() = this == SoundCloud || this == Bandcamp
     val supportsLoginSession: Boolean get() = this == Douyin || this == Xiaohongshu || this == Instagram ||
-        this == Pixiv || this == Osu || this == NicoNico || this == Facebook || this == TikTok || this == Twitch
+        this == Pixiv || this == Osu || this == NicoNico || this == Facebook || this == TikTok || this == Twitch ||
+        this == Reddit || this == Bandcamp
 
     internal companion object {
         fun fromWire(wire: String): BridgePlatform? = entries.firstOrNull { it.wire == wire }
     }
 }
 
-internal data class BridgeLink(val platform: BridgePlatform, val url: String, val short: Boolean = false, val accessToken: String? = null) {
-    val requestUrl: String get() = if (accessToken == null) url else "$url?xsec_token=$accessToken"
+internal data class BridgeLink(
+    val platform: BridgePlatform,
+    val url: String,
+    val short: Boolean = false,
+    val accessToken: String? = null,
+    val accessSource: String? = null,
+) {
+    val requestUrl: String
+        get() = when {
+            accessToken == null -> url
+            accessSource == null -> "$url?xsec_token=$accessToken"
+            else -> "$url?xsec_token=$accessToken&xsec_source=$accessSource"
+        }
 
     fun request(operation: String): JSONObject = JSONObject()
         .put("platform", platform.wire).put("op", operation).put("url", requestUrl)
@@ -39,10 +51,14 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
         private val soundCloudTrack = Regex("/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}")
         private val soundCloudSet = Regex("/[A-Za-z0-9_-]{1,128}/sets/[A-Za-z0-9_-]{1,128}")
         private val shortPath = Regex("/[A-Za-z0-9_-]{1,64}")
-        private val douyinMedia = Regex("/(video|note)/([1-9][0-9]{0,19})")
+        private val douyinMedia = Regex("/(video|note|slides)/([1-9][0-9]{0,19})")
+        private val douyinShareMedia = Regex("/(?:share/)?(video|note|slides)/([1-9][0-9]{0,19})")
+        private val douyinId = Regex("[1-9][0-9]{0,19}")
         private val redNote = Regex("/(?:explore|discovery/item)/([a-fA-F0-9]{24})")
-        private val redShort = Regex("/(?:[aomn]/)?[A-Za-z0-9_-]{1,64}")
+        private val redProfileNote = Regex("/user/profile/[A-Za-z0-9]{12,64}/([a-fA-F0-9]{24})")
+        private val redShort = Regex("/(?:[aomne]/)?[A-Za-z0-9_-]{1,64}")
         private val redToken = Regex("[A-Za-z0-9_-]{1,512}={0,2}")
+        private val redSource = Regex("[A-Za-z0-9_-]{1,64}")
         private val tiktokShort = Regex("/t/([A-Za-z0-9_-]{1,64})")
         private val tiktokUserMedia = Regex("/@([A-Za-z0-9_.-]{1,64})/(video|photo)/([1-9][0-9]{0,19})")
         private val tiktokBareMedia = Regex("/(video|v|photo)/([1-9][0-9]{0,19})(?:\\.html)?")
@@ -50,11 +66,16 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
         private val twitchClipSlug = Regex("/([A-Za-z0-9_-]{5,128})")
         private val twitchVideo = Regex("/videos/([1-9][0-9]{0,19})")
         private val twitchChannelClip = Regex("/([A-Za-z0-9_]{1,64})/clip/([A-Za-z0-9_-]{5,128})")
-        private val nicoWatch = Regex("/watch/((?:sm|nm|so)[1-9][0-9]{0,15})")
+        private val nicoWatch = Regex("/watch/((?:sm|nm|so)?[1-9][0-9]{0,15})")
+        private val nicoMylist = Regex("(?:/user/[1-9][0-9]{0,15})?/mylist/([1-9][0-9]{0,15})")
+        private val nicoSeries = Regex("/series/([1-9][0-9]{0,15})")
         private val nicoShort = Regex("/((?:sm|nm|so)[1-9][0-9]{0,15})")
+        private val redditVideoShort = Regex("/([A-Za-z0-9]{6,20})")
+        private val redditImageDirect = Regex("/([A-Za-z0-9_-]{4,32}\\.(?:jpg|jpeg|png|gif|webp))", RegexOption.IGNORE_CASE)
         private val reddIt = Regex("/([A-Za-z0-9]{4,16})")
         private val redditShare = Regex("/r/([A-Za-z0-9_]{1,64})/s/([A-Za-z0-9_-]{4,64})")
         private val redditSubComments = Regex("/r/([A-Za-z0-9_]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?")
+        private val redditUserComments = Regex("/(?:user|u)/([A-Za-z0-9_-]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?")
         private val redditBareComments = Regex("/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?")
         private val vimeoVideo = Regex("/(?:channels/[A-Za-z0-9_-]{1,64}/)?([1-9][0-9]{0,15})")
         private val vimeoPlayer = Regex("/video/([1-9][0-9]{0,15})")
@@ -65,7 +86,8 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
         private val fbId = Regex("[1-9][0-9]{4,24}")
         private val bandcampSubdomain = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
         private val bandcampMedia = Regex("/(track|album)/([A-Za-z0-9_-]{1,128})")
-        private val pixivArtwork = Regex("(?:/[a-z]{2})?/artworks/([1-9][0-9]{0,15})")
+        private val pixivArtwork = Regex("(?:/[a-z]{2}(?:-[a-z]{2})?)?/artworks/([1-9][0-9]{0,15})", RegexOption.IGNORE_CASE)
+        private val pixivShort = Regex("/i/([1-9][0-9]{0,15})")
         private val pixivId = Regex("[1-9][0-9]{0,15}")
         private val osuBeatmapset = Regex("/(?:beatmapsets|s)/([1-9][0-9]{0,15})")
         private val osuBeatmap = Regex("/(?:beatmaps|b)/([1-9][0-9]{0,15})")
@@ -96,18 +118,36 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
                 "on.soundcloud.com" -> if (shortPath.matches(path))
                     BridgeLink(BridgePlatform.SoundCloud, "https://on.soundcloud.com$path", short = true) else null
                 "douyin.com", "www.douyin.com" -> douyinMedia.matchEntire(path)?.let {
-                    BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/${it.groupValues[1]}/${it.groupValues[2]}")
+                    val kind = if (it.groupValues[1] == "video") "video" else "note"
+                    BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/$kind/${it.groupValues[2]}")
+                } ?: run {
+                    val modals = uri.rawQuery.orEmpty().split('&').filter {
+                        URLDecoder.decode(it.substringBefore('='), "UTF-8") == "modal_id"
+                    }
+                    val modalId = modals.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
+                        ?.takeIf(douyinId::matches)
+                    modalId?.let { BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/video/$it") }
+                }
+                "iesdouyin.com", "www.iesdouyin.com", "m.douyin.com" -> douyinShareMedia.matchEntire(path)?.let {
+                    val kind = if (it.groupValues[1] == "video") "video" else "note"
+                    BridgeLink(BridgePlatform.Douyin, "https://www.douyin.com/$kind/${it.groupValues[2]}")
                 }
                 "v.douyin.com" -> if (shortPath.matches(path))
                     BridgeLink(BridgePlatform.Douyin, "https://v.douyin.com$path", short = true) else null
-                "xiaohongshu.com", "www.xiaohongshu.com" -> redNote.matchEntire(path)?.let {
-                    val tokens = uri.rawQuery.orEmpty().split('&').filter {
-                        URLDecoder.decode(it.substringBefore('='), "UTF-8") == "xsec_token"
-                    }
+                "xiaohongshu.com", "www.xiaohongshu.com" -> (redNote.matchEntire(path) ?: redProfileNote.matchEntire(path))?.let {
+                    val queryParts = uri.rawQuery.orEmpty().split('&')
+                    val tokens = queryParts.filter { URLDecoder.decode(it.substringBefore('='), "UTF-8") == "xsec_token" }
                     val token = tokens.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
                         ?.takeIf(redToken::matches)
-                    BridgeLink(BridgePlatform.Xiaohongshu, "https://www.xiaohongshu.com/explore/${it.groupValues[1].lowercase(Locale.ROOT)}",
-                        accessToken = token)
+                    val sources = queryParts.filter { URLDecoder.decode(it.substringBefore('='), "UTF-8") == "xsec_source" }
+                    val source = sources.singleOrNull()?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") }
+                        ?.takeIf(redSource::matches)
+                    BridgeLink(
+                        BridgePlatform.Xiaohongshu,
+                        "https://www.xiaohongshu.com/explore/${it.groupValues[1].lowercase(Locale.ROOT)}",
+                        accessToken = token,
+                        accessSource = if (token != null) source else null,
+                    )
                 }
                 "xhslink.com", "www.xhslink.com" -> if (redShort.matches(path))
                     BridgeLink(BridgePlatform.Xiaohongshu, "https://xhslink.com$path", short = true) else null
@@ -130,18 +170,26 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
                 "twitch.tv", "www.twitch.tv", "m.twitch.tv" ->
                     twitchVideo.matchEntire(path)?.let { BridgeLink(BridgePlatform.Twitch, "https://www.twitch.tv/videos/${it.groupValues[1]}") }
                         ?: twitchChannelClip.matchEntire(path)?.let { BridgeLink(BridgePlatform.Twitch, "https://www.twitch.tv/${it.groupValues[1]}/clip/${it.groupValues[2]}") }
-                "nicovideo.jp", "www.nicovideo.jp", "sp.nicovideo.jp" -> nicoWatch.matchEntire(path)?.let {
-                    BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/${it.groupValues[1]}")
-                }
+                "nicovideo.jp", "www.nicovideo.jp", "sp.nicovideo.jp", "m.nicovideo.jp" ->
+                    nicoWatch.matchEntire(path)?.let { BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/${it.groupValues[1]}") }
+                        ?: nicoMylist.matchEntire(path)?.let { BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/mylist/${it.groupValues[1]}") }
+                        ?: nicoSeries.matchEntire(path)?.let { BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/series/${it.groupValues[1]}") }
                 "nico.ms" -> nicoShort.matchEntire(path)?.let {
                     BridgeLink(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/${it.groupValues[1]}")
+                }
+                "v.redd.it" -> redditVideoShort.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Reddit, "https://v.redd.it/${it.groupValues[1]}", short = true)
+                }
+                "i.redd.it" -> redditImageDirect.matchEntire(path)?.let {
+                    BridgeLink(BridgePlatform.Reddit, "https://i.redd.it/${it.groupValues[1]}")
                 }
                 "redd.it" -> reddIt.matchEntire(path)?.let {
                     BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/comments/${it.groupValues[1]}")
                 }
-                "reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com", "np.reddit.com" ->
+                "reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com", "np.reddit.com", "sh.reddit.com" ->
                     redditShare.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/r/${it.groupValues[1]}/s/${it.groupValues[2]}", short = true) }
                         ?: redditSubComments.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/r/${it.groupValues[1]}/comments/${it.groupValues[2]}") }
+                        ?: redditUserComments.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/user/${it.groupValues[1]}/comments/${it.groupValues[2]}") }
                         ?: redditBareComments.matchEntire(path)?.let { BridgeLink(BridgePlatform.Reddit, "https://www.reddit.com/comments/${it.groupValues[1]}") }
                 "vimeo.com", "www.vimeo.com" -> vimeoVideo.matchEntire(path)?.let {
                     BridgeLink(BridgePlatform.Vimeo, "https://vimeo.com/${it.groupValues[1]}")
@@ -164,8 +212,9 @@ internal data class BridgeLink(val platform: BridgePlatform, val url: String, va
                                 ?.takeIf(fbId::matches)
                             id?.let { BridgeLink(BridgePlatform.Facebook, "https://www.facebook.com/watch/?v=$it") }
                         } else null
-                "pixiv.net", "www.pixiv.net" ->
+                "pixiv.net", "www.pixiv.net", "touch.pixiv.net" ->
                     pixivArtwork.matchEntire(path)?.let { BridgeLink(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/${it.groupValues[1]}") }
+                        ?: pixivShort.matchEntire(path)?.let { BridgeLink(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/${it.groupValues[1]}") }
                         ?: if (path == "/member_illust.php") {
                             val ids = uri.rawQuery.orEmpty().split('&').filter {
                                 URLDecoder.decode(it.substringBefore('='), "UTF-8") == "illust_id"
@@ -263,12 +312,16 @@ internal fun bridgeError(platform: BridgePlatform, code: String): BiliException 
         } else {
             BiliException("$label 要求登录或验证，请在原平台确认内容可以公开播放后重试。")
         }
-        "PlatformRestricted" -> if (platform.supportsLoginSession) {
+        "PlatformRestricted" -> if (platform == BridgePlatform.Bandcamp) {
+            BiliException("Bandcamp 触发了人机验证，请手动通过验证后重试。", BiliErrorKind.BandcampVerify)
+        } else if (platform == BridgePlatform.Reddit) {
+            BiliException("Reddit 限制了当前网络节点的访问，建议切换代理节点或更新 Reddit 会话后重试。")
+        } else if (platform.supportsLoginSession) {
             BiliException("$label 风控暂时限制了请求，建议到「设置 → 账号与平台会话」登录或更新 $label 会话后重试。")
         } else {
             BiliException("$label 风控暂时限制了请求，请稍后重试。")
         }
-        "Protected" -> BiliException("此 $label 内容受 DRM 保护。")
+        "Protected" -> BiliException("此 $label 内容受 DRM 保护，无法直接下载。如需保存，可使用系统录屏等方式录制。")
         "TrackChanged" -> BiliException("所选格式已不可用，请重新解析。", BiliErrorKind.TrackChanged)
         "NoAudio" -> BiliException("此 $label 内容没有可下载的音轨。")
         "NoFormat" -> BiliException("此 $label 内容没有兼容的视频格式。")

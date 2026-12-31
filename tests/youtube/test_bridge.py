@@ -383,3 +383,38 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(p_unknown, 0.92, places=3)
         p_end = bridge.weighted_track_progress([None, None], [1000, 0], 1, 0, 0, True, previous=p_unknown)
         self.assertEqual(p_end, 1.0)
+
+    def test_youtube_unlocks_4k_av1_vp9_while_preferring_h264_at_same_height(self):
+        avc_1080 = track("137", "avc1.640028", "none", 200, width=1920, height=1080, tbr=4000)
+        av1_1080 = track("399", "av01.0.08M.08", "none", 150, width=1920, height=1080, tbr=3000)
+        vp9_1440 = track("271", "vp09.00.51.08", "none", 400, width=2560, height=1440, tbr=9000)
+        av1_2160 = track("401", "av01.0.12M.08", "none", 900, width=3840, height=2160, tbr=18000)
+        info = dict(self.info, formats=[av1_1080, avc_1080, vp9_1440, av1_2160, self.audio])
+        variants = [(c["height"], c["format"]) for c, _ in bridge.compatible(info)]
+        self.assertEqual(variants, [(1080, "137+140"), (1440, "271+140"), (2160, "401+140")])
+
+    def test_youtube_prefers_original_audio_over_auto_dubbed_track(self):
+        orig = dict(self.audio, format_id="140-orig", format_note="Japanese original, medium", language="ja", abr=128)
+        dub = dict(self.audio, format_id="140-dub", format_note="English (auto-dubbed), high", language="en", abr=256)
+        info = dict(self.info, formats=[self.video, dub, orig])
+        self.assertEqual(bridge.compatible(info)[0][0]["format"], "137+140-orig")
+
+    def test_subtitles_fall_back_to_webvtt_when_json3_is_absent(self):
+        module = MagicMock()
+        client = module.YoutubeDL.return_value.__enter__.return_value
+        url = "https://www.youtube.com/api/timedtext?lang=en&fmt=vtt"
+        client.extract_info.return_value = dict(self.info, subtitles={"en": [{"ext": "vtt", "url": url}]})
+        vtt_body = (
+            "WEBVTT\n\n"
+            "00:00:01.250 --> 00:00:03.500 align:start\n"
+            "<c>Hello</c> world\n\n"
+            "00:00:04.000 --> 00:00:05.000\n"
+            "Second line\n"
+        )
+        client.urlopen.return_value.__enter__.return_value = io.BytesIO(vtt_body.encode("utf-8"))
+        with patch.object(bridge, "ydl_module", module, create=True):
+            result = bridge.execute(dict(op="subtitles", id=self.info["id"]), "qjs", Path.cwd())
+        self.assertEqual(result, {"body": [
+            {"from": 1.25, "to": 3.5, "content": "Hello world"},
+            {"from": 4.0, "to": 5.0, "content": "Second line"},
+        ]})

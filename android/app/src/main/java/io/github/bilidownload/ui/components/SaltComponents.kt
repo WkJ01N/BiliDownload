@@ -220,7 +220,7 @@ private fun rememberSaltPressBounce(
                             launch {
                                 scaleAnim.animateTo(
                                     targetValue = 1f,
-                                    animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
+                                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
                                 )
                             }
                             launch {
@@ -305,7 +305,7 @@ private fun rememberSaltPressBounce(
                     launch {
                         scaleAnim.animateTo(
                             targetValue = 1f,
-                            animationSpec = spring(dampingRatio = 0.44f, stiffness = 460f),
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
                         )
                     }
                     launch {
@@ -326,8 +326,9 @@ private fun rememberSaltPressBounce(
     }
 
     val motionModifier = pointerMod.graphicsLayer {
-        scaleX = scaleAnim.value
-        scaleY = scaleAnim.value
+        val clampedScale = scaleAnim.value.coerceAtMost(1f)
+        scaleX = clampedScale
+        scaleY = clampedScale
         alpha = alphaAnim.value
     }
     return SaltPressBounceResult(modifier = motionModifier, highlightAlpha = { highlightAnim.value })
@@ -364,16 +365,16 @@ fun SaltAnimatedAction(
 ) {
     val enterAnim = if (animateWidth) {
         expandHorizontally(
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
             expandFrom = Alignment.Start,
         ) + scaleIn(
-            initialScale = 0.84f,
-            animationSpec = spring(dampingRatio = 0.68f, stiffness = 500f),
+            initialScale = 0.88f,
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
         ) + fadeIn(tween(150))
     } else {
         scaleIn(
-            initialScale = 0.86f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+            initialScale = 0.88f,
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
         ) + fadeIn(tween(170))
     }
     val exitAnim = if (animateWidth) {
@@ -868,6 +869,7 @@ internal fun SaltQuickActionFab(
 }
 
 internal val LocalFloatingBarHeight = compositionLocalOf { 0.dp }
+internal val LocalAudioPlayerHeight = compositionLocalOf { 0.dp }
 private val FloatingActionGap = 10.dp
 private val ScrollToTopSize = 48.dp
 private val FloatingActionEnter = scaleIn(
@@ -3787,6 +3789,9 @@ internal fun SaltSmoothSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    onValueChangeFinished: ((Float) -> Unit)? = null,
+    hapticTicks: Boolean = true,
+    smoothContinuousFollow: Boolean = false,
 ) {
     val salt = saltColors()
     val colors = MaterialTheme.colorScheme
@@ -3806,14 +3811,26 @@ internal fun SaltSmoothSlider(
     val latestStep by rememberUpdatedState(step)
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestHapticTicks by rememberUpdatedState(hapticTicks)
     val latestEnabled by rememberUpdatedState(enabled)
+    val latestSmoothFollow by rememberUpdatedState(smoothContinuousFollow)
 
-    LaunchedEffect(targetFraction, isDragging) {
-        if (!isDragging && abs(visualFraction.targetValue - targetFraction) > 0.0002f) {
-            visualFraction.animateTo(
-                targetValue = targetFraction,
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = 500f),
-            )
+    LaunchedEffect(targetFraction, isDragging, smoothContinuousFollow) {
+        if (!isDragging) {
+            val delta = abs(visualFraction.value - targetFraction)
+            if (smoothContinuousFollow && delta <= 0.04f) {
+                visualFraction.snapTo(targetFraction)
+            } else if (abs(visualFraction.targetValue - targetFraction) > 0.0002f) {
+                visualFraction.animateTo(
+                    targetValue = targetFraction,
+                    animationSpec = if (smoothContinuousFollow) {
+                        spring(dampingRatio = 1.0f, stiffness = 620f)
+                    } else {
+                        spring(dampingRatio = 0.84f, stiffness = 500f)
+                    },
+                )
+            }
         }
     }
 
@@ -3889,9 +3906,11 @@ internal fun SaltSmoothSlider(
                         if (changed) {
                             lastEmitted = snapped
                             latestOnValueChange(snapped)
-                            val atEdge = abs(snapped - range.start) < 0.0001f || abs(snapped - range.endInclusive) < 0.0001f
-                            haptics.perform(if (atEdge) AppHapticKind.Confirm else AppHapticKind.SliderTick)
-                        } else if (fireTapHaptic) {
+                            if (latestHapticTicks) {
+                                val atEdge = abs(snapped - range.start) < 0.0001f || abs(snapped - range.endInclusive) < 0.0001f
+                                haptics.perform(if (atEdge) AppHapticKind.Confirm else AppHapticKind.SliderTick)
+                            }
+                        } else if (fireTapHaptic && latestHapticTicks) {
                             haptics.perform(AppHapticKind.SliderTick)
                         }
                     }
@@ -3922,8 +3941,11 @@ internal fun SaltSmoothSlider(
                             activeMotionJob?.cancel()
                             val startFrac = fractionForX(change.position.x)
                             dragTargetFrac = startFrac
-                            if (abs(startFrac - visualFraction.value) <= 0.025f) {
+                            if (latestSmoothFollow || abs(startFrac - visualFraction.value) <= 0.025f) {
                                 caughtUp = true
+                                if (latestSmoothFollow) {
+                                    scope.launch { visualFraction.snapTo(startFrac) }
+                                }
                             } else {
                                 caughtUp = false
                                 startSmoothChaseToFinger()
@@ -3945,6 +3967,9 @@ internal fun SaltSmoothSlider(
                         val frac = fractionForX(down.position.x)
                         emitFromFraction(frac, fireTapHaptic = true)
                     }
+                    if (!canceled) {
+                        latestOnValueChangeFinished?.invoke(lastEmitted)
+                    }
 
                     val range = latestRange
                     val finalSpan = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
@@ -3952,10 +3977,14 @@ internal fun SaltSmoothSlider(
                     isPressed = false
                     isDragging = false
                     activeMotionJob = scope.launch {
-                        visualFraction.animateTo(
-                            targetValue = finalFrac,
-                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 540f),
-                        )
+                        if (latestSmoothFollow) {
+                            visualFraction.snapTo(finalFrac)
+                        } else {
+                            visualFraction.animateTo(
+                                targetValue = finalFrac,
+                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 540f),
+                            )
+                        }
                     }
                 }
             }
@@ -3974,30 +4003,36 @@ internal fun SaltSmoothSlider(
                 val thumbH = thumbHeightDp.toPx()
                 val gapHalf = thumbW / 2f + 5.dp.toPx()
 
-                // Material 3 Expressive segmented active track (left of thumb gap)
-                val activeEnd = (thumbX - gapHalf).coerceAtLeast(trackStart)
-                if (activeEnd - trackStart > 1.5f) {
+                // Material 3 Expressive segmented active track (left of thumb gap) with smooth edge fade near 0%
+                val activeW = (thumbX - gapHalf - trackStart).coerceAtLeast(0f)
+                if (activeW > 0.5f) {
+                    val edgeAlpha = (activeW / (trackPx * 0.85f)).coerceIn(0f, 1f)
+                    val segR = (minOf(activeW, trackPx) / 2f).coerceAtLeast(0.5f)
                     drawRoundRect(
-                        color = activeColor,
+                        color = activeColor.copy(alpha = activeColor.alpha * edgeAlpha),
                         topLeft = Offset(trackStart, trackTop),
-                        size = Size(activeEnd - trackStart, trackPx),
-                        cornerRadius = cornerR,
+                        size = Size(activeW, trackPx),
+                        cornerRadius = CornerRadius(segR, segR),
                     )
                 }
 
-                // Material 3 Expressive inactive track (right of thumb gap)
+                // Material 3 Expressive inactive track (right of thumb gap) with smooth edge fade near 100%
                 val inactiveStart = (thumbX + gapHalf).coerceAtMost(trackEnd)
-                if (trackEnd - inactiveStart > 1.5f) {
+                val inactiveW = (trackEnd - inactiveStart).coerceAtLeast(0f)
+                if (inactiveW > 0.5f) {
+                    val edgeAlpha = (inactiveW / (trackPx * 0.85f)).coerceIn(0f, 1f)
+                    val segR = (minOf(inactiveW, trackPx) / 2f).coerceAtLeast(0.5f)
                     drawRoundRect(
-                        color = inactiveColor,
+                        color = inactiveColor.copy(alpha = inactiveColor.alpha * edgeAlpha),
                         topLeft = Offset(inactiveStart, trackTop),
-                        size = Size(trackEnd - inactiveStart, trackPx),
-                        cornerRadius = cornerR,
+                        size = Size(inactiveW, trackPx),
+                        cornerRadius = CornerRadius(segR, segR),
                     )
                     // Subtle M3 stop dot at the right end of inactive track
-                    if (trackEnd - inactiveStart > 10.dp.toPx()) {
+                    if (inactiveW > 10.dp.toPx()) {
+                        val dotAlpha = ((inactiveW - 10.dp.toPx()) / 6.dp.toPx()).coerceIn(0f, 1f)
                         drawCircle(
-                            color = endStopDotColor,
+                            color = endStopDotColor.copy(alpha = endStopDotColor.alpha * dotAlpha),
                             radius = 1.8.dp.toPx(),
                             center = Offset(trackEnd - trackPx / 2f, centerY),
                         )

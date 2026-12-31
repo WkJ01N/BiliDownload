@@ -21,6 +21,8 @@ public static class YoutubeCookies
         [BridgePlatform.Facebook] = (["facebook.com"], ["c_user", "xs"]),
         [BridgePlatform.TikTok] = (["tiktok.com"], ["sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard"]),
         [BridgePlatform.Twitch] = (["twitch.tv"], ["auth-token"]),
+        [BridgePlatform.Reddit] = (["reddit.com"], ["reddit_session", "token_v2"]),
+        [BridgePlatform.Bandcamp] = (["bandcamp.com"], ["identity", "client_id", "BACKENDID3"]),
     };
 
     public static string Filter(string input, long? now = null) => Filter(input, false, now);
@@ -85,8 +87,53 @@ public static class YoutubeCookies
                 : name == "xs" && value.Length >= 12,
             BridgePlatform.TikTok => name is "sessionid" or "sessionid_ss" or "sid_tt" or "uid_tt" or "sid_guard" && value.Length >= 8,
             BridgePlatform.Twitch => name == "auth-token" && value.Length >= 12,
+            BridgePlatform.Reddit => name switch
+            {
+                "reddit_session" => value.Length >= 12,
+                "token_v2" => strict ? IsAuthenticatedRedditTokenV2(value) : value.Length >= 12,
+                "session_tracker" => !strict && value.Length >= 12,
+                _ => false,
+            },
+            BridgePlatform.Bandcamp => strict
+                ? name == "identity" && value.Length >= 8
+                : (name is "identity" or "client_id" or "BACKENDID3" or "js_logged_in" ||
+                    name.StartsWith("_fs", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cf_", StringComparison.OrdinalIgnoreCase)) && value.Length >= 4,
             _ => false,
         };
+    }
+
+    public static bool IsAuthenticatedRedditTokenV2(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var parts = value.Split('.');
+        if (parts.Length != 3 || parts[1].Length < 4) return false;
+        try
+        {
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            var pad = payload.Length % 4;
+            if (pad > 0) payload += new string('=', 4 - pad);
+            var json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(payload));
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (doc.RootElement.TryGetProperty("logged_in", out var loggedIn))
+                return loggedIn.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (doc.RootElement.TryGetProperty("sub", out var subEl) &&
+                subEl.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var sub = (subEl.GetString() ?? "").Trim();
+                if (sub.Length == 0 || string.Equals(sub, "t2_0", StringComparison.Ordinal) ||
+                    sub.StartsWith("lo_", StringComparison.OrdinalIgnoreCase) ||
+                    sub.StartsWith("loid", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                return sub.StartsWith("t2_", StringComparison.Ordinal) || !doc.RootElement.TryGetProperty("loid", out _);
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static bool IsAuthenticatedNicoSession(string? value)

@@ -1142,6 +1142,74 @@
                     </Button>
                   </StackPanel>
                 </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0,2"/>
+
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border x:Name="RedditIconContainer" Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <Viewbox Width="17" Height="17">
+                      <Canvas Width="24" Height="24">
+                        <Path x:Name="RedditIconPath" Fill="{ThemeResource RadixSecondaryTextBrush}"
+                              Data="F0 M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm5.01 4.744c.688 0 1.25.561 1.25 1.249a1.25 1.25 0 0 1-2.498.056l-2.597-.547-.8 3.747c1.824.07 3.48.632 4.674 1.488.308-.309.73-.491 1.207-.491.968 0 1.754.786 1.754 1.754 0 .716-.435 1.333-1.01 1.614a3.111 3.111 0 0 1 .042.52c0 2.694-3.13 4.87-7.004 4.87-3.874 0-7.004-2.176-7.004-4.87 0-.183.015-.366.043-.534A1.748 1.748 0 0 1 4.028 12c0-.968.786-1.754 1.754-1.754.463 0 .898.196 1.207.49 1.207-.883 2.878-1.43 4.744-1.487l.885-4.182a.342.342 0 0 1 .14-.197.35.35 0 0 1 .238-.042l2.906.617a1.214 1.214 0 0 1 1.108-.701z"/>
+                      </Canvas>
+                    </Viewbox>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="Reddit" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="RedditStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="RedditLoginButton" Content="登录" Style="{StaticResource SaltTonalButtonStyle}" Click="RedditLogin_Click"/>
+                    <Button Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
+                      <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                      <Button.Flyout>
+                        <MenuFlyout>
+                          <MenuFlyoutItem Text="导入 cookies.txt" Click="RedditImport_Click"/>
+                          <MenuFlyoutItem x:Name="RedditRemoveMenuItem" Text="退出登录（移除会话）" Click="RedditRemove_Click"/>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+
+                <Border Style="{StaticResource SaltInsetDividerStyle}" Margin="0,2"/>
+
+                <Grid ColumnSpacing="12">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border x:Name="BandcampIconContainer" Width="36" Height="36" CornerRadius="10" Background="{ThemeResource SaltSubCardBackgroundBrush}">
+                    <Viewbox Width="17" Height="17">
+                      <Canvas Width="24" Height="24">
+                        <Path x:Name="BandcampIconPath" Fill="{ThemeResource RadixSecondaryTextBrush}"
+                              Data="F0 M0 18.75l7.437-13.5H24l-7.438 13.5H0z"/>
+                      </Canvas>
+                    </Viewbox>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="Bandcamp" Style="{StaticResource SaltCardTitleStyle}"/>
+                    <TextBlock x:Name="BandcampStatus" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="BandcampLoginButton" Content="登录" Style="{StaticResource SaltTonalButtonStyle}" Click="BandcampLogin_Click"/>
+                    <Button Style="{StaticResource SaltTonalButtonStyle}" Padding="10,8" ToolTipService.ToolTip="更多选项">
+                      <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                      <Button.Flyout>
+                        <MenuFlyout>
+                          <MenuFlyoutItem Text="导入 cookies.txt" Click="BandcampImport_Click"/>
+                          <MenuFlyoutItem x:Name="BandcampRemoveMenuItem" Text="退出登录（移除会话）" Click="BandcampRemove_Click"/>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
+                  </StackPanel>
+                </Grid>
               </StackPanel>
             </Border>
           </StackPanel>

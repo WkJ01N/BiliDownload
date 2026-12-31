@@ -49,13 +49,22 @@ import java.net.URI
 
 enum class LoginPlatform {
     Bilibili, YouTube, X, Netease, Douyin, Xiaohongshu, Instagram, Pixiv,
-    Osu, NicoNico, Facebook, TikTok, Twitch,
+    Osu, NicoNico, Facebook, TikTok, Twitch, Reddit, Bandcamp,
 }
 
+data class LoginLaunchRequest(
+    val platform: LoginPlatform,
+    val verifyMode: Boolean = false,
+    val targetUrl: String? = null,
+)
+
 class LoginActivity : ComponentActivity() {
-    class Contract : ActivityResultContract<LoginPlatform, LoginResult>() {
-        override fun createIntent(context: Context, input: LoginPlatform) =
-            Intent(context, LoginActivity::class.java).putExtra("platform", input.name)
+    class Contract : ActivityResultContract<LoginLaunchRequest, LoginResult>() {
+        override fun createIntent(context: Context, input: LoginLaunchRequest) =
+            Intent(context, LoginActivity::class.java)
+                .putExtra("platform", input.platform.name)
+                .putExtra("verifyMode", input.verifyMode)
+                .apply { input.targetUrl?.let { putExtra("targetUrl", it) } }
 
         override fun parseResult(resultCode: Int, intent: Intent?) = when (resultCode) {
             RESULT_OK -> LoginResult(LoginOutcome.Success)
@@ -119,6 +128,8 @@ class LoginActivity : ComponentActivity() {
         LoginPlatform.Facebook -> "https://www.facebook.com/login/"
         LoginPlatform.TikTok -> "https://www.tiktok.com/login"
         LoginPlatform.Twitch -> "https://www.twitch.tv/login"
+        LoginPlatform.Reddit -> "https://www.reddit.com/login/"
+        LoginPlatform.Bandcamp -> "https://bandcamp.com/"
     }
 
     private fun toBridgePlatform(platform: LoginPlatform): BridgePlatform? = when (platform) {
@@ -131,6 +142,8 @@ class LoginActivity : ComponentActivity() {
         LoginPlatform.Facebook -> BridgePlatform.Facebook
         LoginPlatform.TikTok -> BridgePlatform.TikTok
         LoginPlatform.Twitch -> BridgePlatform.Twitch
+        LoginPlatform.Reddit -> BridgePlatform.Reddit
+        LoginPlatform.Bandcamp -> BridgePlatform.Bandcamp
         else -> null
     }
 
@@ -202,6 +215,14 @@ class LoginActivity : ComponentActivity() {
             LoginPlatform.Twitch -> isAllowedHttpsHost(
                 url,
                 setOf("twitch.tv", "ttvnw.net", "jtvnw.net", "twitchcdn.net", "amazon.com", "arkoselabs.com", "funcaptcha.com"),
+            )
+            LoginPlatform.Reddit -> isAllowedHttpsHost(
+                url,
+                setOf("reddit.com", "redditstatic.com", "redd.it", "redditmedia.com", "appleid.apple.com", "hcaptcha.com", "recaptcha.net"),
+            )
+            LoginPlatform.Bandcamp -> isAllowedHttpsHost(
+                url,
+                setOf("bandcamp.com", "bcbits.com", "fastly.net", "hcaptcha.com", "recaptcha.net", "cloudflare.com", "challenges.cloudflare.com"),
             )
         }
     }
@@ -290,6 +311,14 @@ class LoginActivity : ComponentActivity() {
                 BridgePlatform.Twitch,
                 listOfNotNull(cm.getCookie("https://www.twitch.tv/")),
             )
+            LoginPlatform.Reddit -> YoutubeCookies.hasExternalAuthCookies(
+                BridgePlatform.Reddit,
+                listOfNotNull(cm.getCookie("https://www.reddit.com/"), cm.getCookie("https://old.reddit.com/")),
+            )
+            LoginPlatform.Bandcamp -> YoutubeCookies.hasExternalAuthCookies(
+                BridgePlatform.Bandcamp,
+                listOfNotNull(cm.getCookie("https://bandcamp.com/")),
+            )
         }
     }
 
@@ -299,6 +328,8 @@ class LoginActivity : ComponentActivity() {
         enableEdgeToEdge()
         val platform = LoginPlatform.entries.firstOrNull { it.name == intent.getStringExtra("platform") }
             ?: LoginPlatform.Bilibili
+        val verifyMode = intent.getBooleanExtra("verifyMode", false)
+        val customTargetUrl = intent.getStringExtra("targetUrl")?.takeIf { isAllowedLoginUrl(it, platform) }
 
         val title = when (platform) {
             LoginPlatform.Bilibili -> "登录 B 站"
@@ -314,6 +345,8 @@ class LoginActivity : ComponentActivity() {
             LoginPlatform.Facebook -> "登录 Facebook"
             LoginPlatform.TikTok -> "登录 TikTok"
             LoginPlatform.Twitch -> "登录 Twitch"
+            LoginPlatform.Reddit -> "登录 Reddit"
+            LoginPlatform.Bandcamp -> if (verifyMode) "Bandcamp 人机验证" else "登录 Bandcamp"
         }
         val startUrl = when (platform) {
             LoginPlatform.Bilibili -> "https://passport.bilibili.com/login"
@@ -329,6 +362,8 @@ class LoginActivity : ComponentActivity() {
             LoginPlatform.Facebook -> "https://www.facebook.com/login/"
             LoginPlatform.TikTok -> "https://www.tiktok.com/login"
             LoginPlatform.Twitch -> "https://www.twitch.tv/login"
+            LoginPlatform.Reddit -> "https://www.reddit.com/login/"
+            LoginPlatform.Bandcamp -> if (verifyMode) (customTargetUrl ?: "https://bandcamp.com/") else "https://bandcamp.com/login"
         }
 
         setContent {
@@ -404,6 +439,15 @@ class LoginActivity : ComponentActivity() {
                         val state = checkXiaohongshuWebViewLoginState(view)
                         if (state == false) return false
                         if (state == true) return true
+                    }
+                    if (platform == LoginPlatform.Reddit) {
+                        val state = checkRedditWebViewLoginState(view)
+                        if (state == true) return true
+                        if (state == false) return false
+                    }
+                    if (platform == LoginPlatform.Bandcamp && verifyMode) {
+                        val tralbum = extractBandcampTralbumJson(view)
+                        if (!tralbum.isNullOrBlank()) return true
                     }
                     return hasDetectedSession(platform)
                 }
@@ -552,6 +596,82 @@ class LoginActivity : ComponentActivity() {
                                     ?: withTimeoutOrNull(4_500L) { PlatformProfileProbe.fetchTwitchUsername(netscape) }
                                 BiliApplication.youtube.twitchSession.save(netscape, username.orEmpty())
                             }
+                            LoginPlatform.Reddit -> {
+                                val redditState = checkRedditWebViewLoginState(current)
+                                val pairs = listOf(
+                                    "reddit.com" to "https://www.reddit.com/",
+                                    "old.reddit.com" to "https://old.reddit.com/",
+                                ).mapNotNull { (domain, url) -> cm.getCookie(url)?.let { domain to it } }
+                                val cookieNames = pairs.flatMap { (_, h) ->
+                                    h.split(';').mapNotNull { it.substringBefore('=').trim().takeIf(String::isNotEmpty) }
+                                }.distinct().joinToString(",")
+                                AppDiagnosticsLog.info("Login", "Reddit completeLogin: domState=$redditState, cookieNames=[$cookieNames]")
+                                val netscape = YoutubeCookies.fromExternalWebViewCookies(
+                                    BridgePlatform.Reddit,
+                                    pairs,
+                                    webViewConfirmedLogin = redditState == true,
+                                )
+                                val username = extractWebViewUsername(current, LoginPlatform.Reddit)
+                                    ?: withTimeoutOrNull(4_500L) { PlatformProfileProbe.fetchRedditUsername(netscape) }
+                                AppDiagnosticsLog.info("Login", "Reddit saved session, username=${username ?: "<none>"}")
+                                BiliApplication.youtube.redditSession.save(netscape, username.orEmpty())
+                            }
+                            LoginPlatform.Bandcamp -> {
+                                val pairs = buildList {
+                                    add("bandcamp.com" to "https://bandcamp.com/")
+                                    customTargetUrl?.let { target ->
+                                        runCatching { URI(target).host?.lowercase() }.getOrNull()?.let { h ->
+                                            if (h != "bandcamp.com") add(h to "https://$h/")
+                                        }
+                                    }
+                                    current.url?.let { cur ->
+                                        runCatching { URI(cur).host?.lowercase() }.getOrNull()?.let { h ->
+                                            if (h != "bandcamp.com" && none { it.first == h }) add(h to "https://$h/")
+                                        }
+                                    }
+                                }.mapNotNull { (domain, url) -> cm.getCookie(url)?.let { domain to it } }
+                                val cookieNames = pairs.flatMap { (_, h) ->
+                                    h.split(';').mapNotNull { it.substringBefore('=').trim().takeIf(String::isNotEmpty) }
+                                }.distinct().joinToString(",")
+                                val tralbumJson = if (verifyMode) extractBandcampTralbumJson(current) else null
+                                if (!tralbumJson.isNullOrBlank()) {
+                                    BandcampVerifiedCache.put(customTargetUrl ?: current.url, tralbumJson)
+                                    BandcampVerifiedCache.put(current.url, tralbumJson)
+                                }
+                                AppDiagnosticsLog.info("Login", "Bandcamp completeLogin: verifyMode=$verifyMode, hasTralbum=${!tralbumJson.isNullOrBlank()}, cookieNames=[$cookieNames]")
+                                val existingCookies = BiliApplication.youtube.bandcampSession.get()
+                                val existingUser = BiliApplication.youtube.bandcampSession.account.value.username.orEmpty()
+                                val freshNetscape = runCatching {
+                                    YoutubeCookies.fromExternalWebViewCookies(
+                                        BridgePlatform.Bandcamp,
+                                        pairs,
+                                        webViewConfirmedLogin = verifyMode,
+                                    )
+                                }.getOrElse { err ->
+                                    if (verifyMode && !tralbumJson.isNullOrBlank()) "" else throw err
+                                }
+                                val mergedNetscape = if (verifyMode && existingCookies.isNotBlank() && freshNetscape.isNotBlank()) {
+                                    val byKey = LinkedHashMap<Pair<String, String>, String>()
+                                    for (block in listOf(existingCookies, freshNetscape)) {
+                                        for (line in block.lineSequence()) {
+                                            val cols = line.removePrefix("#HttpOnly_").split('\t')
+                                            if (cols.size == 7) byKey[cols[0] to cols[5]] = line
+                                        }
+                                    }
+                                    "# Netscape HTTP Cookie File\n" + byKey.values.joinToString("\n") + "\n"
+                                } else {
+                                    freshNetscape.ifBlank { existingCookies }
+                                }
+                                val username = extractWebViewUsername(current, LoginPlatform.Bandcamp)
+                                    ?: existingUser.takeIf { it.isNotBlank() }
+                                    ?: mergedNetscape.takeIf { it.isNotBlank() }?.let {
+                                        withTimeoutOrNull(4_500L) { PlatformProfileProbe.fetchBandcampUsername(it) }
+                                    }
+                                AppDiagnosticsLog.info("Login", "Bandcamp saved session, username=${username ?: "<none>"}")
+                                if (mergedNetscape.isNotBlank()) {
+                                    BiliApplication.youtube.bandcampSession.save(mergedNetscape, username.orEmpty())
+                                }
+                            }
                         }
                         if (!isCurrent(current)) return
                         completed = true
@@ -629,7 +749,13 @@ class LoginActivity : ComponentActivity() {
                                 shape = RoundedCornerShape(12.dp),
                                 onClick = { scope.launch { completeLogin(autoTriggered = false) } },
                             ) {
-                                Text(if (verifying || completed) "验证中…" else "完成登录")
+                                Text(
+                                    when {
+                                        verifying || completed -> "验证中…"
+                                        platform == LoginPlatform.Bandcamp && verifyMode -> "完成验证"
+                                        else -> "完成登录"
+                                    },
+                                )
                             }
                         }
 
@@ -651,7 +777,12 @@ class LoginActivity : ComponentActivity() {
                             message.isNotEmpty() -> message
                             platform == LoginPlatform.Bilibili && (verifying || completed) -> "检测到登录成功，正在验证并保存…"
                             platform == LoginPlatform.Netease && (verifying || completed) -> "检测到登录成功，正在验证并保存…"
-                            authReady -> "已检测到登录状态，点击右上角「完成登录」即可保存。"
+                            authReady -> if (platform == LoginPlatform.Bandcamp && verifyMode) {
+                                "已检测到验证状态，点击右上角「完成验证」即可保存并重试。"
+                            } else {
+                                "已检测到登录状态，点击右上角「完成登录」即可保存。"
+                            }
+                            platform == LoginPlatform.Bandcamp && verifyMode -> "请在页面中完成人机验证，页面正常打开后点击右上角「完成验证」并自动重试。"
                             else -> ""
                         }
                         SaltAnimatedAlertBanner(
@@ -938,6 +1069,35 @@ class LoginActivity : ComponentActivity() {
         view.evaluateJavascript(script, null)
     }
 
+    private suspend fun checkRedditWebViewLoginState(view: WebView): Boolean? = withTimeoutOrNull(1_200L) {
+        if (!isCurrent(view)) return@withTimeoutOrNull null
+        val script = """
+            (() => {
+              try {
+                const path = (location && location.pathname || '').toLowerCase();
+                if (path.startsWith('/login') || path.startsWith('/register')) return 'false';
+                const app = document.querySelector('shreddit-app');
+                if (app) {
+                  if (app.hasAttribute('is-logged-in') || app.getAttribute('user-id')) return 'true';
+                  if (app.getAttribute('is-logged-in') === 'false') return 'false';
+                }
+                if (document.querySelector('#expand-user-drawer-button, [data-testid="user-drawer-button"], faceplate-tracker[noun="user_drawer"], button[aria-label*="profile" i], span.user a[href*="/user/"]')) {
+                  return 'true';
+                }
+                if (document.querySelector('a[href*="/login"], #login-button, [data-testid="login-button"]')) {
+                  return 'false';
+                }
+              } catch {}
+              return '';
+            })()
+        """.trimIndent()
+        when (evaluateJsString(view, script)) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }
+
     private suspend fun checkXiaohongshuWebViewLoginState(view: WebView): Boolean? = withTimeoutOrNull(1_000L) {
         if (!isCurrent(view)) return@withTimeoutOrNull null
         val script = """
@@ -1203,9 +1363,55 @@ class LoginActivity : ComponentActivity() {
                   return '';
                 })()
             """.trimIndent()
+            LoginPlatform.Reddit -> """
+                (() => {
+                  try {
+                    const app = document.querySelector('shreddit-app');
+                    const attrUser = app && (app.getAttribute('user-name') || app.getAttribute('username'));
+                    if (attrUser && attrUser.trim()) return 'u/' + attrUser.trim().replace(/^u\//i, '');
+                    const link = document.querySelector('a[href^="/user/"][data-testid], span.user a[href*="/user/"], faceplate-tracker[noun="profile"] a[href*="/user/"]');
+                    const href = link && link.getAttribute('href');
+                    if (href) {
+                      const m = href.match(/\/user\/([A-Za-z0-9_-]{2,40})/);
+                      if (m && m[1]) return 'u/' + m[1];
+                    }
+                  } catch {}
+                  return '';
+                })()
+            """.trimIndent()
+            LoginPlatform.Bandcamp -> """
+                (() => {
+                  try {
+                    const el = document.getElementById('menubar-vm') || document.querySelector('[data-blob]');
+                    if (el && el.getAttribute('data-blob')) {
+                      const blob = JSON.parse(el.getAttribute('data-blob'));
+                      const fan = (blob && blob.identities && blob.identities.fan) || blob.fan_data || blob.current_fan;
+                      if (fan && (fan.name || fan.username)) return String(fan.name || fan.username);
+                    }
+                  } catch {}
+                  return '';
+                })()
+            """.trimIndent()
             else -> return@withTimeoutOrNull null
         }
         PlatformProfileProbe.cleanUsername(evaluateJsString(view, script))
+    }
+
+    private suspend fun extractBandcampTralbumJson(view: WebView): String? = withTimeoutOrNull(2_000L) {
+        val raw = evaluateJsString(
+            view,
+            """
+            (() => {
+              try {
+                const el = document.querySelector('[data-tralbum]');
+                if (!el) return '';
+                const val = el.getAttribute('data-tralbum') || '';
+                return val.trim().startsWith('{') ? val : '';
+              } catch { return ''; }
+            })()
+            """.trimIndent(),
+        )
+        raw?.trim()?.takeIf { it.startsWith("{") && it.endsWith("}") }
     }
 
     private suspend fun evaluateJsString(view: WebView, script: String): String? =

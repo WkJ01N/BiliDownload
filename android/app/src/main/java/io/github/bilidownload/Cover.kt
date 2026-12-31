@@ -77,6 +77,31 @@ internal fun coverCacheKey(
     quality: CoverQualityPreset = CoverQualityPreset.Balanced,
 ): String = "${decodeSize.name}|${quality.key}|$url"
 
+internal fun externalCoverReferer(host: String): String? {
+    val normalized = host.lowercase(java.util.Locale.ROOT).trimEnd('.')
+    return when {
+        normalized == "pximg.net" || normalized.endsWith(".pximg.net") ||
+            normalized == "pixiv.net" || normalized.endsWith(".pixiv.net") -> "https://www.pixiv.net/"
+        normalized == "xhscdn.com" || normalized.endsWith(".xhscdn.com") -> "https://www.xiaohongshu.com/"
+        normalized == "douyinpic.com" || normalized.endsWith(".douyinpic.com") ||
+            normalized == "douyincdn.com" || normalized.endsWith(".douyincdn.com") ||
+            normalized == "byteimg.com" || normalized.endsWith(".byteimg.com") -> "https://www.douyin.com/"
+        normalized == "cdninstagram.com" || normalized.endsWith(".cdninstagram.com") ||
+            normalized == "fbcdn.net" || normalized.endsWith(".fbcdn.net") -> "https://www.instagram.com/"
+        normalized == "redd.it" || normalized.endsWith(".redd.it") ||
+            normalized == "redditmedia.com" || normalized.endsWith(".redditmedia.com") -> "https://www.reddit.com/"
+        normalized == "bcbits.com" || normalized.endsWith(".bcbits.com") -> "https://bandcamp.com/"
+        else -> null
+    }
+}
+
+private fun isBilibiliCoverHost(host: String): Boolean {
+    val normalized = host.lowercase(java.util.Locale.ROOT).trimEnd('.')
+    return normalized == "hdslb.com" || normalized.endsWith(".hdslb.com") ||
+        normalized == "bilibili.com" || normalized.endsWith(".bilibili.com") ||
+        normalized == "bilivideo.com" || normalized.endsWith(".bilivideo.com")
+}
+
 internal fun cachedCoverBytes(url: String, maxBytes: Int): ByteArray? = CoverCache.readCached(url, maxBytes)
 
 private object CoverCache {
@@ -166,16 +191,26 @@ private object CoverCache {
     private fun downloadRawBytes(url: String): ByteArray? = runCatching {
         val secure = if (url.startsWith("//")) "https:$url" else url.replaceFirst("http://", "https://")
         val uri = biliMediaHttpsUri(URI(secure)) ?: return@runCatching null
-        val conn = if (uri.host == "i.ytimg.com" || uri.host == "pbs.twimg.com") {
-            BiliApplication.networkSettings.current.openConnection(uri).apply {
-                connectTimeout = 6000
-                readTimeout = 8000
-                instanceFollowRedirects = false
-            }
-        } else {
+        val host = uri.host.orEmpty()
+        val conn = if (isBilibiliCoverHost(host)) {
             BiliApplication.api.connection(uri.toString(), cookieOverride = "")
+        } else {
+            BiliApplication.networkSettings.current.openConnection(uri).apply {
+                connectTimeout = 7000
+                readTimeout = 10000
+                instanceFollowRedirects = true
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                externalCoverReferer(host)?.let { referer ->
+                    setRequestProperty("Referer", referer)
+                }
+            }
         }
         try {
+            if (conn.responseCode !in 200..299) return@runCatching null
             conn.inputStream.use { input ->
                 val out = ByteArrayOutputStream(32 * 1024)
                 val buf = ByteArray(16 * 1024)

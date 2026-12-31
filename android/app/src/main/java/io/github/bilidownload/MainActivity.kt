@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -57,6 +58,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.bilidownload.ui.components.SaltAnimatedAlertBanner
+import io.github.bilidownload.ui.components.InAppAudioPlayerBar
+import io.github.bilidownload.ui.components.InAppAudioPlayerController
+import io.github.bilidownload.ui.components.LocalAudioPlayerHeight
 import io.github.bilidownload.ui.components.LocalFloatingBarHeight
 import io.github.bilidownload.ui.components.LocalScrubberOutsideTouchSignal
 import io.github.bilidownload.ui.components.SaltBatchActionBar
@@ -70,12 +74,14 @@ import io.github.bilidownload.ui.components.SaltTextField
 import io.github.bilidownload.ui.components.ScrubberOutsideTouchSignal
 import io.github.bilidownload.ui.screens.HomeSearchContent
 import io.github.bilidownload.ui.screens.HomeScreen
+import io.github.bilidownload.ui.screens.InAppUpdateDialog
 import io.github.bilidownload.ui.screens.PortableImportDialog
 import io.github.bilidownload.ui.screens.QueueScreen
 import io.github.bilidownload.ui.screens.RecycleBinScreen
 import io.github.bilidownload.ui.screens.RedownloadSheetHost
 import io.github.bilidownload.ui.screens.SettingsScreen
 import io.github.bilidownload.ui.screens.rememberAudioToolbox
+import io.github.bilidownload.ui.screens.rememberVideoToolbox
 import io.github.bilidownload.ui.screens.ToolboxState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -199,9 +205,19 @@ private fun rememberFilteredQueue(
 
 // Keep each tab's Compose code in a separate method instead of inlining it into the shared surface.
 @Composable
-private fun MainTabPage(barHeightPx: Int, content: @Composable () -> Unit) {
-    val height = with(LocalDensity.current) { barHeightPx.toDp() }
-    CompositionLocalProvider(LocalFloatingBarHeight provides height, content = content)
+private fun MainTabPage(barHeightPx: Int, extraBottomPx: Int = 0, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val baseHeight = with(density) { barHeightPx.toDp() }
+    val animatedExtra by animateDpAsState(
+        targetValue = with(density) { extraBottomPx.toDp() },
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+        label = "floatingBarExtraHeight",
+    )
+    CompositionLocalProvider(
+        LocalFloatingBarHeight provides (baseHeight + animatedExtra),
+        LocalAudioPlayerHeight provides animatedExtra,
+        content = content,
+    )
 }
 
 internal val DownloadEntry.reparseAsAudio: Boolean
@@ -430,6 +446,8 @@ class MainActivity : ComponentActivity() {
             val facebookAccount by youtube.facebookSession.account.collectAsStateWithLifecycle()
             val tiktokAccount by youtube.tiktokSession.account.collectAsStateWithLifecycle()
             val twitchAccount by youtube.twitchSession.account.collectAsStateWithLifecycle()
+            val redditAccount by youtube.redditSession.account.collectAsStateWithLifecycle()
+            val bandcampAccount by youtube.bandcampSession.account.collectAsStateWithLifecycle()
             val netease = BiliApplication.netease
             val neteaseAccount by netease.session.account.collectAsStateWithLifecycle()
             var searchMode by rememberSaveable { mutableStateOf(false) }
@@ -459,6 +477,10 @@ class MainActivity : ComponentActivity() {
             var homeIncludeBvidIntro by rememberSaveable {
                 mutableStateOf(danmakuStyle.showSourceBvidIntro)
             }
+            var homeCompressVideo by rememberSaveable { mutableStateOf(false) }
+            var homeCompressPresetName by rememberSaveable { mutableStateOf(VideoCompressionPreset.Balanced.name) }
+            val homeCompressPreset = VideoCompressionPreset.fromSetting(homeCompressPresetName)
+                .takeIf { it != VideoCompressionPreset.None } ?: VideoCompressionPreset.Balanced
             var postBurnConfirmEntry by remember { mutableStateOf<DownloadEntry?>(null) }
             var postBurnIncludeBvid by remember { mutableStateOf(danmakuStyle.showSourceBvidIntro) }
             var postBurnOverwrite by remember { mutableStateOf(false) }
@@ -1019,6 +1041,8 @@ class MainActivity : ComponentActivity() {
                 facebookAccount.loggedIn, facebookAccount.username,
                 tiktokAccount.loggedIn, tiktokAccount.username,
                 twitchAccount.loggedIn, twitchAccount.username,
+                redditAccount.loggedIn, redditAccount.username,
+                bandcampAccount.loggedIn, bandcampAccount.username,
             ) {
                 if (currentTab != 3 || settingsSubPage != "Accounts") return@LaunchedEffect
                 val targets = listOf(
@@ -1031,6 +1055,8 @@ class MainActivity : ComponentActivity() {
                     Triple(BridgePlatform.Facebook, facebookAccount, youtube.facebookSession),
                     Triple(BridgePlatform.TikTok, tiktokAccount, youtube.tiktokSession),
                     Triple(BridgePlatform.Twitch, twitchAccount, youtube.twitchSession),
+                    Triple(BridgePlatform.Reddit, redditAccount, youtube.redditSession),
+                    Triple(BridgePlatform.Bandcamp, bandcampAccount, youtube.bandcampSession),
                 )
                 for ((platform, acc, sess) in targets) {
                     if (acc.loggedIn && PlatformProfileProbe.cleanUsername(acc.username) == null) {
@@ -1133,6 +1159,9 @@ class MainActivity : ComponentActivity() {
             val localAudio = rememberAudioToolbox(toolboxState) {
                 message = "音频标签已保存。"
                 messageIsError = false
+            }
+            val onCompressVideos = rememberVideoToolbox(toolboxState, completedRows) {
+                completedFileRevision++
             }
 
             fun onAddedToDownloadQueue() {
@@ -1246,6 +1275,7 @@ class MainActivity : ComponentActivity() {
                             danmakuShowBvidIntroOverride = if (isBiliVideo) homeIncludeBvidIntro else null,
                             danmakuIncludeRegularOverride = if (isBiliVideo) homeIncludeRegularDanmaku else null,
                             danmakuIncludeAdvancedOverride = if (isBiliVideo) homeIncludeAdvancedDanmaku else null,
+                            videoCompression = if (homeCompressVideo && audio == null && videoMode(item)) homeCompressPreset.name else null,
                         )
                     }
                 }
@@ -1334,12 +1364,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var pendingBandcampVerify by rememberSaveable { mutableStateOf(false) }
+            var pendingBandcampVerifyUrl by rememberSaveable { mutableStateOf<String?>(null) }
+            var triggerBandcampReparse by remember { mutableIntStateOf(0) }
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
             val login = rememberLauncherForActivityResult(LoginActivity.Contract()) { result ->
                 if (result.outcome == LoginOutcome.Success) {
                     invalidateParseCache()
                     failureKind = null; sizeCache.clear(); audioCache.clear(); detailAttempt++
                 }
+                val wasBandcampVerify = pendingBandcampVerify && pendingPlatform == LoginPlatform.Bandcamp
+                pendingBandcampVerify = false
                 when (pendingPlatform) {
                     LoginPlatform.YouTube -> when (result.outcome) {
                         LoginOutcome.Success -> { message = "YouTube 登录成功，可返回重试。"; messageIsError = false }
@@ -1357,7 +1392,8 @@ class MainActivity : ComponentActivity() {
                         LoginOutcome.Canceled -> Unit
                     }
                     LoginPlatform.Douyin, LoginPlatform.Xiaohongshu, LoginPlatform.Instagram, LoginPlatform.Pixiv,
-                    LoginPlatform.Osu, LoginPlatform.NicoNico, LoginPlatform.Facebook, LoginPlatform.TikTok, LoginPlatform.Twitch -> {
+                    LoginPlatform.Osu, LoginPlatform.NicoNico, LoginPlatform.Facebook, LoginPlatform.TikTok,
+                    LoginPlatform.Twitch, LoginPlatform.Reddit, LoginPlatform.Bandcamp -> {
                         val name = when (pendingPlatform) {
                             LoginPlatform.Douyin -> "抖音"
                             LoginPlatform.Xiaohongshu -> "小红书"
@@ -1367,10 +1403,21 @@ class MainActivity : ComponentActivity() {
                             LoginPlatform.NicoNico -> "NicoNico"
                             LoginPlatform.Facebook -> "Facebook"
                             LoginPlatform.TikTok -> "TikTok"
-                            else -> "Twitch"
+                            LoginPlatform.Twitch -> "Twitch"
+                            LoginPlatform.Reddit -> "Reddit"
+                            else -> "Bandcamp"
                         }
                         when (result.outcome) {
-                            LoginOutcome.Success -> { message = "$name 会话已保存，可返回重试。"; messageIsError = false }
+                            LoginOutcome.Success -> {
+                                if (wasBandcampVerify) {
+                                    message = "Bandcamp 验证完成，正在重新解析…"
+                                    messageIsError = false
+                                    triggerBandcampReparse++
+                                } else {
+                                    message = "$name 会话已保存，可返回重试。"
+                                    messageIsError = false
+                                }
+                            }
                             LoginOutcome.Failed -> { message = result.message ?: "$name 登录失败，请重试。"; messageIsError = true }
                             LoginOutcome.Canceled -> Unit
                         }
@@ -1390,10 +1437,17 @@ class MainActivity : ComponentActivity() {
                 pendingTask = null
             }
 
-            fun launchLogin(platform: LoginPlatform = LoginPlatform.Bilibili, taskId: String? = null) {
+            fun launchLogin(
+                platform: LoginPlatform = LoginPlatform.Bilibili,
+                taskId: String? = null,
+                verifyMode: Boolean = false,
+                targetUrl: String? = null,
+            ) {
                 pendingPlatform = platform
                 pendingTask = taskId
-                login.launch(platform)
+                pendingBandcampVerify = platform == LoginPlatform.Bandcamp && verifyMode
+                if (verifyMode) pendingBandcampVerifyUrl = targetUrl
+                login.launch(LoginLaunchRequest(platform, verifyMode, targetUrl))
             }
 
             fun cancelActiveParse() {
@@ -1669,6 +1723,10 @@ class MainActivity : ComponentActivity() {
                         retryParse = true
                         messageIsError = true
                         message = if (error is BiliException) error.message.orEmpty() else "解析失败，请检查网络后重试。"
+                        if (failureKind == BiliErrorKind.BandcampVerify.name) {
+                            val targetUrl = outcome.request.links.firstOrNull { it.contains("bandcamp.com", ignoreCase = true) }
+                            launchLogin(LoginPlatform.Bandcamp, verifyMode = true, targetUrl = targetUrl)
+                        }
                     }
                     return@LaunchedEffect
                 }
@@ -2947,61 +3005,16 @@ class MainActivity : ComponentActivity() {
                 if (available == null) {
                     showAppUpdateDialog = false
                 } else {
-                    SaltDialog(
-                        onDismissRequest = { showAppUpdateDialog = false },
-                        title = { Text("发现新版本 v${available.latest.version}") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "当前版本 v${available.currentVersion} → 最新版本 v${available.latest.version}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                val notes = available.latest.notes.ifBlank { "暂无更新说明，可前往 GitHub Release 页面查看详情。" }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 260.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                ) {
-                                    Text(
-                                        text = notes,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                    InAppUpdateDialog(
+                        available = available,
+                        onDismiss = { showAppUpdateDialog = false },
+                        onOpenReleasePage = { releaseUrl ->
+                            runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, releaseUrl.toUri()))
+                            }.onFailure {
+                                message = "无法打开浏览器，请手动访问 GitHub Releases。"
+                                messageIsError = true
                             }
-                        },
-                        confirmButton = {
-                            SaltTextButton(onClick = {
-                                val targetUrl = available.latest.downloadUrl
-                                dismissWithAnimation {
-                                    showAppUpdateDialog = false
-                                    runCatching {
-                                        startActivity(Intent(Intent.ACTION_VIEW, targetUrl.toUri()))
-                                    }.onFailure {
-                                        message = "无法打开浏览器下载更新，请手动访问 GitHub Releases。"
-                                        messageIsError = true
-                                    }
-                                }
-                            }) { Text("前往下载") }
-                        },
-                        dismissButton = {
-                            if (available.latest.downloadUrl != available.latest.releaseUrl) {
-                                SaltTextButton(onClick = {
-                                    val releaseUrl = available.latest.releaseUrl
-                                    dismissWithAnimation {
-                                        showAppUpdateDialog = false
-                                        runCatching {
-                                            startActivity(Intent(Intent.ACTION_VIEW, releaseUrl.toUri()))
-                                        }.onFailure {
-                                            message = "无法打开浏览器，请手动访问 GitHub Releases。"
-                                            messageIsError = true
-                                        }
-                                    }
-                                }) { Text("查看发布页") }
-                            }
-                            SaltTextButton(onClick = { dismissWithAnimation { showAppUpdateDialog = false } }) { Text("稍后再说") }
                         },
                     )
                 }
@@ -3154,6 +3167,24 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(redownloadId, loadedCompleted) {
                 if (loadedCompleted != null && redownloadTarget == null) redownloadId = null
             }
+            val audioPlayer = remember { InAppAudioPlayerController(applicationContext) }
+            DisposableEffect(audioPlayer) {
+                onDispose { audioPlayer.release() }
+            }
+            fun openFileExternally(entry: DownloadEntry) {
+                withCompletedFile(entry) {
+                    val uri = entry.uri?.toUri() ?: return@withCompletedFile
+                    runCatching {
+                        val viewIntent = Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, entry.mime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(
+                            if (entry.isAudioFile) Intent.createChooser(viewIntent, "选择应用播放")
+                            else viewIntent,
+                        )
+                    }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
+                }
+            }
             RedownloadSheetHost(
                 targetEntry = redownloadTarget,
                 onDismiss = { redownloadId = null },
@@ -3175,6 +3206,21 @@ class MainActivity : ComponentActivity() {
                             if (!components.state.value.ready) throw BiliException("请先在设置中下载媒体解析组件。", BiliErrorKind.YoutubeComponent)
                         }
                         youtube.audio(item)
+                    }
+                },
+                onLoadCollectionAssets = { item ->
+                    if (item.usesBridge && !components.state.value.ready) {
+                        throw BiliException("请先在设置中下载媒体解析组件。", BiliErrorKind.YoutubeComponent)
+                    }
+                    when {
+                        item.externalPlatform != null -> {
+                            val link = BridgeLink.sourceOf(item)
+                            youtube.resolve(link).items
+                        }
+                        item.x != null -> {
+                            youtube.xPost(XLink(item.x.postId)).items
+                        }
+                        else -> listOf(item)
                     }
                 },
                 onOpenInParse = { targetEntry, preferAudio ->
@@ -3209,6 +3255,11 @@ class MainActivity : ComponentActivity() {
                     else -> "Nav"
                 }
                 var barHeightPx by remember { mutableIntStateOf(0) }
+                var playerBarHeightPx by remember { mutableIntStateOf(0) }
+                val densityForPlayer = LocalDensity.current
+                val extraPlayerBarPx = if (audioPlayer.currentEntry != null && playerBarHeightPx > 0) {
+                    playerBarHeightPx + with(densityForPlayer) { 8.dp.roundToPx() }
+                } else 0
                 val recordBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && navRealtimeBlur && bottomBarMode != "Hidden"
                 val latestTab by rememberUpdatedState(currentTab)
                 val latestMediaSize by rememberUpdatedState(media.size)
@@ -3376,7 +3427,7 @@ class MainActivity : ComponentActivity() {
                                             ),
                                     ) {
                                         when (activeTab) {
-                                0 -> MainTabPage(barHeightPx) {
+                                0 -> MainTabPage(barHeightPx, extraPlayerBarPx) {
                                     val neteaseReference = homeChosen.firstOrNull { it.netease != null }
                                         ?: media.firstOrNull { it.netease != null }
                                     val neteaseOptions = remember(neteaseReference) {
@@ -3450,6 +3501,7 @@ class MainActivity : ComponentActivity() {
                                             neteaseQuality = code
                                         },
                                         localAudio = localAudio,
+                                        onCompressVideos = onCompressVideos,
                                         sizes = sizes,
                                         sizeLoading = sizeLoading,
                                         gifIds = gifIds,
@@ -3575,10 +3627,23 @@ class MainActivity : ComponentActivity() {
                                         onCancelAutoDownload = {
                                             homeState.clearPendingQuickIntent()
                                         },
-                                        onSelectAll = { selected = media.filter { it.x?.available != false }.map { it.id }.toSet() },
+                                        onSelectAll = {
+                                            val osuSeen = HashSet<String>()
+                                            selected = media.mapNotNull { item ->
+                                                if (item.x?.available == false) return@mapNotNull null
+                                                if (item.externalPlatform == BridgePlatform.Osu) {
+                                                    val key = item.sourceUrl ?: item.title
+                                                    if (!osuSeen.add(key)) return@mapNotNull null
+                                                }
+                                                item.id
+                                            }.toSet()
+                                        },
                                         onSelectNone = { selected = emptySet() },
                                         onCloseResults = ::closeHomeResults,
                                         onToggleItem = { id, checked -> selected = if (checked) selected + id else selected - id },
+                                        onSwitchAssetGroup = { groupIds, targetId ->
+                                            selected = (selected - groupIds) + targetId
+                                        },
                                         onRenameItem = { item, initial -> renameId = item.id; renameText = initial },
                                         onDownloadSelected = { downloadCurrentHomeSelection() },
                                         biliDanmakuFormat = biliDanmakuFormat,
@@ -3596,12 +3661,16 @@ class MainActivity : ComponentActivity() {
                                             homeIncludeAdvancedDanmaku = !homeIncludeAdvancedDanmaku
                                         },
                                         onIncludeBvidIntroChange = { homeIncludeBvidIntro = it },
+                                        compressVideo = homeCompressVideo,
+                                        compressVideoPreset = homeCompressPreset,
+                                        onToggleCompressVideo = { homeCompressVideo = !homeCompressVideo },
+                                        onSelectCompressVideoPreset = { homeCompressPresetName = it.name },
                                         scrubberStyle = quickScrubberStyle,
                                         scrubberKeepOpen = quickScrubberKeepOpen,
                                     )
                                 }
 
-                                1, 2 -> MainTabPage(barHeightPx) {
+                                1, 2 -> MainTabPage(barHeightPx, extraPlayerBarPx) {
                                     val isCompletedTab = activeTab == 2
                                     val scopedEntries = if (isCompletedTab) completedRows
                                         else BiliApplication.store.queueEntries.collectAsStateWithLifecycle().value
@@ -3649,15 +3718,12 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onExitSelection = ::exitCompletedSelection,
                                         onOpenFile = { entry ->
-                                            withCompletedFile(entry) {
-                                                val uri = entry.uri?.toUri() ?: return@withCompletedFile
-                                                runCatching {
-                                                    startActivity(
-                                                        Intent(Intent.ACTION_VIEW)
-                                                            .setDataAndType(uri, entry.mime)
-                                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                                                    )
-                                                }.onFailure { message = "没有可打开该文件的应用，或文件已被移除。"; messageIsError = true }
+                                            if (entry.isAudioFile) {
+                                                withCompletedFile(entry) {
+                                                    audioPlayer.play(entry)
+                                                }
+                                            } else {
+                                                openFileExternally(entry)
                                             }
                                         },
                                         onShare = { entry ->
@@ -3713,7 +3779,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                else -> MainTabPage(barHeightPx) { SettingsScreen(
+                                else -> MainTabPage(barHeightPx, extraPlayerBarPx) { SettingsScreen(
                                     listState = listStates[3],
                                     subPage = settingsSubPage,
                                     onSubPageChange = { settingsSubPage = it },
@@ -3812,6 +3878,8 @@ class MainActivity : ComponentActivity() {
                                     facebookAccount = facebookAccount,
                                     tiktokAccount = tiktokAccount,
                                     twitchAccount = twitchAccount,
+                                    redditAccount = redditAccount,
+                                    bandcampAccount = bandcampAccount,
                                     onLoginNetease = { launchLogin(LoginPlatform.Netease) },
                                     onImportNeteaseCookies = { importNeteaseCookies() },
                                     onClearNeteaseSession = {
@@ -3831,6 +3899,8 @@ class MainActivity : ComponentActivity() {
                                             BridgePlatform.Facebook -> LoginPlatform.Facebook
                                             BridgePlatform.TikTok -> LoginPlatform.TikTok
                                             BridgePlatform.Twitch -> LoginPlatform.Twitch
+                                            BridgePlatform.Reddit -> LoginPlatform.Reddit
+                                            BridgePlatform.Bandcamp -> LoginPlatform.Bandcamp
                                             else -> null
                                         }
                                         if (target != null) launchLogin(target)
@@ -4036,6 +4106,105 @@ class MainActivity : ComponentActivity() {
                                             messageIsError = true
                                         }
                                     },
+                                    onResetAppearancePage = {
+                                        theme = "Default"
+                                        accent = "Pink"
+                                        listDensity = "Standard"
+                                        pageAnimStyle = "SharedAxis"
+                                        pageAnimDurationMs = 340
+                                        pageAnimDamping = 0.90f
+                                        pageAnimIntensity = 1.0f
+                                        subPageAnimStyle = SubPageAnimationSettings.DEFAULT_STYLE
+                                        subPageAnimDurationMs = SubPageAnimationSettings.DEFAULT_DURATION_MS
+                                        subPageAnimDamping = SubPageAnimationSettings.DEFAULT_DAMPING
+                                        subPageAnimIntensity = SubPageAnimationSettings.DEFAULT_INTENSITY
+                                        navFollowSpeed = 22.5f
+                                        navBounciness = 0.20f
+                                        navLiquidDeform = 1.15f
+                                        navDockPressScale = 1.04f
+                                        visualPerformance = VisualPerformanceSettings.DEFAULT
+                                        navRealtimeBlur = visualPerformance.navRealtimeBlur
+                                        quickFabEnabled = true
+                                        quickFabPosition = "Right"
+                                        quickScrubberStyle = QuickScrubberStyle.Linear
+                                        quickScrubberKeepOpen = QuickScrubberStyle.DEFAULT_KEEP_OPEN
+                                        preciseSliderStep = false
+                                        hapticFeedbackLevel = HapticFeedbackLevel.DEFAULT
+                                        VisualPerformanceSettings.save(prefs, visualPerformance)
+                                        prefs.edit {
+                                            putString("theme", theme)
+                                            putString("accent", accent)
+                                            putString("listDensity", listDensity)
+                                            putString("pageAnimStyle", pageAnimStyle)
+                                            putInt("pageAnimDurationMs", pageAnimDurationMs)
+                                            putFloat("pageAnimDamping", pageAnimDamping)
+                                            putFloat("pageAnimIntensity", pageAnimIntensity)
+                                            putString("subPageAnimStyle", subPageAnimStyle)
+                                            putInt("subPageAnimDurationMs", subPageAnimDurationMs)
+                                            putFloat("subPageAnimDamping", subPageAnimDamping)
+                                            putFloat("subPageAnimIntensity", subPageAnimIntensity)
+                                            putFloat("navFollowSpeed", navFollowSpeed)
+                                            putFloat("navBounciness", navBounciness)
+                                            putFloat("navLiquidDeform", navLiquidDeform)
+                                            putFloat("navDockPressScale", navDockPressScale)
+                                            putBoolean("quickFabEnabled", quickFabEnabled)
+                                            putString("quickFabPosition", quickFabPosition)
+                                            putString(QuickScrubberStyle.PREF_KEY, quickScrubberStyle.key)
+                                            putBoolean(QuickScrubberStyle.KEEP_OPEN_PREF_KEY, quickScrubberKeepOpen)
+                                            putBoolean("preciseSliderStep", preciseSliderStep)
+                                            putString("hapticFeedbackLevel", hapticFeedbackLevel.key)
+                                        }
+                                        message = "已恢复「外观与交互」默认设置"
+                                        messageIsError = false
+                                    },
+                                    onResetNetworkPage = {
+                                        saveNetworkSettings(NetworkSettings.validate(ProxyMode.System, "", ""))
+                                        message = "已恢复「网络与代理」默认设置"
+                                        messageIsError = false
+                                    },
+                                    onResetDownloadPage = {
+                                        BiliApplication.engine.configureDownloads { DownloadPerformanceSettings() }
+                                        directory = null
+                                        xGrouped = true
+                                        autoCollectionDirectory = false
+                                        autoJumpQueueOnDownload = true
+                                        autoJumpCompletedOnFinish = false
+                                        expand = false
+                                        detect = false
+                                        saveNeteaseLyrics = false
+                                        embedNeteaseLyrics = false
+                                        downloadVideoSubtitles = false
+                                        biliDanmakuFormat = BiliDanmakuFormat.Off
+                                        danmakuStyle = DanmakuStyleSettings.DEFAULT
+                                        homeIncludeRegularDanmaku = false
+                                        homeIncludeAdvancedDanmaku = false
+                                        homeIncludeBvidIntro = danmakuStyle.showSourceBvidIntro
+                                        namingTemplate = FileNaming.DEFAULT
+                                        namingDraft = FileNaming.DEFAULT
+                                        DanmakuStyleSettings.save(prefs, danmakuStyle)
+                                        prefs.edit {
+                                            remove("directory")
+                                            putBoolean("xGrouped", xGrouped)
+                                            putBoolean(FileNaming.AUTO_COLLECTION_DIRECTORY_KEY, autoCollectionDirectory)
+                                            putBoolean("autoJumpQueueOnDownload", autoJumpQueueOnDownload)
+                                            putBoolean("autoJumpCompletedOnFinish", autoJumpCompletedOnFinish)
+                                            putBoolean("expandRelated", expand)
+                                            putBoolean("detect", detect)
+                                            putBoolean(DownloadExtraPreferences.SAVE_NETEASE_LYRICS, saveNeteaseLyrics)
+                                            putBoolean(DownloadExtraPreferences.EMBED_NETEASE_LYRICS, embedNeteaseLyrics)
+                                            putBoolean(DownloadExtraPreferences.DOWNLOAD_VIDEO_SUBTITLES, downloadVideoSubtitles)
+                                            putString(DownloadExtraPreferences.BILI_DANMAKU_FORMAT, biliDanmakuFormat.setting)
+                                            putString("filenameTemplate", namingTemplate)
+                                        }
+                                        message = "已恢复「下载与存储」默认设置"
+                                        messageIsError = false
+                                    },
+                                    onCopyLogs = { text, desensitized ->
+                                        val cm = getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("BiliDownload Log", text))
+                                        message = if (desensitized) "脱敏日志已复制到剪贴板" else "运行日志已复制到剪贴板"
+                                        messageIsError = false
+                                    },
                                     appUpdateState = appUpdateState,
                                     onCheckAppUpdate = {
                                         if (appUpdateState is AppUpdateCheckState.Checking) return@SettingsScreen
@@ -4162,16 +4331,21 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val showBandcampVerifyAction = failureKind == BiliErrorKind.BandcampVerify.name
                     val showNeteaseLoginAction = failureKind == BiliErrorKind.NeteaseSession.name
                     val showBiliLoginAction = !showNeteaseLoginAction && AuthRecovery.needsLogin(failureKind, BiliApplication.session.state)
                     val showDetailRetryAction = currentTab == 0 && detailRetry && !retryParse
                     val showReparseAction = currentTab == 0 && retryParse
                     val hasBannerActions = failureKind == "XSession" ||
                         failureKind == "YoutubeSession" ||
+                        showBandcampVerifyAction ||
                         showNeteaseLoginAction ||
                         showBiliLoginAction ||
                         showDetailRetryAction ||
                         showReparseAction
+                    LaunchedEffect(triggerBandcampReparse) {
+                        if (triggerBandcampReparse > 0) parseLinks(forceRefresh = true)
+                    }
                     SaltAnimatedAlertBanner(
                         visible = message.isNotBlank(),
                         message = message,
@@ -4186,6 +4360,11 @@ class MainActivity : ComponentActivity() {
                         floating = true,
                         actions = if (hasBannerActions) {
                             {
+                                if (showBandcampVerifyAction) {
+                                    SaltTextButton(onClick = {
+                                        launchLogin(LoginPlatform.Bandcamp, verifyMode = true, targetUrl = pendingBandcampVerifyUrl)
+                                    }) { Text("去验证") }
+                                }
                                 if (failureKind == "XSession") {
                                     SaltTextButton(onClick = { launchLogin(LoginPlatform.X) }) { Text("登录 X") }
                                 } else if (failureKind == "YoutubeSession") {
@@ -4239,6 +4418,19 @@ class MainActivity : ComponentActivity() {
                                 }) { Text("查看") }
                             }
                         },
+                    )
+
+                    val playerBottomOffset = with(LocalDensity.current) {
+                        if (bottomBarMode == "Hidden") 12.dp else barHeightPx.toDp() + 8.dp
+                    }
+                    InAppAudioPlayerBar(
+                        controller = audioPlayer,
+                        onOpenExternal = ::openFileExternally,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                            .padding(start = 14.dp, end = 14.dp, bottom = playerBottomOffset)
+                            .onSizeChanged { if (it.height > 0) playerBarHeightPx = it.height },
                     )
 
                     if (bottomBarMode != "Hidden") {

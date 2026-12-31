@@ -20,6 +20,7 @@ public sealed class AppServices : IAsyncDisposable
     public ClipboardRequestStore ClipboardRequests { get; }
     public NotificationService Notifications { get; } = new();
     public DownloadQueue Queue { get; }
+    public VideoCompressor VideoCompressor { get; }
     private readonly HttpClient componentHttp;
     public ComponentInstaller Components { get; }
     public IReadOnlyList<ComponentPackage> ComponentPackages { get; private set; }
@@ -59,7 +60,12 @@ public sealed class AppServices : IAsyncDisposable
         var danmakuMuxer = new DanmakuMuxer(
             nativeGpuAvailable: () => WindowsGpuDanmakuBurner.IsAvailable,
             nativeGpuBurn: WindowsGpuDanmakuBurner.BurnAsync);
-        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease, () => Settings, danmakuMuxer);
+        VideoCompressor = new VideoCompressor(
+            nativeGpuAvailable: () => WindowsGpuVideoCompressor.IsAvailable,
+            nativeHevcAvailable: () => WindowsGpuVideoCompressor.IsHevcEncoderAvailable,
+            nativeGpuCompress: WindowsGpuVideoCompressor.CompressAsync);
+        UgoiraGifEncoder.DefaultFrameDecoder = CoverImageLoader.DecodeUgoiraFrameAsync;
+        Queue = new(Media, new TaskStore(DataDirectory), Path.Combine(DataDirectory, "cache"), ResolveFfmpeg, Netease, () => Settings, danmakuMuxer, VideoCompressor);
     }
     private static Version? EngineVersion(ComponentPackage p) => Version.TryParse(p.Version?.Replace('-', '.'), out var value) ? value : null;
     private static bool IsNewer(ComponentPackage a, ComponentPackage b) => EngineVersion(a) > EngineVersion(b);

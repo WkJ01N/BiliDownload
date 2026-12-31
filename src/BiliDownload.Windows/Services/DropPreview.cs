@@ -7,16 +7,17 @@ namespace BiliDownload_Windows.Services;
 
 internal sealed class DroppedFiles
 {
-    private readonly List<string> links = [], encrypted = [], audio = [];
+    private readonly List<string> links = [], encrypted = [], audio = [], videos = [];
     public IReadOnlyList<string> Links => links;
     public IReadOnlyList<string> Encrypted => encrypted;
     public IReadOnlyList<string> Audio => audio;
-    public int Count => links.Count + encrypted.Count + audio.Count;
+    public IReadOnlyList<string> Videos => videos;
+    public int Count => links.Count + encrypted.Count + audio.Count + videos.Count;
     public int Skipped { get; private set; }
     public bool Truncated { get; private set; }
     public bool HasFolders { get; private set; }
     public bool NeedsChoice => Truncated || (HasFolders && links.Count > 0) ||
-        (Count > 0 && Count != links.Count && Count != encrypted.Count && Count != audio.Count);
+        (Count > 0 && Count != links.Count && Count != encrypted.Count && Count != audio.Count && Count != videos.Count);
 
     public string Summary
     {
@@ -24,9 +25,10 @@ internal sealed class DroppedFiles
         {
             var labels = new List<string>();
             if (links.Count > 0) labels.Add($"{links.Count} 个链接文件");
+            if (videos.Count > 0) labels.Add($"{videos.Count} 个视频文件");
             if (encrypted.Count > 0) labels.Add($"{encrypted.Count} 个加密音频");
             if (audio.Count > 0) labels.Add($"{audio.Count} 个普通音频");
-            if (labels.Count == 0) labels.Add("未找到链接文件或受支持的音频");
+            if (labels.Count == 0) labels.Add("未找到链接文件或受支持的音视频");
             if (Truncated) labels.Add("仅显示部分结果");
             return string.Join("、", labels);
         }
@@ -80,6 +82,7 @@ internal sealed class DroppedFiles
     {
         var extension = Path.GetExtension(path);
         if (extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)) links.Add(path);
+        else if (VideoCompressionPolicy.IsVideoExtension(extension)) videos.Add(path);
         else if (EncryptedAudio.SelectableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase) ||
                  QmcDecoder.IsQmcName(path)) encrypted.Add(path);
         else if (LocalAudioToolbox.AudioExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)) audio.Add(path);
@@ -96,6 +99,7 @@ internal sealed record DropContent(string? Text, DroppedFiles Files)
         if (Files.Count == 0) return Files.Summary;
         if (Files.NeedsChoice || inToolbox && Files.Audio.Count > 0) return $"{Files.Summary}\n松开后选择工具";
         if (Files.Links.Count > 0) return $"松开以导入 {Files.Summary}";
+        if (Files.Videos.Count > 0) return $"松开以压缩 {Files.Summary}";
         return Files.Encrypted.Count > 0 ? $"松开以解锁 {Files.Summary}" : $"松开以转换 {Files.Summary}";
     }
 }

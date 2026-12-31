@@ -67,6 +67,7 @@ public sealed partial class HomePage
     {
         RefreshHomeSegments(animate: false);
         SyncHomeDanmakuControls();
+        SyncHomeCompressControls();
     }
 
     private void HomeSegment_SizeChanged(object sender, SizeChangedEventArgs e) => RefreshHomeSegments(animate: false);

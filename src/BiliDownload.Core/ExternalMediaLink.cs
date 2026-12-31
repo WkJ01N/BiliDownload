@@ -31,7 +31,8 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     public static bool SupportsLoginSession(BridgePlatform platform) =>
         platform is BridgePlatform.Douyin or BridgePlatform.Xiaohongshu or BridgePlatform.Instagram
             or BridgePlatform.Pixiv or BridgePlatform.Osu or BridgePlatform.NicoNico
-            or BridgePlatform.Facebook or BridgePlatform.TikTok or BridgePlatform.Twitch;
+            or BridgePlatform.Facebook or BridgePlatform.TikTok or BridgePlatform.Twitch
+            or BridgePlatform.Reddit or BridgePlatform.Bandcamp;
 
     public static string Label(BridgePlatform platform) => platform switch
     {
@@ -111,12 +112,12 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
                 new(BridgePlatform.SoundCloud, "https://soundcloud.com" + path),
             "on.soundcloud.com" when ShortToken().IsMatch(path) =>
                 new(BridgePlatform.SoundCloud, "https://on.soundcloud.com" + path, true),
-            "www.douyin.com" or "douyin.com" when DouyinMedia().IsMatch(path) =>
-                new(BridgePlatform.Douyin, "https://www.douyin.com" + path),
+            "www.douyin.com" or "douyin.com" => ParseDouyin(uri, path),
+            "iesdouyin.com" or "www.iesdouyin.com" or "m.douyin.com" => ParseDouyinShare(path),
             "v.douyin.com" when ShortToken().IsMatch(path) =>
                 new(BridgePlatform.Douyin, "https://v.douyin.com" + path, true),
-            "www.xiaohongshu.com" or "xiaohongshu.com" when XiaohongshuNote().Match(path) is { Success: true } note =>
-                Xiaohongshu(uri, note.Groups[1].Value.ToLowerInvariant()),
+            "www.xiaohongshu.com" or "xiaohongshu.com" when ParseXiaohongshuNoteId(path) is { } xhsId =>
+                Xiaohongshu(uri, xhsId),
             "xhslink.com" or "www.xhslink.com" when XiaohongshuShort().IsMatch(path) =>
                 new(BridgePlatform.Xiaohongshu, "https://xhslink.com" + path, true),
             "vm.tiktok.com" or "vt.tiktok.com" when ShortToken().IsMatch(path) =>
@@ -126,13 +127,16 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
             "clips.twitch.tv" when TwitchClipSlug().Match(path) is { Success: true } clip =>
                 new(BridgePlatform.Twitch, "https://clips.twitch.tv/" + clip.Groups[1].Value),
             "twitch.tv" or "www.twitch.tv" or "m.twitch.tv" => ParseTwitch(path),
-            "nicovideo.jp" or "www.nicovideo.jp" or "sp.nicovideo.jp" when NicoWatch().Match(path) is { Success: true } nico =>
-                new(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/" + nico.Groups[1].Value),
+            "nicovideo.jp" or "www.nicovideo.jp" or "sp.nicovideo.jp" or "m.nicovideo.jp" => ParseNicoNico(path),
             "nico.ms" when NicoShort().Match(path) is { Success: true } nicoMs =>
                 new(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/" + nicoMs.Groups[1].Value),
+            "v.redd.it" when RedditVideoShort().Match(path) is { Success: true } vRedd =>
+                new(BridgePlatform.Reddit, "https://v.redd.it/" + vRedd.Groups[1].Value, true),
+            "i.redd.it" when RedditImageDirect().Match(path) is { Success: true } iRedd =>
+                new(BridgePlatform.Reddit, "https://i.redd.it/" + iRedd.Groups[1].Value),
             "redd.it" when ReddIt().Match(path) is { Success: true } redditShort =>
                 new(BridgePlatform.Reddit, "https://www.reddit.com/comments/" + redditShort.Groups[1].Value),
-            "reddit.com" or "www.reddit.com" or "old.reddit.com" or "m.reddit.com" or "np.reddit.com" => ParseReddit(path),
+            "reddit.com" or "www.reddit.com" or "old.reddit.com" or "m.reddit.com" or "np.reddit.com" or "sh.reddit.com" => ParseReddit(path),
             "vimeo.com" or "www.vimeo.com" when VimeoVideo().Match(path) is { Success: true } vimeo =>
                 new(BridgePlatform.Vimeo, "https://vimeo.com/" + vimeo.Groups[1].Value),
             "player.vimeo.com" when VimeoPlayer().Match(path) is { Success: true } vimeoPlayer =>
@@ -140,7 +144,7 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
             "fb.watch" when FacebookWatchShort().Match(path) is { Success: true } fbShort =>
                 new(BridgePlatform.Facebook, "https://fb.watch/" + fbShort.Groups[1].Value, true),
             "facebook.com" or "www.facebook.com" or "m.facebook.com" or "web.facebook.com" => ParseFacebook(uri, path),
-            "pixiv.net" or "www.pixiv.net" => ParsePixiv(uri, path),
+            "pixiv.net" or "www.pixiv.net" or "touch.pixiv.net" => ParsePixiv(uri, path),
             "osu.ppy.sh" or "old.ppy.sh" => ParseOsu(path),
             _ => null
         };
@@ -160,10 +164,62 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
         return null;
     }
 
+    private static ExternalMediaLink? ParseDouyin(Uri uri, string path)
+    {
+        if (DouyinMedia().Match(path) is { Success: true } m)
+        {
+            var kind = m.Groups[1].Value == "video" ? "video" : "note";
+            return new(BridgePlatform.Douyin, $"https://www.douyin.com/{kind}/{m.Groups[2].Value}");
+        }
+        string? modalId = null;
+        foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = pair.Split('=', 2);
+            if (Uri.UnescapeDataString(parts[0]) != "modal_id") continue;
+            if (modalId != null || parts.Length != 2) return null;
+            modalId = Uri.UnescapeDataString(parts[1]);
+        }
+        if (modalId != null && DouyinId().IsMatch(modalId))
+            return new(BridgePlatform.Douyin, "https://www.douyin.com/video/" + modalId);
+        return null;
+    }
+
+    private static ExternalMediaLink? ParseDouyinShare(string path)
+    {
+        if (DouyinShareMedia().Match(path) is { Success: true } m)
+        {
+            var kind = m.Groups[1].Value == "video" ? "video" : "note";
+            return new(BridgePlatform.Douyin, $"https://www.douyin.com/{kind}/{m.Groups[2].Value}");
+        }
+        return null;
+    }
+
+    private static ExternalMediaLink? ParseNicoNico(string path)
+    {
+        if (NicoWatch().Match(path) is { Success: true } nico)
+            return new(BridgePlatform.NicoNico, "https://www.nicovideo.jp/watch/" + nico.Groups[1].Value);
+        if (NicoMylist().Match(path) is { Success: true } mylist)
+            return new(BridgePlatform.NicoNico, "https://www.nicovideo.jp/mylist/" + mylist.Groups[1].Value);
+        if (NicoSeries().Match(path) is { Success: true } series)
+            return new(BridgePlatform.NicoNico, "https://www.nicovideo.jp/series/" + series.Groups[1].Value);
+        return null;
+    }
+
+    private static string? ParseXiaohongshuNoteId(string path)
+    {
+        if (XiaohongshuNote().Match(path) is { Success: true } note)
+            return note.Groups[1].Value.ToLowerInvariant();
+        if (XiaohongshuProfileNote().Match(path) is { Success: true } pnote)
+            return pnote.Groups[1].Value.ToLowerInvariant();
+        return null;
+    }
+
     private static ExternalMediaLink? ParsePixiv(Uri uri, string path)
     {
         if (PixivArtwork().Match(path) is { Success: true } art)
             return new(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/" + art.Groups[1].Value);
+        if (PixivShort().Match(path) is { Success: true } shortArt)
+            return new(BridgePlatform.Pixiv, "https://www.pixiv.net/artworks/" + shortArt.Groups[1].Value);
         if (path == "/member_illust.php")
         {
             string? id = null;
@@ -211,6 +267,8 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
             return new(BridgePlatform.Reddit, $"https://www.reddit.com/r/{s.Groups[1].Value}/s/{s.Groups[2].Value}", true);
         if (RedditSubComments().Match(path) is { Success: true } r)
             return new(BridgePlatform.Reddit, $"https://www.reddit.com/r/{r.Groups[1].Value}/comments/{r.Groups[2].Value}");
+        if (RedditUserComments().Match(path) is { Success: true } u)
+            return new(BridgePlatform.Reddit, $"https://www.reddit.com/user/{u.Groups[1].Value}/comments/{u.Groups[2].Value}");
         if (RedditBareComments().Match(path) is { Success: true } c)
             return new(BridgePlatform.Reddit, "https://www.reddit.com/comments/" + c.Groups[1].Value);
         return null;
@@ -244,18 +302,30 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     {
         var canonical = "https://www.xiaohongshu.com/explore/" + id;
         string? token = null;
+        string? xsecSource = null;
         foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = pair.Split('=', 2);
-            if (Uri.UnescapeDataString(parts[0]) != "xsec_token") continue;
-            if (token != null || parts.Length != 2) return new(BridgePlatform.Xiaohongshu, canonical);
-            token = Uri.UnescapeDataString(parts[1]);
-            if (!XsecToken().IsMatch(token)) return new(BridgePlatform.Xiaohongshu, canonical);
+            var key = Uri.UnescapeDataString(parts[0]);
+            if (key == "xsec_token")
+            {
+                if (token != null || parts.Length != 2) return new(BridgePlatform.Xiaohongshu, canonical);
+                token = Uri.UnescapeDataString(parts[1]);
+                if (!XsecToken().IsMatch(token)) return new(BridgePlatform.Xiaohongshu, canonical);
+            }
+            else if (key == "xsec_source")
+            {
+                if (xsecSource != null || parts.Length != 2) continue;
+                var candidate = Uri.UnescapeDataString(parts[1]);
+                if (XsecSource().IsMatch(candidate)) xsecSource = candidate;
+            }
         }
-        // XsecToken permits only URL-safe characters and trailing padding. Keep the same
-        // request spelling as Android and the bridge while the public URL stays token-free.
-        return new(BridgePlatform.Xiaohongshu, canonical, SourceUrl: token == null ? null :
-            canonical + "?xsec_token=" + token);
+        // XsecToken and XsecSource permit only URL-safe characters. Keep the same request spelling
+        // as Android and the bridge while the public URL stays token-free.
+        var sourceUrl = token == null ? null
+            : xsecSource == null ? canonical + "?xsec_token=" + token
+            : canonical + "?xsec_token=" + token + "&xsec_source=" + xsecSource;
+        return new(BridgePlatform.Xiaohongshu, canonical, SourceUrl: sourceUrl);
     }
 
     [GeneratedRegex(@"\A/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}\z", RegexOptions.CultureInvariant)]
@@ -264,14 +334,22 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     private static partial Regex SoundCloudSet();
     [GeneratedRegex(@"\A/[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ShortToken();
-    [GeneratedRegex(@"\A/(?:video|note)/[1-9][0-9]{0,19}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A/(video|note|slides)/([1-9][0-9]{0,19})\z", RegexOptions.CultureInvariant)]
     private static partial Regex DouyinMedia();
+    [GeneratedRegex(@"\A/(?:share/)?(video|note|slides)/([1-9][0-9]{0,19})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DouyinShareMedia();
+    [GeneratedRegex(@"\A[1-9][0-9]{0,19}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DouyinId();
     [GeneratedRegex(@"\A/(?:explore|discovery/item)/([A-Fa-f0-9]{24})\z", RegexOptions.CultureInvariant)]
     private static partial Regex XiaohongshuNote();
-    [GeneratedRegex(@"\A/(?:[aomn]/)?[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A/user/profile/[A-Za-z0-9]{12,64}/([A-Fa-f0-9]{24})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex XiaohongshuProfileNote();
+    [GeneratedRegex(@"\A/(?:[aomne]/)?[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex XiaohongshuShort();
     [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,512}={0,2}\z", RegexOptions.CultureInvariant)]
     private static partial Regex XsecToken();
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex XsecSource();
     [GeneratedRegex(@"\A/t/([A-Za-z0-9_-]{1,64})\z", RegexOptions.CultureInvariant)]
     private static partial Regex TikTokShortPath();
     [GeneratedRegex(@"\A/@([A-Za-z0-9_.-]{1,64})/(video|photo)/([1-9][0-9]{0,19})\z", RegexOptions.CultureInvariant)]
@@ -286,10 +364,18 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     private static partial Regex TwitchVideo();
     [GeneratedRegex(@"\A/([A-Za-z0-9_]{1,64})/clip/([A-Za-z0-9_-]{5,128})\z", RegexOptions.CultureInvariant)]
     private static partial Regex TwitchChannelClip();
-    [GeneratedRegex(@"\A/watch/((?:sm|nm|so)[1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A/watch/((?:sm|nm|so)?[1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
     private static partial Regex NicoWatch();
+    [GeneratedRegex(@"\A(?:/user/[1-9][0-9]{0,15})?/mylist/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NicoMylist();
+    [GeneratedRegex(@"\A/series/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NicoSeries();
     [GeneratedRegex(@"\A/((?:sm|nm|so)[1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
     private static partial Regex NicoShort();
+    [GeneratedRegex(@"\A/([A-Za-z0-9]{6,20})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex RedditVideoShort();
+    [GeneratedRegex(@"\A/([A-Za-z0-9_-]{4,32}\.(?:jpg|jpeg|png|gif|webp))\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex RedditImageDirect();
     [GeneratedRegex(@"\A/([A-Za-z0-9]{4,16})\z", RegexOptions.CultureInvariant)]
     private static partial Regex ReddIt();
     [GeneratedRegex(@"\A/(?:beatmapsets|s)/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
@@ -300,6 +386,8 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     private static partial Regex RedditShare();
     [GeneratedRegex(@"\A/r/([A-Za-z0-9_]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?\z", RegexOptions.CultureInvariant)]
     private static partial Regex RedditSubComments();
+    [GeneratedRegex(@"\A/(?:user|u)/([A-Za-z0-9_-]{1,64})/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex RedditUserComments();
     [GeneratedRegex(@"\A/comments/([A-Za-z0-9]{4,16})(?:/[^/]{1,128})?\z", RegexOptions.CultureInvariant)]
     private static partial Regex RedditBareComments();
     [GeneratedRegex(@"\A/(?:channels/[A-Za-z0-9_-]{1,64}/)?([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
@@ -320,8 +408,10 @@ public sealed partial record ExternalMediaLink(BridgePlatform Platform, string C
     private static partial Regex BandcampSubdomain();
     [GeneratedRegex(@"\A/(track|album)/([A-Za-z0-9_-]{1,128})\z", RegexOptions.CultureInvariant)]
     private static partial Regex BandcampMedia();
-    [GeneratedRegex(@"\A(?:/[a-z]{2})?/artworks/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(?:/[a-z]{2}(?:-[a-z]{2})?)?/artworks/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex PixivArtwork();
+    [GeneratedRegex(@"\A/i/([1-9][0-9]{0,15})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex PixivShort();
     [GeneratedRegex(@"\A[1-9][0-9]{0,15}\z", RegexOptions.CultureInvariant)]
     private static partial Regex PixivId();
 }

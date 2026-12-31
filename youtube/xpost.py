@@ -4,6 +4,8 @@ import errno
 import hashlib
 import io
 import ipaddress
+import json
+import math
 import os
 import re
 import socket
@@ -169,6 +171,78 @@ def video_sources(media):
     return [(variant, source) for _, variant, source in (by_height[h] for h in sorted(by_height))]
 
 
+def _clean_tweet_text(text, has_media):
+    if not isinstance(text, str):
+        return ""
+    if not has_media:
+        return text
+    # Strip trailing self-referencing t.co media shortlink appended by legacy full_text.
+    return re.sub(r"(?:\s+https://t\.co/[A-Za-z0-9]{4,32})+\s*$", "", text).rstrip()
+
+
+def _syndication_token(post_id):
+    val = (int(post_id) / 1e15) * math.pi
+    return re.sub(r"(0+|\.)", "", format(val, ".20f"))[:12] or "1"
+
+
+def fetch_syndication_tweet(post_id, proxy=None):
+    """Public first-party X embed endpoint fallback when unauthenticated GraphQL guest lookup fails."""
+    token = _syndication_token(post_id)
+    url = f"https://cdn.syndication.twimg.com/tweet-result?id={post_id}&lang=en&token={token}"
+    opener = https_opener("cdn.syndication.twimg.com", proxy, HTTPRedirectHandler())
+    req = Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    })
+    with opener.open(req, timeout=10) as resp:
+        if getattr(resp, "status", 200) != 200:
+            raise XError("Unavailable")
+        raw = resp.read(2 * 1024 * 1024)
+    payload = json.loads(raw.decode("utf-8", errors="replace"))
+    if not isinstance(payload, dict) or not payload.get("id_str"):
+        raise XError("Unavailable")
+    user = _object(payload.get("user"))
+    media_rows = []
+    for idx, detail in enumerate(_rows(payload.get("mediaDetails")), 1):
+        if not isinstance(detail, dict):
+            continue
+        mtype = detail.get("type")
+        if mtype not in ("photo", "video", "animated_gif"):
+            continue
+        row = {
+            "type": mtype,
+            "id_str": str(detail.get("id_str") or detail.get("media_key") or idx),
+            "media_key": detail.get("media_key"),
+            "media_url_https": detail.get("media_url_https") or "",
+            "original_info": _object(detail.get("original_info")),
+            "sizes": _object(detail.get("sizes")),
+            "video_info": _object(detail.get("video_info")),
+        }
+        media_rows.append(row)
+    quoted = _object(payload.get("quoted_tweet"))
+    return {
+        "__typename": "Tweet",
+        "rest_id": str(payload.get("id_str") or post_id),
+        "core": {
+            "user_results": {
+                "result": {
+                    "core": {
+                        "name": user.get("name") or "",
+                        "screen_name": user.get("screen_name") or "",
+                    }
+                }
+            }
+        },
+        "legacy": {
+            "id_str": str(payload.get("id_str") or post_id),
+            "full_text": payload.get("text") or "",
+            "created_at": payload.get("created_at") or "",
+            "quoted_status_id_str": str(quoted.get("id_str") or ""),
+            "extended_entities": {"media": media_rows},
+        },
+    }
+
+
 def post_info(result, requested, signed):
     root = visible(result, signed)
     if root["legacy"].get("retweeted_status_result"):
@@ -182,12 +256,19 @@ def post_info(result, requested, signed):
     person = {**_object(author.get("legacy")), **_object(author.get("core"))}
     notes = _object(_object(root.get("note_tweet")).get("note_tweet_results"))
     note = _object(notes.get("result"))
-    body = note.get("text") or legacy.get("full_text") or legacy.get("text") or ""
+    article = _object(_object(root.get("article")).get("article_results"))
+    article_res = _object(article.get("result"))
+    raw_body = note.get("text") or article_res.get("title") or legacy.get("full_text") or legacy.get("text") or ""
+    entities = _object(legacy.get("extended_entities")) or _object(legacy.get("entities"))
+    media_rows = _rows(entities.get("media"))
+    body = _clean_tweet_text(raw_body, bool(media_rows)) if not note.get("text") else raw_body
     created = legacy.get("created_at") if isinstance(legacy.get("created_at"), str) else ""
     try:
         created = parsedate_to_datetime(created).isoformat()
     except (ValueError, TypeError, OverflowError):
-        created = ""
+        # Syndication API returns ISO-8601 directly (e.g. 2024-01-01T12:00:00.000Z).
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z?", created):
+            created = ""
     quote = str(legacy.get("quoted_status_id_str") or "")
     data = {"id": post_id, "author": person.get("name") or "", "handle": person.get("screen_name") or "",
             "text": body, "createdAt": created, "url": "https://x.com/i/status/" + post_id,
@@ -196,8 +277,6 @@ def post_info(result, requested, signed):
     if POST_ID.fullmatch(quote):
         data["quotedUrl"] = "https://x.com/i/status/" + quote
     sources = {}
-    entities = _object(legacy.get("extended_entities")) or _object(legacy.get("entities"))
-    media_rows = _rows(entities.get("media"))
     for index, media in enumerate(media_rows, 1):
         if not isinstance(media, dict) or not isinstance(media.get("type"), str):
             continue
@@ -543,12 +622,22 @@ def _execute_x(request, work, client_factory, logger, report, transfer, proxy):
             with client_factory(options) as ydl:
                 if signed:
                     load_session(ydl, cookies)
-                data, sources = post_info(read_tweet(ydl, post_id), post_id, signed)
+                raw_tweet = read_tweet(ydl, post_id)
+                data, sources = post_info(raw_tweet, post_id, signed)
             break
         except Exception as error:
             kind = x_error(error, signed)
             if kind in ("SessionRequired", "Unavailable") and cookies and not signed:
                 continue
+            # Only fall back to public syndication when guest GraphQL failed due to transport/rate-limit
+            # rather than an explicit TweetUnavailable tombstone (Protected / Deleted).
+            if not signed and not cookies and not isinstance(error, XError) and kind in ("Unavailable", "Restricted", "SessionRequired"):
+                try:
+                    syn_tweet = fetch_syndication_tweet(post_id, proxy)
+                    data, sources = post_info(syn_tweet, post_id, False)
+                    break
+                except Exception:
+                    pass
             raise XError(kind) from None
     if op == "inspect":
         return data

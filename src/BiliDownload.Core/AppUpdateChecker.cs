@@ -11,7 +11,9 @@ public sealed record AppReleaseInfo(
     string Notes,
     string ReleaseUrl,
     string DownloadUrl,
-    DateTimeOffset? PublishedAt);
+    DateTimeOffset? PublishedAt,
+    string AssetName = "",
+    long? AssetBytes = null);
 
 public enum AppUpdateStatus { UpToDate, UpdateAvailable }
 
@@ -212,21 +214,33 @@ public static partial class AppUpdateChecker
         }
 
         string? downloadUrl = null;
+        string assetName = "";
+        long? assetBytes = null;
         if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
         {
-            var assets = new List<(string Name, string Url)>();
+            var assets = new List<(string Name, string Url, long? Size)>();
             foreach (var asset in assetsEl.EnumerateArray())
             {
                 var name = asset.TryGetProperty("name", out var an) ? an.GetString() : null;
                 var url = asset.TryGetProperty("browser_download_url", out var au) ? au.GetString() : null;
+                long? size = asset.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number && sz.TryGetInt64(out var s) && s > 0
+                    ? s : null;
                 if (!string.IsNullOrWhiteSpace(name) && ValidateGithubUrl(url) is { } validUrl)
-                    assets.Add((name, validUrl));
+                    assets.Add((name, validUrl, size));
             }
             if (preferWindowsInstaller)
             {
-                downloadUrl = assets.FirstOrDefault(a => a.Name.EndsWith("-windows-x64-setup.exe", StringComparison.OrdinalIgnoreCase)).Url
-                    ?? assets.FirstOrDefault(a => a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).Url
-                    ?? assets.FirstOrDefault(a => a.Name.EndsWith("-windows-x64-portable.zip", StringComparison.OrdinalIgnoreCase)).Url;
+                var picked = assets.FirstOrDefault(a => a.Name.EndsWith("-windows-x64-setup.exe", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(picked.Url))
+                    picked = assets.FirstOrDefault(a => a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(picked.Url))
+                    picked = assets.FirstOrDefault(a => a.Name.EndsWith("-windows-x64-portable.zip", StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(picked.Url))
+                {
+                    downloadUrl = picked.Url;
+                    assetName = picked.Name;
+                    assetBytes = picked.Size;
+                }
             }
         }
 
@@ -234,7 +248,7 @@ public static partial class AppUpdateChecker
         var status = CompareVersions(latestVersion, normalizedCurrent) > 0
             ? AppUpdateStatus.UpdateAvailable
             : AppUpdateStatus.UpToDate;
-        var info = new AppReleaseInfo(latestVersion, title, notes, safeReleaseUrl, downloadUrl ?? safeReleaseUrl, publishedAt);
+        var info = new AppReleaseInfo(latestVersion, title, notes, safeReleaseUrl, downloadUrl ?? safeReleaseUrl, publishedAt, assetName, assetBytes);
         return new AppUpdateCheckResult(status, normalizedCurrent, info);
     }
 

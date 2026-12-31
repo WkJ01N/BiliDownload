@@ -5,13 +5,13 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace BiliDownload_Windows.Controls;
 
-internal enum ToolboxAction { ImportLinks, UnlockAudio, ConvertAudio, EditTags }
+internal enum ToolboxAction { ImportLinks, CompressVideo, UnlockAudio, ConvertAudio, EditTags }
 
 internal sealed record ToolboxSelection(ToolboxAction Action, IReadOnlyList<string> Paths);
 
 public sealed partial class ToolboxDialog : UserControl
 {
-    private const string DefaultDropHint = "拖入链接文件（.txt）、音频或文件夹";
+    private const string DefaultDropHint = "拖入链接文件（.txt）、视频、音频或文件夹";
     private DroppedFiles droppedFiles = new();
     private DropPreview? dragPreview;
     private Func<bool> canImport = () => true;
@@ -122,6 +122,10 @@ public sealed partial class ToolboxDialog : UserControl
         {
             Choose(ToolboxAction.ImportLinks);
         }
+        else if (!files.NeedsChoice && files.Videos.Count > 0)
+        {
+            Choose(ToolboxAction.CompressVideo);
+        }
         else if (!files.NeedsChoice && files.Encrypted.Count > 0)
         {
             Choose(ToolboxAction.UnlockAudio);
@@ -140,6 +144,7 @@ public sealed partial class ToolboxDialog : UserControl
     {
         var picking = droppedFiles.Count == 0;
         ImportButton.IsEnabled = canImport() && (picking || droppedFiles.Links.Count > 0);
+        CompressVideoButton.IsEnabled = picking || droppedFiles.Videos.Count > 0;
         UnlockButton.IsEnabled = picking || droppedFiles.Encrypted.Count > 0;
         ConvertButton.IsEnabled = picking || droppedFiles.Audio.Count > 0;
         TagsButton.IsEnabled = picking || droppedFiles.Audio.Count == 1;
@@ -161,6 +166,7 @@ public sealed partial class ToolboxDialog : UserControl
         var paths = action switch
         {
             ToolboxAction.ImportLinks => droppedFiles.Links,
+            ToolboxAction.CompressVideo => droppedFiles.Videos,
             ToolboxAction.UnlockAudio => droppedFiles.Encrypted,
             _ => droppedFiles.Audio
         };

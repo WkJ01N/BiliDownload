@@ -63,8 +63,9 @@ data class DownloadEntry(val id: String, val item: MediaItem, val quality: Int,
     val danmakuVideoUri: String? = null,
     val danmakuVideoFileSizeBytes: Long? = null,
     val danmakuIncludeRegularOverride: Boolean? = null,
-    val danmakuIncludeAdvancedOverride: Boolean? = null)
-enum class BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, YoutubeConnect, AudioComponent, AudioConnect, TrackChanged, XSession, XComponent, GifComponent, NeteaseSession, NeteaseVip }
+    val danmakuIncludeAdvancedOverride: Boolean? = null,
+    val videoCompression: String? = null)
+enum class BiliErrorKind { Unknown, LoginRequired, RequestRestricted, YoutubeSession, YoutubeComponent, YoutubeConnect, AudioComponent, AudioConnect, TrackChanged, XSession, XComponent, GifComponent, NeteaseSession, NeteaseVip, BandcampVerify }
 enum class SessionState { Guest, Saved, Authenticated, Expired }
 enum class LoginOutcome { Success, Canceled, Failed }
 data class LoginResult(val outcome: LoginOutcome, val message: String? = null)
@@ -88,7 +89,7 @@ object AuthRecovery {
 
 object Links {
     private val biliShortHosts = setOf("b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn", "acg.tv")
-    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili33\\.cn|acg\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|xiaohongshu\\.com|xhslink\\.com|tiktok\\.com|instagram\\.com|instagr\\.am|twitch\\.tv|nicovideo\\.jp|nico\\.ms|reddit\\.com|redd\\.it|vimeo\\.com|facebook\\.com|fb\\.watch|bandcamp\\.com|pixiv\\.net|osu\\.ppy\\.sh|old\\.ppy\\.sh)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
+    private val pattern = Regex("https?://(?:[a-zA-Z0-9-]+\\.)*(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili33\\.cn|acg\\.tv|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|fxtwitter\\.com|vxtwitter\\.com|fixupx\\.com|fixvx\\.com|twittervx\\.com|t\\.co|music\\.163\\.com|163cn\\.tv|soundcloud\\.com|douyin\\.com|iesdouyin\\.com|xiaohongshu\\.com|xhslink\\.com|tiktok\\.com|instagram\\.com|instagr\\.am|twitch\\.tv|nicovideo\\.jp|nico\\.ms|reddit\\.com|redd\\.it|vimeo\\.com|facebook\\.com|fb\\.watch|bandcamp\\.com|pixiv\\.net|osu\\.ppy\\.sh|old\\.ppy\\.sh)(?::[0-9]{1,5})?(?=[/?#\\s，。；！？、）】]|$)[^\\s<>\"，。；！？、）】]*", RegexOption.IGNORE_CASE)
     fun isBiliShortHost(host: String?): Boolean = host?.lowercase() in biliShortHosts
     private val videoIds = Regex("(?<![a-zA-Z0-9])(?:BV[a-zA-Z0-9]{10}|av[0-9]+)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE)
     internal fun urlCandidates(text: String): Sequence<String> =

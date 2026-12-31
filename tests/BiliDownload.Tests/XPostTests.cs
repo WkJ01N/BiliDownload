@@ -22,6 +22,20 @@ public class XPostTests
         Assert.Equal(new[] { "https://x.com/i/status/701/video/3","https://t.co/Abc" }, links);
         Assert.Empty(ClipboardPolicy.Links("https://x.com.example.org/alice/status/701 https://t.co.example.org/A https://x.com:8080/a/status/1 https://x.com/i/spaces/701"));
     }
+
+    [Theory]
+    [InlineData("https://fxtwitter.com/alice/status/701/photo/2")]
+    [InlineData("https://vxtwitter.com/alice/status/701/photo/2?s=20")]
+    [InlineData("https://fixupx.com/alice/status/701/photo/2")]
+    [InlineData("https://fixvx.com/alice/status/701/photo/2")]
+    [InlineData("https://www.twittervx.com/alice/status/701/photo/2")]
+    public void MirrorShareHostsNormalizeToCanonicalXPost(string url)
+    {
+        var extracted = Assert.Single(LinkParser.ExtractSupported($"分享 {url}"));
+        var parsed = XLink.Parse(extracted);
+        Assert.Equal(new XLink("701", "photo", 2), parsed);
+        Assert.Equal("https://x.com/i/status/701/photo/2", parsed!.Canonical);
+    }
     [Fact] public void ManifestKeepsOrderSuffixTypesAndPostText()
     {
         using var json = JsonDocument.Parse(Fixture);

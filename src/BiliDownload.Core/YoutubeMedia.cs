@@ -16,12 +16,15 @@ public sealed record YoutubeLink(string? Video, string? Playlist, bool Music = f
         var path = uri.AbsolutePath.TrimEnd('/');
         var query = BiliClient.ParseQuery(uri);
         string? video;
-        if (uri.IdnHost == "youtu.be") video = path.TrimStart('/');
+        if (uri.IdnHost == "youtu.be")
+            video = path.StartsWith("/shorts/", StringComparison.Ordinal) ? path[8..] : path.TrimStart('/');
         else if (uri.IdnHost is "youtube.com" or "www.youtube.com" or "m.youtube.com" or "music.youtube.com")
         {
             if (path == "/watch") video = query.GetValueOrDefault("v");
             else if (path.StartsWith("/shorts/", StringComparison.Ordinal)) video = path[8..];
             else if (path.StartsWith("/live/", StringComparison.Ordinal)) video = path[6..];
+            else if (path.StartsWith("/embed/", StringComparison.Ordinal)) video = path[7..];
+            else if (path.StartsWith("/v/", StringComparison.Ordinal)) video = path[3..];
             else if (path == "/playlist") video = null;
             else return null;
         }
@@ -197,7 +200,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "VerifyAccount" => new("YouTube 要求验证账号。请在 YouTube 登录并确认可以播放，再到设置中导入或更新会话。", BiliErrorKind.YoutubeSession),
         "SessionExpired" => new("YouTube 会话已失效或账号无权访问，请检查账号或替换会话。", BiliErrorKind.YoutubeSession),
         "Membership" => new("该账号没有此视频所需的频道会员资格。", BiliErrorKind.YoutubeSession),
-        "Protected" => new("此视频受 DRM 保护，无法保存为 MP4。"),
+        "Protected" => new("此视频受 DRM 保护，无法直接下载。如需保存，可使用系统录屏等方式录制。"),
         "Live" => new("回放尚未发布，请稍后重新解析。"),
         "ReplayProcessing" => new("直播已结束，YouTube 正在处理回放，请稍后重新解析。"),
         "Restricted" => new("YouTube 暂时限制了请求，请稍后重试。"),
@@ -206,7 +209,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
         "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
         "TrackChanged" => new("所选音轨已不可用，请重新解析并选择音质。", BiliErrorKind.TrackChanged),
         "NoAudio" => new("当前没有可下载的音轨。"),
-        "NoFormat" => new("没有符合画质上限的 H.264 和 AAC 格式。"),
+        "NoFormat" => new("没有符合画质上限的兼容视频与音频格式。"),
         "Engine" => new("YouTube 下载组件无法运行，请在设置中检查组件。", BiliErrorKind.YoutubeComponent),
         _ => new("YouTube 视频或播放列表不可用。")
     };
@@ -219,9 +222,13 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             "PlatformLogin" => ExternalMediaLink.SupportsLoginSession(platform)
                 ? new($"{label} 要求登录或验证，请到「设置 → 账号与平台会话」登录或导入 {label} 会话后重试。")
                 : new($"{label} 要求登录或验证，请在原平台确认内容可以公开播放后重试。"),
-            "PlatformRestricted" => ExternalMediaLink.SupportsLoginSession(platform)
-                ? new($"{label} 风控暂时限制了请求，建议到「设置 → 账号与平台会话」登录或更新 {label} 会话后重试。")
-                : new($"{label} 风控暂时限制了请求，请稍后重试。"),
+            "PlatformRestricted" => platform == BridgePlatform.Bandcamp
+                ? new("Bandcamp 触发了人机验证，请手动通过验证后重试。", BiliErrorKind.BandcampVerify)
+                : platform == BridgePlatform.Reddit
+                    ? new("Reddit 限制了当前网络节点的访问，建议切换代理节点或更新 Reddit 会话后重试。")
+                : ExternalMediaLink.SupportsLoginSession(platform)
+                    ? new($"{label} 风控暂时限制了请求，建议到「设置 → 账号与平台会话」登录或更新 {label} 会话后重试。")
+                    : new($"{label} 风控暂时限制了请求，请稍后重试。"),
             "Network" => new($"无法连接 {label}，请检查网络后重试。"),
             "Storage" => Failure(code),
             "InvalidProxy" => new("代理地址格式无效，请检查网络与代理设置。"),
@@ -229,7 +236,7 @@ public sealed class YoutubeEngine(Func<string?> executable, string script, Func<
             "TrackChanged" => new("所选格式已不可用，请重新解析。", BiliErrorKind.TrackChanged),
             "NoAudio" => new($"此 {label} 内容没有可下载的音轨。"),
             "NoFormat" => new($"此 {label} 内容没有兼容的视频格式。"),
-            "Protected" => new($"此 {label} 内容受 DRM 保护。"),
+            "Protected" => new($"此 {label} 内容受 DRM 保护，无法直接下载。如需保存，可使用系统录屏等方式录制。"),
             "Engine" => new($"请在设置中安装或更新媒体下载组件，以解析 {label} 链接。", BiliErrorKind.YoutubeComponent),
             _ => new($"此 {label} 内容暂时不可用，请检查原链接。")
         };
@@ -371,7 +378,7 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
                 Index = idx,
                 PartCount = count,
                 Music = isAudio,
-                CollectionTitle = count > 1 ? collectionTitle : null,
+                CollectionTitle = count > 1 && source.Platform != BridgePlatform.Osu ? collectionTitle : null,
                 ExternalAttachment = attachment,
                 ExternalMediaKind = mediaKind,
                 ExternalExtension = ext,
@@ -396,7 +403,8 @@ public sealed class MediaRouter : IMediaService, IAudioPlanSource, INeteaseServi
                 initVariants = Variants(rawItems[0]);
             }
         }
-        return new(collectionTitle, list, list.Count == 1 ? list[0].Id : null,
+        var targetId = list.Count == 1 || source.Platform == BridgePlatform.Osu ? list[0].Id : null;
+        return new(collectionTitle, list, targetId,
             InitialVariants: initVariants, InitialAudio: initAudio);
     }
 

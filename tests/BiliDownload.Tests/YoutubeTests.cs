@@ -8,8 +8,11 @@ public class YoutubeTests
 {
     [Theory]
     [InlineData("https://youtu.be/jNQXAC9IVRw?si=test")]
+    [InlineData("https://youtu.be/shorts/jNQXAC9IVRw?si=test")]
     [InlineData("https://m.youtube.com/shorts/jNQXAC9IVRw/")]
     [InlineData("https://m.youtube.com/live/jNQXAC9IVRw/")]
+    [InlineData("https://www.youtube.com/embed/jNQXAC9IVRw?start=5")]
+    [InlineData("https://www.youtube.com/v/jNQXAC9IVRw")]
     [InlineData("https://www.youtube.com/watch?v=jNQXAC9IVRw&t=10")]
     public void SharedLinksHaveOneVideoIdentity(string url)
     {

@@ -197,3 +197,26 @@ class XPostTests(unittest.TestCase):
                                (".webp", b"RIFFxxxxWEBP"), (".mp4", b"\x00\x00\x00\x20ftypisom")]:
             self.assertTrue(xpost.media_signature(signature, ext))
             self.assertFalse(xpost.media_signature(b"<html>Not authorized</html>", ext))
+
+    def test_trailing_media_shortlink_is_stripped_only_when_media_present(self):
+        with_media = tweet([PHOTO], full_text="Check this photo https://t.co/AbCdEf1234")
+        data, _ = xpost.post_info(with_media, POST, False)
+        self.assertEqual(data["text"], "Check this photo")
+
+        text_only = tweet([], full_text="Read link https://t.co/AbCdEf1234")
+        data_only, _ = xpost.post_info(text_only, POST, False)
+        self.assertEqual(data_only["text"], "Read link https://t.co/AbCdEf1234")
+
+    def test_guest_graphql_failure_falls_back_to_syndication_api(self):
+        syndicated = tweet([PHOTO], full_text="Syndicated post https://t.co/AbCdEf1234",
+                           created_at="2025-05-01T12:34:56.000Z")
+        module = MagicMock()
+        with patch.object(xpost, "read_tweet", side_effect=RuntimeError("HTTP Error 403")), \
+                patch.object(xpost, "fetch_syndication_tweet", return_value=syndicated) as syn, \
+                patch.object(bridge, "ydl_module", module, create=True):
+            result = bridge.execute({"platform": "x", "op": "inspect", "id": POST}, "", Path.cwd())
+        syn.assert_called_once()
+        self.assertEqual(result["text"], "Syndicated post")
+        self.assertEqual(result["createdAt"], "2025-05-01T12:34:56.000Z")
+        self.assertEqual(len(result["items"]), 1)
+        self.assertNotIn("twimg.com", str(result))

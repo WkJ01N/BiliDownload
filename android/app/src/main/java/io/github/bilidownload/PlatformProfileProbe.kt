@@ -510,6 +510,8 @@ internal object PlatformProfileProbe {
         BridgePlatform.Facebook -> fetchFacebookUsername(netscapeCookies)
         BridgePlatform.TikTok -> fetchTikTokUsername(netscapeCookies)
         BridgePlatform.Twitch -> fetchTwitchUsername(netscapeCookies)
+        BridgePlatform.Reddit -> fetchRedditUsername(netscapeCookies)
+        BridgePlatform.Bandcamp -> fetchBandcampUsername(netscapeCookies)
         else -> null
     }
 
@@ -1018,6 +1020,114 @@ internal object PlatformProfileProbe {
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         finally { conn.disconnect() }
+    }
+
+    fun parseRedditMeJsonUsername(json: String?): String? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val root = JSONObject(json)
+            val obj = root.optJSONObject("data") ?: root
+            val name = cleanUsername(obj.optString("name")) ?: return@runCatching null
+            if (name.startsWith("u/", ignoreCase = true)) name else "u/$name"
+        }.getOrNull()
+    }
+
+    suspend fun fetchRedditUsername(netscapeCookies: String): String? = withContext(Dispatchers.IO) {
+        val cookies = parseNetscapeCookies(netscapeCookies)
+        if (cookies.isEmpty()) return@withContext null
+        val cookieHeader = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val conn = BiliApplication.networkSettings.current.openConnection(URI("https://old.reddit.com/api/me.json"))
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 7_000
+            conn.readTimeout = 7_000
+            conn.setRequestProperty("User-Agent", BROWSER_UA)
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Referer", "https://old.reddit.com/")
+            conn.setRequestProperty("Cookie", cookieHeader)
+            if (conn.responseCode !in 200..299) return@withContext null
+            val body = conn.inputStream.use { it.readApiText(limit = 256 * 1024) }
+            val root = JSONObject(body)
+            val data = root.optJSONObject("data") ?: root
+            parseRedditMeJsonUsername(data.toString())
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        finally { conn.disconnect() }
+    }
+
+    fun parseBandcampCollectionSummaryUsername(json: String?): String? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val root = JSONObject(json)
+            val summary = root.optJSONObject("collection_summary") ?: root
+            cleanUsername(summary.optString("username"))
+                ?: cleanUsername(summary.optString("name"))
+                ?: summary.optString("url").takeIf { it.isNotBlank() }?.let { url ->
+                    runCatching { URI(url).path?.trim('/')?.substringBefore('/') }.getOrNull()?.let(::cleanUsername)
+                }
+        }.getOrNull()
+    }
+
+    fun parseBandcampHtmlUsername(html: String?): String? {
+        if (html.isNullOrBlank()) return null
+        val blobRegex = Regex("""data-blob=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        for (match in blobRegex.findAll(html)) {
+            val raw = match.groupValues[1]
+                .replace("&quot;", "\"")
+                .replace("&#34;", "\"")
+                .replace("&amp;", "&")
+                .replace("&#39;", "'")
+            runCatching {
+                val obj = JSONObject(raw)
+                val fan = obj.optJSONObject("identities")?.optJSONObject("fan")
+                    ?: obj.optJSONObject("fan_data")
+                    ?: obj.optJSONObject("current_fan")
+                if (fan != null) {
+                    cleanUsername(fan.optString("name"))
+                        ?: cleanUsername(fan.optString("username"))
+                } else null
+            }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    suspend fun fetchBandcampUsername(netscapeCookies: String): String? = withContext(Dispatchers.IO) {
+        val cookies = parseNetscapeCookies(netscapeCookies)
+        if (cookies.isEmpty()) return@withContext null
+        val cookieHeader = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val apiConn = BiliApplication.networkSettings.current.openConnection(URI("https://bandcamp.com/api/fan/2/collection_summary"))
+        try {
+            apiConn.requestMethod = "GET"
+            apiConn.connectTimeout = 7_000
+            apiConn.readTimeout = 7_000
+            apiConn.setRequestProperty("User-Agent", BROWSER_UA)
+            apiConn.setRequestProperty("Accept", "application/json")
+            apiConn.setRequestProperty("Referer", "https://bandcamp.com/")
+            apiConn.setRequestProperty("Cookie", cookieHeader)
+            if (apiConn.responseCode in 200..299) {
+                val body = apiConn.inputStream.use { it.readApiText(limit = 256 * 1024) }
+                parseBandcampCollectionSummaryUsername(body)?.let { return@withContext it }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+        finally { apiConn.disconnect() }
+
+        val htmlConn = BiliApplication.networkSettings.current.openConnection(URI("https://bandcamp.com/"))
+        try {
+            htmlConn.requestMethod = "GET"
+            htmlConn.connectTimeout = 7_000
+            htmlConn.readTimeout = 7_000
+            htmlConn.setRequestProperty("User-Agent", BROWSER_UA)
+            htmlConn.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            htmlConn.setRequestProperty("Cookie", cookieHeader)
+            if (htmlConn.responseCode in 200..299) {
+                val html = htmlConn.inputStream.use { it.readApiText(limit = 1024 * 1024) }
+                parseBandcampHtmlUsername(html)?.let { return@withContext it }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+        finally { htmlConn.disconnect() }
+        null
     }
 
     private fun findAccountItemUsername(root: Any?): String? {

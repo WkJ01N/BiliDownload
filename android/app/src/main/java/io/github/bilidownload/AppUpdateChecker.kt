@@ -17,6 +17,8 @@ internal data class AppReleaseInfo(
     val releaseUrl: String,
     val downloadUrl: String,
     val publishedAt: String?,
+    val assetName: String = "",
+    val assetBytes: Long? = null,
 )
 
 internal sealed interface AppUpdateCheckState {
@@ -230,14 +232,15 @@ internal object AppUpdateChecker {
         val releaseUrl = validateGithubUrl(root.optString("html_url")) ?: RELEASES_PAGE_URL
         val publishedAt = root.optString("published_at").trim().takeIf { it.isNotEmpty() }
 
-        val assets = mutableListOf<Pair<String, String>>()
+        val assets = mutableListOf<Triple<String, String, Long?>>()
         val assetsArray = root.optJSONArray("assets")
         if (assetsArray != null) {
             for (i in 0 until assetsArray.length()) {
                 val asset = assetsArray.optJSONObject(i) ?: continue
                 val name = asset.optString("name").trim()
                 val url = validateGithubUrl(asset.optString("browser_download_url")) ?: continue
-                if (name.isNotEmpty()) assets += name to url
+                val size = asset.optLong("size", 0L).takeIf { it > 0L }
+                if (name.isNotEmpty()) assets += Triple(name, url, size)
             }
         }
 
@@ -245,13 +248,14 @@ internal object AppUpdateChecker {
         val preferredAbi = supportedAbis.firstOrNull { abi ->
             apkAssets.any { it.first.contains(abi, ignoreCase = true) }
         }
-        val downloadUrl = when {
-            preferredAbi != null -> apkAssets.first { it.first.contains(preferredAbi, ignoreCase = true) }.second
+        val pickedApk = when {
+            preferredAbi != null -> apkAssets.first { it.first.contains(preferredAbi, ignoreCase = true) }
             apkAssets.any { it.first.contains("arm64-v8a", ignoreCase = true) } ->
-                apkAssets.first { it.first.contains("arm64-v8a", ignoreCase = true) }.second
-            apkAssets.isNotEmpty() -> apkAssets.first().second
-            else -> releaseUrl
+                apkAssets.first { it.first.contains("arm64-v8a", ignoreCase = true) }
+            apkAssets.isNotEmpty() -> apkAssets.first()
+            else -> null
         }
+        val downloadUrl = pickedApk?.second ?: releaseUrl
 
         val normalizedCurrent = normalizeVersion(currentVersion)
         return if (compareVersions(latestVersion, normalizedCurrent) > 0) {
@@ -264,6 +268,8 @@ internal object AppUpdateChecker {
                     releaseUrl = releaseUrl,
                     downloadUrl = downloadUrl,
                     publishedAt = publishedAt,
+                    assetName = pickedApk?.first.orEmpty(),
+                    assetBytes = pickedApk?.third,
                 ),
             )
         } else {

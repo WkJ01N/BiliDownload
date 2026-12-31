@@ -13,11 +13,13 @@ data class YoutubeLink(val video: String?, val playlist: String?, val music: Boo
             }
             val path = uri.path.trimEnd('/')
             val video = when (uri.host?.lowercase()) {
-                "youtu.be" -> path.removePrefix("/")
+                "youtu.be" -> if (path.startsWith("/shorts/")) path.removePrefix("/shorts/") else path.removePrefix("/")
                 "youtube.com", "m.youtube.com", "www.youtube.com", "music.youtube.com" -> when {
                     path == "/watch" -> query["v"]
                     path.startsWith("/shorts/") -> path.removePrefix("/shorts/")
                     path.startsWith("/live/") -> path.removePrefix("/live/")
+                    path.startsWith("/embed/") -> path.removePrefix("/embed/")
+                    path.startsWith("/v/") -> path.removePrefix("/v/")
                     path == "/playlist" -> null
                     else -> return null
                 }
@@ -76,6 +78,14 @@ object YoutubeCookies {
             domains = listOf("twitch.tv"),
             authKeys = setOf("auth-token"),
         ),
+        BridgePlatform.Reddit to ExternalCookieSpec(
+            domains = listOf("reddit.com"),
+            authKeys = setOf("reddit_session", "token_v2"),
+        ),
+        BridgePlatform.Bandcamp to ExternalCookieSpec(
+            domains = listOf("bandcamp.com"),
+            authKeys = setOf("identity", "client_id", "BACKENDID3"),
+        ),
     )
 
     fun isAuthenticatedNicoSession(value: String?): Boolean {
@@ -125,8 +135,67 @@ object YoutubeCookies {
             BridgePlatform.TikTok ->
                 name in setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard") && value.length >= 8
             BridgePlatform.Twitch -> name == "auth-token" && value.length >= 12
+            BridgePlatform.Reddit -> when (name) {
+                "reddit_session" -> value.length >= 12
+                "token_v2" -> if (strict) isAuthenticatedRedditTokenV2(value) else value.length >= 12
+                "session_tracker" -> !strict && value.length >= 12
+                else -> false
+            }
+            BridgePlatform.Bandcamp -> if (strict) {
+                name == "identity" && value.length >= 8
+            } else {
+                (name in setOf("identity", "client_id", "BACKENDID3", "js_logged_in") ||
+                    name.startsWith("_fs", ignoreCase = true) || name.startsWith("cf_", ignoreCase = true)) && value.length >= 4
+            }
             else -> false
         }
+    }
+
+    fun isAuthenticatedRedditTokenV2(value: String?): Boolean {
+        if (value.isNullOrBlank()) return false
+        val parts = value.split('.')
+        if (parts.size != 3 || parts[1].length < 4) return false
+        val decodedBytes = decodeBase64Url(parts[1]) ?: return false
+        val json = runCatching { String(decodedBytes, Charsets.UTF_8) }.getOrNull() ?: return false
+        return runCatching {
+            val obj = org.json.JSONObject(json)
+            if (obj.has("logged_in")) {
+                return@runCatching obj.optBoolean("logged_in", false)
+            }
+            val sub = obj.optString("sub").trim()
+            if (sub.isEmpty() || sub == "t2_0" || sub.startsWith("lo_", ignoreCase = true) ||
+                sub.startsWith("loid", ignoreCase = true)
+            ) {
+                return@runCatching false
+            }
+            sub.startsWith("t2_") || !obj.has("loid")
+        }.getOrDefault(false)
+    }
+
+    private fun decodeBase64Url(input: String): ByteArray? {
+        val clean = input.trim().trimEnd('=')
+        if (clean.isEmpty()) return null
+        val out = ByteArray((clean.length * 3) / 4 + 2)
+        var outLen = 0
+        var buf = 0
+        var bits = 0
+        for (ch in clean) {
+            val v = when (ch) {
+                in 'A'..'Z' -> ch - 'A'
+                in 'a'..'z' -> ch - 'a' + 26
+                in '0'..'9' -> ch - '0' + 52
+                '-', '+' -> 62
+                '_', '/' -> 63
+                else -> return null
+            }
+            buf = (buf shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outLen++] = ((buf ushr bits) and 0xFF).toByte()
+            }
+        }
+        return out.copyOf(outLen)
     }
 
     fun hasAuthCookies(cookieHeaders: Collection<String>, x: Boolean): Boolean {

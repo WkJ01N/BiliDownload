@@ -27,7 +27,7 @@ public sealed partial class HomePage : Page
     private readonly Queue<PlaylistCursor> pages = new();
     private string? videoQualityReference, neteaseQualityReference;
     private bool updatingQuality;
-    private bool youtubeRecovery, audioRecovery, xAccountRecovery, youtubeSessionRecovery, neteaseSessionRecovery;
+    private bool youtubeRecovery, audioRecovery, xAccountRecovery, youtubeSessionRecovery, neteaseSessionRecovery, bandcampVerifyRecovery;
     private BiliErrorKind? recoveryKind;
     private CancellationTokenSource? noticeCts;
     private int sessionRevision;
@@ -210,9 +210,76 @@ public sealed partial class HomePage : Page
         catch (Exception ex) { Recovery(ex); Show(ex.Message, InfoBarSeverity.Warning); }
     }
 
-    public sealed class ResultRow(MediaItem item, string fileName) : System.ComponentModel.INotifyPropertyChanged
+    private void AssetChoice_Click(object sender, RoutedEventArgs e)
     {
-        public MediaItem Item { get; } = item;
+        var button = (Button)sender;
+        if (button.Tag is not ResultRow row || row.AssetOptions.Count <= 1) return;
+        var menu = new MenuFlyout();
+        foreach (var optionItem in row.AssetOptions)
+        {
+            var label = ResultRow.FormatAssetOptionLabel(optionItem);
+            var menuItem = new ToggleMenuFlyoutItem { Text = label, IsChecked = row.IsAssetSelected(optionItem.Id) };
+            menuItem.Click += (_, _) =>
+            {
+                var hasAny = row.ToggleAsset(optionItem, NameFor);
+                if (hasAny)
+                {
+                    if (!Results.SelectedItems.Contains(row)) Results.SelectedItems.Add(row);
+                }
+                else
+                {
+                    Results.SelectedItems.Remove(row);
+                }
+                Estimate_Changed(this, null!);
+            };
+            menu.Items.Add(menuItem);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var selectAll = new MenuFlyoutItem { Text = "全部勾选（下载全部文件）" };
+        selectAll.Click += (_, _) =>
+        {
+            row.SelectAllAssets(NameFor);
+            if (!Results.SelectedItems.Contains(row)) Results.SelectedItems.Add(row);
+            Estimate_Changed(this, null!);
+        };
+        menu.Items.Add(selectAll);
+        menu.ShowAt(button);
+    }
+
+    private ResultRow[] BuildResultRows(MediaItem[] items)
+    {
+        var rows = new List<ResultRow>(items.Length);
+        var osuGroups = new Dictionary<string, List<MediaItem>>(StringComparer.Ordinal);
+        var osuOrder = new List<(string Key, int RowIndex)>();
+        foreach (var item in items)
+        {
+            if (item.ExternalPlatform == BridgePlatform.Osu)
+            {
+                var key = item.PageUrl is { Length: > 0 } p ? p : item.Title;
+                if (!osuGroups.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    osuGroups[key] = list;
+                    osuOrder.Add((key, rows.Count));
+                    rows.Add(new ResultRow(item, NameFor(item), list));
+                }
+                list.Add(item);
+            }
+            else
+            {
+                rows.Add(new ResultRow(item, NameFor(item)));
+            }
+        }
+        foreach (var (_, idx) in osuOrder)
+            rows[idx].NotifyAssetOptionsChanged();
+        return rows.ToArray();
+    }
+
+    public sealed class ResultRow(MediaItem item, string fileName, IReadOnlyList<MediaItem>? assetOptions = null) : System.ComponentModel.INotifyPropertyChanged
+    {
+        public MediaItem Item { get; private set; } = item;
+        public IReadOnlyList<MediaItem> AssetOptions { get; } = assetOptions ?? [];
+        private readonly HashSet<string> selectedAssetIds = [item.Id];
         private Lazy<BitmapImage?> coverImage = new(() => CreateCoverImage(item.Cover));
         private string name = fileName;
         public string FileName
@@ -224,6 +291,69 @@ public sealed partial class HomePage : Page
                 name = value;
                 PropertyChanged?.Invoke(this, new(nameof(FileName)));
             }
+        }
+        public IReadOnlyList<MediaItem> SelectedAssets => AssetOptions.Count > 1
+            ? AssetOptions.Where(a => selectedAssetIds.Contains(a.Id)).ToArray()
+            : [Item];
+        public bool IsAssetSelected(string assetId) => selectedAssetIds.Contains(assetId);
+        public Visibility AssetChoiceVisibility => AssetOptions.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        public string AssetChoiceLabel
+        {
+            get
+            {
+                if (AssetOptions.Count <= 1) return "";
+                var chosen = SelectedAssets;
+                if (chosen.Count == 0) return "文件类型：未选择";
+                if (chosen.Count == 1) return $"文件类型：{FormatAssetOptionLabel(chosen[0])}";
+                var summary = string.Join("、", chosen.Select(a => string.IsNullOrWhiteSpace(a.PartTitle) ? (a.ExternalExtension ?? a.Title) : a.PartTitle));
+                return $"文件类型：已选 {chosen.Count} 项（{summary}）";
+            }
+        }
+        internal static string FormatAssetOptionLabel(MediaItem candidate)
+        {
+            var label = string.IsNullOrWhiteSpace(candidate.PartTitle) ? candidate.Title : candidate.PartTitle;
+            var ext = candidate.ExternalExtension ?? "";
+            return ext.Length > 0 && !label.Contains(ext, StringComparison.OrdinalIgnoreCase)
+                ? $"{label} ({ext})"
+                : label;
+        }
+        internal void NotifyAssetOptionsChanged()
+        {
+            PropertyChanged?.Invoke(this, new(nameof(AssetChoiceVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(AssetChoiceLabel)));
+        }
+        internal bool ToggleAsset(MediaItem chosen, Func<MediaItem, string> nameFor)
+        {
+            if (!selectedAssetIds.Add(chosen.Id))
+                selectedAssetIds.Remove(chosen.Id);
+            var active = SelectedAssets;
+            var primary = active.FirstOrDefault() ?? chosen;
+            Item = primary;
+            name = active.Count > 1
+                ? $"已选 {active.Count} 项：{string.Join("、", active.Select(a => string.IsNullOrWhiteSpace(a.PartTitle) ? (a.ExternalExtension ?? a.Title) : a.PartTitle))}"
+                : nameFor(primary);
+            NotifyAssetStateChanged();
+            return active.Count > 0;
+        }
+        internal void SelectAllAssets(Func<MediaItem, string> nameFor)
+        {
+            foreach (var opt in AssetOptions) selectedAssetIds.Add(opt.Id);
+            var active = SelectedAssets;
+            if (active.Count > 0) Item = active[0];
+            name = active.Count > 1
+                ? $"已选 {active.Count} 项：{string.Join("、", active.Select(a => string.IsNullOrWhiteSpace(a.PartTitle) ? (a.ExternalExtension ?? a.Title) : a.PartTitle))}"
+                : nameFor(Item);
+            NotifyAssetStateChanged();
+        }
+        private void NotifyAssetStateChanged()
+        {
+            PropertyChanged?.Invoke(this, new(nameof(Item)));
+            PropertyChanged?.Invoke(this, new(nameof(Id)));
+            PropertyChanged?.Invoke(this, new(nameof(PartTitle)));
+            PropertyChanged?.Invoke(this, new(nameof(PartTitleVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(KindLabel)));
+            PropertyChanged?.Invoke(this, new(nameof(AssetChoiceLabel)));
+            PropertyChanged?.Invoke(this, new(nameof(FileName)));
         }
         private Visibility audioVisibility = Visibility.Collapsed;
         public Visibility GifVisibility => Item.X?.Kind == "gif" ? Visibility.Visible : Visibility.Collapsed;
@@ -291,12 +421,8 @@ public sealed partial class HomePage : Page
         };
         public BitmapImage? CoverImage => coverImage.Value;
 
-        private static BitmapImage? CreateCoverImage(string? url)
-        {
-            if (string.IsNullOrWhiteSpace(url)) return null;
-            var normalized = url.StartsWith("//", StringComparison.Ordinal) ? "https:" + url : url;
-            return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
-        }
+        private static BitmapImage? CreateCoverImage(string? url) =>
+            BiliDownload_Windows.Services.CoverImageLoader.Create(url);
 
         internal ResultRow WithUpdatedItem(MediaItem value, string updatedName)
         {
@@ -367,6 +493,7 @@ public sealed partial class HomePage : Page
             App.Services.NetworkSettingsChanged += OnNetworkSettingsChanged;
             SyncSessionRevision(); // Network preferences can change while this page is cached.
             SyncHomeDanmakuControls(animateSplit: false);
+            SyncHomeCompressControls(animateSplit: false);
             RefreshTheme();
             ResumeEstimation();
         };
@@ -374,6 +501,7 @@ public sealed partial class HomePage : Page
         {
             App.Services.NetworkSettingsChanged -= OnNetworkSettingsChanged;
             danmakuSplitTimer?.Stop();
+            compressSplitTimer?.Stop();
             SuspendHome();
         };
         InitializeQuickActions();
@@ -600,8 +728,9 @@ public sealed partial class HomePage : Page
                     ModeBox.SelectedIndex = cached.Items.All(i => i.Music) ? 2 : cached.Items.All(i => !i.Music) ? 1 : 0;
                     ExportBox.SelectedIndex = RateBox.SelectedIndex = 0;
                     resolvedItems = cached.Items;
-                    Results.ItemsSource = resolvedItems.Select(i => new ResultRow(i, NameFor(i))).ToArray();
-                    RevealResultActions($"找到 {resolvedItems.Length} 个条目");
+                    var cachedRows = BuildResultRows(resolvedItems);
+                    Results.ItemsSource = cachedRows;
+                    RevealResultActions($"找到 {cachedRows.Length} 个条目");
                     lastInput = requestInput;
                     activeParsedKey = requestKey;
                     UpdateClearVisibility();
@@ -700,9 +829,9 @@ public sealed partial class HomePage : Page
             }
             items = items.OrderBy(i => i.Music).ToArray();
             resolvedItems = items;
-            var rows = items.Select(i => new ResultRow(i, NameFor(i))).ToArray();
+            var rows = BuildResultRows(items);
             Results.ItemsSource = rows;
-            RevealResultActions($"找到 {items.Length} 个条目");
+            RevealResultActions($"找到 {rows.Length} 个条目");
             lastInput = requestInput; activeParsedKey = requestKey; lastParseFailed = failedLinks > 0;
             if (!string.IsNullOrWhiteSpace(requestInput) && App.Services.Settings.LastParsedInput != requestInput)
             {
@@ -769,12 +898,19 @@ public sealed partial class HomePage : Page
         xAccountRecovery = kind == BiliErrorKind.XSession;
         youtubeSessionRecovery = kind == BiliErrorKind.YoutubeSession;
         neteaseSessionRecovery = kind == BiliErrorKind.NeteaseSession;
+        bandcampVerifyRecovery = kind == BiliErrorKind.BandcampVerify;
         audioRecovery = kind == BiliErrorKind.AudioComponent;
         youtubeRecovery = kind is BiliErrorKind.YoutubeSession or BiliErrorKind.YoutubeComponent or BiliErrorKind.XSession or BiliErrorKind.XComponent;
         var state = kind == BiliErrorKind.NeteaseSession ? App.Services.Netease.SessionState : App.Services.Bili.SessionState;
         LoginButton.Visibility = AuthRecovery.NeedsLogin(kind, state) ? Visibility.Visible : Visibility.Collapsed;
         LoginButton.Content = kind == BiliErrorKind.NeteaseSession ? "登录网易云音乐" : "登录 B 站";
-        ComponentButton.Visibility = youtubeRecovery ? Visibility.Visible : Visibility.Collapsed;
+        ComponentButton.Visibility = youtubeRecovery || bandcampVerifyRecovery ? Visibility.Visible : Visibility.Collapsed;
+        if (bandcampVerifyRecovery)
+        {
+            ComponentButton.Content = "人机验证";
+            _ = TriggerBandcampVerifyAsync();
+            return;
+        }
         if (kind == BiliErrorKind.AudioComponent) { ComponentButton.Content = "安装 / 配置 FFmpeg"; ComponentButton.Visibility = Visibility.Visible; return; }
         ComponentButton.Content = kind switch { BiliErrorKind.XSession => "登录 X", BiliErrorKind.YoutubeSession => "登录 YouTube", _ => "安装下载组件" };
     }
@@ -888,7 +1024,10 @@ public sealed partial class HomePage : Page
     {
         if (preparingDownloads || closingResults) return;
         // Capture every choice before the first asynchronous probe. The controls stay editable.
-        var selected = Results.SelectedItems.OfType<ResultRow>().Select(r => CaptureDownloadRequest(r.Item)).ToArray();
+        var selected = Results.SelectedItems.OfType<ResultRow>()
+            .SelectMany(r => r.SelectedAssets.Count > 0 ? r.SelectedAssets : [r.Item])
+            .Select(CaptureDownloadRequest)
+            .ToArray();
         if (selected.Length == 0) return;
         var requestedBatch = resolvedItems;
         var requestedKey = activeParsedKey;
@@ -916,7 +1055,8 @@ public sealed partial class HomePage : Page
                 {
                     if (item.IsExternalDirectMedia)
                     {
-                        if (item.IsExternalUgoira) await AudioExporter.CheckGifAsync(ffmpeg, default);
+                        if (item.IsExternalUgoira && UgoiraGifEncoder.DefaultFrameDecoder == null)
+                            await AudioExporter.CheckGifAsync(ffmpeg, default);
                         pending.Add((request, 0, null, null, null));
                         continue;
                     }
@@ -962,13 +1102,17 @@ public sealed partial class HomePage : Page
                             ? BiliDanmakuFormat.BurnMp4
                             : settings.BiliDanmaku)
                     : null;
+                var isVideoTask = task.Audio == null && !item.IsExternalDirectMedia &&
+                    item.Netease == null && (item.X == null || item.X.Kind == "video");
+                var taskCompression = isVideoTask && homeCompressVideo ? homeCompressPreset : VideoCompressionPreset.None;
                 added += await App.Services.Queue.EnqueueAsync([item], task.Quality, dir, new Dictionary<string, string> { [item.Id] = fileName },
                     task.Format, task.Audio, allowCompletedDuplicate: true,
                     fileNameTemplate: item.Netease != null && customName == null ? settings.FileNameTemplate : null,
                     danmakuFormatOverride: danmakuOverride,
                     danmakuShowBvidIntroOverride: isBiliVideo ? homeIncludeBvidIntro : null,
                     danmakuIncludeRegularOverride: isBiliVideo ? homeIncludeRegularDanmaku : null,
-                    danmakuIncludeAdvancedOverride: isBiliVideo ? homeIncludeAdvancedDanmaku : null);
+                    danmakuIncludeAdvancedOverride: isBiliVideo ? homeIncludeAdvancedDanmaku : null,
+                    videoCompression: taskCompression);
             }
             if (!searchMode && resolvedItems.Length > 0 && activeParsedKey != null &&
                 requestedKey == activeParsedKey && ReferenceEquals(requestedBatch, resolvedItems))
@@ -994,8 +1138,31 @@ public sealed partial class HomePage : Page
         }
     }
 
+    private async Task TriggerBandcampVerifyAsync()
+    {
+        var bandcampUrl = LinkParser.ExtractSupported(LinkInput.Text)
+            .FirstOrDefault(u => u.Host.Contains("bandcamp.com", StringComparison.OrdinalIgnoreCase))
+            ?.AbsoluteUri;
+        var result = await WebLoginWindow.ShowAsync(WebLoginPlatform.Bandcamp, verifyMode: true, targetUrl: bandcampUrl);
+        if (result.Outcome == LoginOutcome.Success)
+        {
+            InvalidateParseCache();
+            Show("Bandcamp 验证完成，正在重新解析…", InfoBarSeverity.Success);
+            await ParseAsync(false, preserveSelection: true, forceRefresh: true);
+        }
+        else if (result.Outcome == LoginOutcome.Failed && result.Message != null)
+        {
+            Show(result.Message, InfoBarSeverity.Warning);
+        }
+    }
+
     private async void Component_Click(object sender, RoutedEventArgs e)
     {
+        if (bandcampVerifyRecovery)
+        {
+            await TriggerBandcampVerifyAsync();
+            return;
+        }
         if (xAccountRecovery || youtubeSessionRecovery)
         {
             var result = await WebLoginWindow.ShowAsync(xAccountRecovery ? WebLoginPlatform.X : WebLoginPlatform.YouTube);
@@ -1045,6 +1212,7 @@ public sealed partial class HomePage : Page
         var video = selected.FirstOrDefault(row => VideoQuality(row.Item))?.Item;
         UiMotion.SetVisibilityAnimated(QualityBox, video != null, offsetY: -4, revealMs: 180, hideMs: 120);
         SyncHomeDanmakuControls();
+        SyncHomeCompressControls();
         SetNeteaseQuality(selected);
         foreach (var row in Results.Items.OfType<ResultRow>())
         {
@@ -1113,7 +1281,23 @@ public sealed partial class HomePage : Page
                 }
             }
             DownloadButton.IsEnabled = ready;
-            SizeSummary.Text = MediaSize.FormatSelectionSummary(summaryEntries);
+            var baseSummary = MediaSize.FormatSelectionSummary(summaryEntries);
+            if (homeCompressVideo && selected.Any(r => VideoQuality(r.Item)))
+            {
+                var videoOrigTotal = summaryEntries.Where(e => !e.IsBurn && e.NormalBytes is > 0).Sum(e => e.NormalBytes!.Value);
+                if (videoOrigTotal > 0 && VideoCompressionPolicy.EstimateCompressedRange(videoOrigTotal, homeCompressPreset, App.Services.VideoCompressor.HasNativeHevcEncoder) is { } range)
+                {
+                    SizeSummary.Text = $"{baseSummary} · {VideoCompressionPolicy.PresetLabel(homeCompressPreset)}压缩预计 {MediaSize.FormatRange(range.LowBytes, range.HighBytes)}";
+                }
+                else
+                {
+                    SizeSummary.Text = $"{baseSummary} · 已开启{VideoCompressionPolicy.PresetLabel(homeCompressPreset)}视频压缩";
+                }
+            }
+            else
+            {
+                SizeSummary.Text = baseSummary;
+            }
             SyncActiveCacheSnapshot();
         }
         catch (OperationCanceledException) { }
@@ -1262,7 +1446,10 @@ public sealed partial class HomePage : Page
             label.Foreground = (Brush)dict[active ? "SaltAccentSoftForegroundBrush" : "RadixSecondaryTextBrush"];
         }
         label.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        if (!ReferenceEquals(button, HomeIncludeAdvancedToggle))
+        if (!ReferenceEquals(button, HomeIncludeAdvancedToggle) &&
+            !ReferenceEquals(button, HomeCompressLightBtn) &&
+            !ReferenceEquals(button, HomeCompressBalancedBtn) &&
+            !ReferenceEquals(button, HomeCompressCompactBtn))
             button.Opacity = 1.0;
     }
 
@@ -1293,6 +1480,126 @@ public sealed partial class HomePage : Page
     {
         homeIncludeBvidIntro = !homeIncludeBvidIntro;
         SyncHomeDanmakuControls(animateSplit: true);
+    }
+
+    private bool homeCompressVideo;
+    private VideoCompressionPreset homeCompressPreset = VideoCompressionPreset.Balanced;
+    private double compressSplitProgress;
+    private double compressSplitVelocity;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? compressSplitTimer;
+
+    private void SyncHomeCompressControls(bool animateSplit = false)
+    {
+        if (HomeCompressOptionsRow == null) return;
+        var hasVideo = !searchMode && resolvedItems.Any(VideoQuality);
+        UiMotion.SetVisibilityAnimated(HomeCompressOptionsRow, hasVideo, offsetY: -4, revealMs: 180, hideMs: 120);
+        if (!hasVideo) return;
+
+        HomeCompressToggleLabel.Text = homeCompressVideo ? "压缩体积" : "压缩视频体积（尽量保持原画质）";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HomeCompressToggle, HomeCompressToggleLabel.Text);
+        ApplyHomeToggleStyle(HomeCompressToggle, HomeCompressToggleLabel, homeCompressVideo);
+        ApplyHomeToggleStyle(HomeCompressLightBtn, HomeCompressLightLabel, homeCompressVideo && homeCompressPreset == VideoCompressionPreset.Light);
+        ApplyHomeToggleStyle(HomeCompressBalancedBtn, HomeCompressBalancedLabel, homeCompressVideo && homeCompressPreset == VideoCompressionPreset.Balanced);
+        ApplyHomeToggleStyle(HomeCompressCompactBtn, HomeCompressCompactLabel, homeCompressVideo && homeCompressPreset == VideoCompressionPreset.Compact);
+
+        var target = homeCompressVideo ? 1.0 : 0.0;
+        if (!animateSplit)
+        {
+            compressSplitTimer?.Stop();
+            compressSplitProgress = target;
+            compressSplitVelocity = 0.0;
+            LayoutHomeCompressSplitRow(compressSplitProgress);
+        }
+        else
+        {
+            StartCompressSplitAnimation();
+        }
+    }
+
+    private void StartCompressSplitAnimation()
+    {
+        if (compressSplitTimer == null)
+        {
+            compressSplitTimer = DispatcherQueue.CreateTimer();
+            compressSplitTimer.Interval = TimeSpan.FromMilliseconds(16);
+            compressSplitTimer.Tick += (_, _) =>
+            {
+                const double dt = 0.016;
+                const double stiffness = 340.0;
+                const double damping = 32.0;
+                var target = homeCompressVideo ? 1.0 : 0.0;
+                var force = (target - compressSplitProgress) * stiffness;
+                compressSplitVelocity = (compressSplitVelocity + force * dt) * Math.Max(0.0, 1.0 - damping * dt);
+                compressSplitProgress = Math.Clamp(compressSplitProgress + compressSplitVelocity * dt, 0.0, 1.0);
+                if (Math.Abs(target - compressSplitProgress) < 0.002 && Math.Abs(compressSplitVelocity) < 0.01)
+                {
+                    compressSplitProgress = target;
+                    compressSplitVelocity = 0.0;
+                    compressSplitTimer.Stop();
+                }
+                LayoutHomeCompressSplitRow(compressSplitProgress);
+            };
+        }
+        if (!compressSplitTimer.IsRunning) compressSplitTimer.Start();
+    }
+
+    private void HomeCompressOptionsRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        LayoutHomeCompressSplitRow(compressSplitProgress);
+    }
+
+    private void LayoutHomeCompressSplitRow(double t)
+    {
+        if (HomeCompressOptionsRow == null) return;
+        var totalW = HomeCompressOptionsRow.ActualWidth;
+        if (totalW <= 4) return;
+        const double gap = 6.0;
+        var clamped = Math.Clamp(t, 0.0, 1.0);
+        var wFour = Math.Max(0.0, (totalW - 3.0 * gap) / 4.0);
+        var wToggle = totalW + (wFour - totalW) * clamped;
+        HomeCompressToggle.Width = wToggle;
+        Canvas.SetLeft(HomeCompressToggle, 0);
+        Canvas.SetTop(HomeCompressToggle, 0);
+
+        var showPresets = clamped > 0.02 && wFour >= 2.0;
+        var remaining = Math.Max(0.0, totalW - wToggle - gap * clamped);
+        var presetW = showPresets ? Math.Max(0.0, (remaining - 2.0 * gap * clamped) / 3.0) : 0.0;
+        var opacity = Math.Clamp((clamped - 0.12) / 0.88, 0.0, 1.0);
+        var presets = new[] { HomeCompressLightBtn, HomeCompressBalancedBtn, HomeCompressCompactBtn };
+        for (var i = 0; i < presets.Length; i++)
+        {
+            var btn = presets[i];
+            btn.Visibility = showPresets && presetW >= 2.0 ? Visibility.Visible : Visibility.Collapsed;
+            btn.IsHitTestVisible = clamped > 0.45;
+            if (btn.Visibility == Visibility.Visible)
+            {
+                btn.Width = presetW;
+                btn.Opacity = opacity;
+                Canvas.SetLeft(btn, wToggle + gap * clamped + i * (presetW + gap * clamped));
+                Canvas.SetTop(btn, 0);
+            }
+        }
+    }
+
+    private void HomeCompressToggle_Click(object sender, RoutedEventArgs e)
+    {
+        homeCompressVideo = !homeCompressVideo;
+        SyncHomeCompressControls(animateSplit: true);
+        Estimate_Changed(this, null!);
+    }
+
+    private void HomeCompressPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (!homeCompressVideo || sender is not Button { Tag: string tag }) return;
+        homeCompressPreset = tag switch
+        {
+            "Light" => VideoCompressionPreset.Light,
+            "Compact" => VideoCompressionPreset.Compact,
+            _ => VideoCompressionPreset.Balanced,
+        };
+        SyncHomeCompressControls(animateSplit: false);
+        UiMotion.AnimateScalePulse((UIElement)sender);
+        Estimate_Changed(this, null!);
     }
 
     private void Show(string text, InfoBarSeverity severity)

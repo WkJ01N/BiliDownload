@@ -5,6 +5,23 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -32,6 +49,8 @@ import io.github.bilidownload.BiliException
 import io.github.bilidownload.LocalAudioFormat
 import io.github.bilidownload.LocalAudioTags
 import io.github.bilidownload.LocalAudioUnlock
+import io.github.bilidownload.ui.components.SaltAnimatedButtonText
+import io.github.bilidownload.ui.components.SaltCheckbox
 import io.github.bilidownload.ui.components.SaltDialog
 import io.github.bilidownload.ui.components.SaltDropdownMenu
 import io.github.bilidownload.ui.components.SaltDropdownMenuItem
@@ -55,6 +74,7 @@ internal class AudioToolboxActions(
 
 internal class ToolboxState : ViewModel() {
     var batch by mutableStateOf<AudioBatch?>(null)
+    var videoBatch by mutableStateOf<VideoCompressBatch?>(null)
 }
 
 internal data class AudioBatchProgress(val index: Int, val total: Int, val name: String)
@@ -130,61 +150,152 @@ internal class AudioBatch(val files: List<Uri>, val unlock: Boolean) {
     }
 }
 
+private enum class AudioBatchPhase { Configure, Running, Completed, Canceled }
+
 @Composable
 private fun AudioBatch.Dialog(toolbox: AudioToolbox, scope: CoroutineScope, onDismiss: () -> Unit) {
     val batch = this
     val running = job != null
+    val completed = outcome
+    val phase = when {
+        running -> AudioBatchPhase.Running
+        completed != null -> AudioBatchPhase.Completed
+        canceled -> AudioBatchPhase.Canceled
+        else -> AudioBatchPhase.Configure
+    }
+    var lastError by remember { mutableStateOf("") }
+    if (!error.isNullOrBlank()) lastError = error.orEmpty()
 
     SaltDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = !running, dismissOnBackPress = !running),
-        title = { Text(if (batch.unlock) "解锁本地音频" else "批量转码") },
+        title = {
+            AnimatedContent(
+                targetState = phase,
+                transitionSpec = {
+                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                        scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.96f))
+                        .togetherWith(fadeOut(tween(120, easing = FastOutSlowInEasing)))
+                },
+                label = "audioBatchTitle",
+            ) { currentPhase ->
+                val base = if (batch.unlock) "解锁本地音频" else "批量转码"
+                val titleText = when (currentPhase) {
+                    AudioBatchPhase.Configure -> base
+                    AudioBatchPhase.Running -> if (batch.unlock) "正在解锁音频…" else "正在批量转码…"
+                    AudioBatchPhase.Completed -> if (batch.unlock) "音频解锁完成" else "批量转码完成"
+                    AudioBatchPhase.Canceled -> "已取消处理"
+                }
+                Text(titleText)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val completed = outcome
-                when {
-                    running -> {
-                        LinearProgressIndicator(progress = { progress.index.toFloat() / progress.total.coerceAtLeast(1) },
-                            modifier = Modifier.fillMaxWidth())
-                        Text("${progress.index.coerceAtMost(progress.total - 1) + 1}/${progress.total} ${progress.name}",
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    completed != null -> {
-                        Text("成功 ${completed.unlocked} 个，失败 ${completed.failures.size} 个")
-                        for (notice in completed.failures + completed.warnings) Text(notice, style = MaterialTheme.typography.bodySmall)
-                    }
-                    canceled -> Text("已取消，已保存的文件可在目标目录查看。")
-                    else -> {
-                        Text("已选择 ${batch.files.size} 个文件")
-                        AudioFormatChooser(format, choices, onSelect = { format = it; error = null })
-                        Row(
-                            modifier = Modifier.fillMaxWidth().toggleable(
-                                value = replayGain, role = Role.Checkbox,
-                                onValueChange = { replayGain = it; error = null },
-                            ).heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Checkbox(checked = replayGain, onCheckedChange = null)
-                            Text("写入音量均衡信息（ReplayGain）")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AnimatedContent(
+                    targetState = phase,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 420f)) { dir * it / 5 } +
+                            fadeIn(tween(200, easing = FastOutSlowInEasing)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { -dir * it / 6 } +
+                                    fadeOut(tween(130, easing = FastOutSlowInEasing)),
+                            )
+                            .using(SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 0.86f, stiffness = 420f) })
+                    },
+                    label = "audioBatchBody",
+                ) { currentPhase ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when (currentPhase) {
+                            AudioBatchPhase.Running -> {
+                                val targetFrac = (progress.index.toFloat() / progress.total.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val animatedFrac by animateFloatAsState(
+                                    targetValue = targetFrac,
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f),
+                                    label = "audioBatchProgress",
+                                )
+                                LinearProgressIndicator(
+                                    progress = { animatedFrac },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                )
+                                Text(
+                                    "${progress.index.coerceAtMost(progress.total - 1) + 1}/${progress.total} ${progress.name}",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            AudioBatchPhase.Completed -> {
+                                val done = completed
+                                if (done != null) {
+                                    Text("成功 ${done.unlocked} 个，失败 ${done.failures.size} 个")
+                                    for (notice in done.failures + done.warnings) {
+                                        Text(notice, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            AudioBatchPhase.Canceled -> {
+                                Text("已取消，已保存的文件可在目标目录查看。")
+                            }
+                            AudioBatchPhase.Configure -> {
+                                Text("已选择 ${batch.files.size} 个文件")
+                                AudioFormatChooser(format, choices, onSelect = { format = it; error = null })
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().toggleable(
+                                        value = replayGain, role = Role.Checkbox,
+                                        onValueChange = { replayGain = it; error = null },
+                                    ).heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SaltCheckbox(
+                                        checked = replayGain,
+                                        onCheckedChange = { replayGain = it; error = null },
+                                    )
+                                    Text("写入音量均衡信息（ReplayGain）")
+                                }
+                            }
                         }
                     }
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                AnimatedVisibility(
+                    visible = !error.isNullOrBlank(),
+                    enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(170)),
+                    exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(130)),
+                ) {
+                    Text(lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
-            if (!running) {
-                val finished = outcome != null || canceled
+            AnimatedVisibility(
+                visible = phase != AudioBatchPhase.Running,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f),
+                exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.92f),
+            ) {
+                val finished = phase == AudioBatchPhase.Completed || phase == AudioBatchPhase.Canceled
                 SaltTextButton(onClick = { if (finished) dismissWithAnimation(onDismiss) else start(toolbox, scope) }) {
-                    Text(if (finished) "完成" else "开始")
+                    SaltAnimatedButtonText(if (finished) "完成" else "开始")
                 }
             }
         },
         dismissButton = {
-            if (running || outcome == null && !canceled) SaltTextButton(onClick = {
-                if (running) job?.cancel() else dismissWithAnimation(onDismiss)
-            }) { Text("取消") }
+            AnimatedVisibility(
+                visible = phase == AudioBatchPhase.Running || phase == AudioBatchPhase.Configure,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f),
+                exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.92f),
+            ) {
+                SaltTextButton(onClick = {
+                    if (running) job?.cancel() else dismissWithAnimation(onDismiss)
+                }) { SaltAnimatedButtonText(if (running) "取消处理" else "取消") }
+            }
         },
     )
 }
@@ -195,7 +306,7 @@ private fun AudioFormatChooser(format: LocalAudioFormat, choices: List<LocalAudi
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("输出格式", modifier = Modifier.weight(1f))
         Box {
-            SaltTonalButton(onClick = { opened = true }) { Text(format.label) }
+            SaltTonalButton(onClick = { opened = true }) { SaltAnimatedButtonText(format.label) }
             SaltDropdownMenu(expanded = opened, onDismissRequest = { opened = false }) {
                 for (choice in choices) {
                     SaltDropdownMenuItem(
@@ -254,32 +365,98 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
         value = readCoverPreview(context, image, originalCover)
     }
 
+    var lastError by remember(uri) { mutableStateOf("") }
+    if (!error.isNullOrBlank()) lastError = error.orEmpty()
+
     SaltDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = !saving, dismissOnBackPress = !saving),
         title = { Text("编辑标签与封面") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                tags?.let { draft ->
-                    OutlinedTextField(draft.title, { editedTitle = it; tags = draft.copy(title = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
-                        label = { Text("标题") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.artist, { editedArtist = it; tags = draft.copy(artist = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
-                        label = { Text("歌手") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(draft.album, { editedAlbum = it; tags = draft.copy(album = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
-                        label = { Text("专辑") }, singleLine = true, enabled = !saving)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        preview?.let {
-                            Image(it, contentDescription = "封面", contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AnimatedContent(
+                    targetState = loading to (tags != null),
+                    transitionSpec = {
+                        fadeIn(tween(200, easing = FastOutSlowInEasing))
+                            .togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+                            .using(SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 0.86f, stiffness = 420f) })
+                    },
+                    label = "audioTagBody",
+                ) { (isLoading, hasTags) ->
+                    when {
+                        isLoading -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                )
+                                Text(
+                                    "正在读取音频标签…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        SaltTonalButton(enabled = !saving, onClick = { coverPicker.launch(arrayOf("image/jpeg", "image/png")) }) {
-                            Text("替换封面")
+                        hasTags -> {
+                            val draft = tags
+                            if (draft != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(draft.title, { editedTitle = it; tags = draft.copy(title = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
+                                        label = { Text("标题") }, singleLine = true, enabled = !saving)
+                                    OutlinedTextField(draft.artist, { editedArtist = it; tags = draft.copy(artist = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
+                                        label = { Text("歌手") }, singleLine = true, enabled = !saving)
+                                    OutlinedTextField(draft.album, { editedAlbum = it; tags = draft.copy(album = it) }, Modifier.fillMaxWidth().saltTrackFocusedInput(),
+                                        label = { Text("专辑") }, singleLine = true, enabled = !saving)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        AnimatedContent(
+                                            targetState = preview,
+                                            transitionSpec = {
+                                                (fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.90f))
+                                                    .togetherWith(fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.92f))
+                                            },
+                                            label = "audioTagCoverPreview",
+                                        ) { bitmap ->
+                                            if (bitmap != null) {
+                                                Image(
+                                                    bitmap,
+                                                    contentDescription = "封面",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)),
+                                                )
+                                            }
+                                        }
+                                        SaltTonalButton(enabled = !saving, onClick = { coverPicker.launch(arrayOf("image/jpeg", "image/png")) }) {
+                                            Text("替换封面")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                AnimatedVisibility(
+                    visible = saving,
+                    enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(170)),
+                    exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(130)),
+                ) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                    )
+                }
+                AnimatedVisibility(
+                    visible = !error.isNullOrBlank(),
+                    enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(170)),
+                    exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(130)),
+                ) {
+                    Text(lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -303,7 +480,7 @@ private fun AudioTagDialog(toolbox: AudioToolbox, uri: Uri, onDismiss: () -> Uni
                         dismissWithAnimation(onSaved)
                     }
                 }
-            }) { Text("保存") }
+            }) { SaltAnimatedButtonText(if (saving) "保存中…" else "保存") }
         },
         dismissButton = {
             SaltTextButton(onClick = { dismissWithAnimation(onDismiss) }, enabled = !saving) { Text("取消") }

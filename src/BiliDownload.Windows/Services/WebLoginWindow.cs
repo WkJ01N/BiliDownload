@@ -12,7 +12,7 @@ namespace BiliDownload_Windows.Services;
 public enum WebLoginPlatform
 {
     YouTube, X, Netease, Douyin, Xiaohongshu, Instagram, Pixiv,
-    Osu, NicoNico, Facebook, TikTok, Twitch,
+    Osu, NicoNico, Facebook, TikTok, Twitch, Reddit, Bandcamp,
 }
 
 public sealed class WebLoginWindow : Window
@@ -24,6 +24,8 @@ public sealed class WebLoginWindow : Window
     private const string XhsLoginUrl = "https://www.xiaohongshu.com/explore";
     private const string NeteasePrompt = "请在网页点击「登录」，扫码或用手机号登录，再点击「完成登录」。";
     private readonly WebLoginPlatform platform;
+    private readonly bool verifyMode;
+    private readonly string? customTargetUrl;
     private readonly long neteaseGeneration;
     private readonly string tempProfileDir;
     private readonly string neteasePrompt;
@@ -47,7 +49,11 @@ public sealed class WebLoginWindow : Window
 
     private sealed record VerifiedNeteaseSession(string BrowserHeader, string CookieHeader, string Nickname, long UserId);
 
-    public static Task<LoginResult> ShowAsync(WebLoginPlatform platform, string? neteaseFallbackReason = null)
+    public static Task<LoginResult> ShowAsync(
+        WebLoginPlatform platform,
+        string? neteaseFallbackReason = null,
+        bool verifyMode = false,
+        string? targetUrl = null)
     {
         if (App.Main.IsExiting) return Task.FromResult(new LoginResult(LoginOutcome.Canceled));
         WebLoginWindow? window = null;
@@ -55,7 +61,7 @@ public sealed class WebLoginWindow : Window
         {
             if (ActiveWindows.TryGetValue(platform, out window))
             {
-                if (!window.NeteaseSessionChanged)
+                if (!window.NeteaseSessionChanged && window.verifyMode == verifyMode)
                 {
                     if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
                         presenter.Restore();
@@ -64,7 +70,7 @@ public sealed class WebLoginWindow : Window
                 }
                 window.CloseWithResult(new(LoginOutcome.Canceled));
             }
-            window = new WebLoginWindow(platform, neteaseFallbackReason);
+            window = new WebLoginWindow(platform, neteaseFallbackReason, verifyMode, targetUrl);
             ActiveWindows.Add(platform, window);
             window.Activate();
             if (!window.finished) _ = window.InitializeAsync();
@@ -86,9 +92,12 @@ public sealed class WebLoginWindow : Window
     private bool NeteaseSessionChanged => platform == WebLoginPlatform.Netease &&
         App.Services.Netease.SessionGeneration != neteaseGeneration;
 
-    private WebLoginWindow(WebLoginPlatform platform, string? neteaseFallbackReason)
+    private WebLoginWindow(WebLoginPlatform platform, string? neteaseFallbackReason, bool verifyMode = false, string? targetUrl = null)
     {
         this.platform = platform;
+        this.verifyMode = verifyMode;
+        this.customTargetUrl = targetUrl;
+        if (verifyMode) completeButton.Content = "完成验证";
         neteaseGeneration = App.Services.Netease.SessionGeneration;
         neteasePrompt = string.IsNullOrWhiteSpace(neteaseFallbackReason) ? NeteasePrompt : $"{neteaseFallbackReason} {NeteasePrompt}";
         tempProfileDir = Path.Combine(Path.GetTempPath(), "BiliDownload-WebLogin-" + Guid.NewGuid().ToString("N"));
@@ -105,6 +114,8 @@ public sealed class WebLoginWindow : Window
             WebLoginPlatform.Facebook => "登录 Facebook",
             WebLoginPlatform.TikTok => "登录 TikTok",
             WebLoginPlatform.Twitch => "登录 Twitch",
+            WebLoginPlatform.Reddit => "登录 Reddit",
+            WebLoginPlatform.Bandcamp => verifyMode ? "Bandcamp 人机验证" : "登录 Bandcamp",
             _ => "登录 YouTube"
         };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
@@ -146,6 +157,10 @@ public sealed class WebLoginWindow : Window
             WebLoginPlatform.Facebook => "请在下方网页登录 Facebook，完成后点击右侧「完成登录」。",
             WebLoginPlatform.TikTok => "请在下方网页登录 TikTok，完成后点击右侧「完成登录」。",
             WebLoginPlatform.Twitch => "请在下方网页登录 Twitch，完成后点击右侧「完成登录」。",
+            WebLoginPlatform.Reddit => "请在下方网页登录 Reddit，完成后点击右侧「完成登录」。",
+            WebLoginPlatform.Bandcamp => verifyMode
+                ? "请在下方网页手动通过人机验证，页面正常显示后点击右侧「完成验证」。"
+                : "请在下方网页登录 Bandcamp，完成后点击右侧「完成登录」。",
             _ => "请在下方网页登录 Google / YouTube，完成后点击右侧「完成登录」。"
         };
         headerGrid.Children.Add(statusText);
@@ -260,6 +275,10 @@ public sealed class WebLoginWindow : Window
                 WebLoginPlatform.Facebook => "https://www.facebook.com/login/",
                 WebLoginPlatform.TikTok => "https://www.tiktok.com/login",
                 WebLoginPlatform.Twitch => "https://www.twitch.tv/login",
+                WebLoginPlatform.Reddit => "https://www.reddit.com/login/",
+                WebLoginPlatform.Bandcamp => verifyMode && !string.IsNullOrWhiteSpace(customTargetUrl)
+                    ? customTargetUrl
+                    : (verifyMode ? "https://bandcamp.com/" : "https://bandcamp.com/login"),
                 _ => "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F"
             };
             webView.CoreWebView2.Navigate(url);
@@ -293,6 +312,8 @@ public sealed class WebLoginWindow : Window
         WebLoginPlatform.Facebook => "https://www.facebook.com/login/",
         WebLoginPlatform.TikTok => "https://www.tiktok.com/login",
         WebLoginPlatform.Twitch => "https://www.twitch.tv/login",
+        WebLoginPlatform.Reddit => "https://www.reddit.com/login/",
+        WebLoginPlatform.Bandcamp => "https://bandcamp.com/",
         _ => "https://www.youtube.com/"
     };
 
@@ -537,6 +558,8 @@ public sealed class WebLoginWindow : Window
         WebLoginPlatform.Facebook => BridgePlatform.Facebook,
         WebLoginPlatform.TikTok => BridgePlatform.TikTok,
         WebLoginPlatform.Twitch => BridgePlatform.Twitch,
+        WebLoginPlatform.Reddit => BridgePlatform.Reddit,
+        WebLoginPlatform.Bandcamp => BridgePlatform.Bandcamp,
         _ => null,
     };
 
@@ -556,6 +579,8 @@ public sealed class WebLoginWindow : Window
             WebLoginPlatform.Facebook => ["https://www.facebook.com", "https://m.facebook.com"],
             WebLoginPlatform.TikTok => ["https://www.tiktok.com"],
             WebLoginPlatform.Twitch => ["https://www.twitch.tv"],
+            WebLoginPlatform.Reddit => ["https://www.reddit.com", "https://old.reddit.com"],
+            WebLoginPlatform.Bandcamp => ["https://bandcamp.com"],
             _ => ["https://www.youtube.com", "https://music.youtube.com"]
         };
         var result = new List<BrowserCookie>();
@@ -601,7 +626,10 @@ public sealed class WebLoginWindow : Window
                 bool? xhsState = ext == BridgePlatform.Xiaohongshu ? await CheckXiaohongshuWebViewLoginStateAsync() : null;
                 if (ext == BridgePlatform.Xiaohongshu && xhsState == false)
                     throw new BiliException("尚未检测到小红书登录状态，请先完成网页登录。");
-                var netscape = YoutubeCookies.FromExternalBrowserCookies(ext, cookies, webViewConfirmedLogin: xhsState == true);
+                var netscape = YoutubeCookies.FromExternalBrowserCookies(
+                    ext,
+                    cookies,
+                    webViewConfirmedLogin: xhsState == true || (ext == BridgePlatform.Bandcamp && verifyMode));
                 var username = await TryExtractWebViewUsernameAsync(platform);
                 if (string.IsNullOrWhiteSpace(username))
                 {

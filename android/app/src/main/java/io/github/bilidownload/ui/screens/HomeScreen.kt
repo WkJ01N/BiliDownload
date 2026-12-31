@@ -164,6 +164,7 @@ internal fun HomeScreen(
     neteaseLoggedIn: Boolean = false,
     onNeteaseQualitySelect: (Int) -> Unit = {},
     localAudio: AudioToolboxActions,
+    onCompressVideos: () -> Unit = {},
     sizes: Map<String, Variant?>,
     sizeLoading: Boolean,
     gifIds: Set<String>,
@@ -197,6 +198,7 @@ internal fun HomeScreen(
     onSelectNone: () -> Unit,
     onCloseResults: () -> Unit,
     onToggleItem: (String, Boolean) -> Unit,
+    onSwitchAssetGroup: (Set<String>, String) -> Unit = { _, _ -> },
     onRenameItem: (MediaItem, String) -> Unit,
     onDownloadSelected: () -> Unit,
     biliDanmakuFormat: BiliDanmakuFormat = BiliDanmakuFormat.Off,
@@ -207,12 +209,37 @@ internal fun HomeScreen(
     onToggleRegularDanmaku: () -> Unit = {},
     onToggleAdvancedDanmaku: () -> Unit = {},
     onIncludeBvidIntroChange: (Boolean) -> Unit = {},
+    compressVideo: Boolean = false,
+    compressVideoPreset: VideoCompressionPreset = VideoCompressionPreset.Balanced,
+    onToggleCompressVideo: () -> Unit = {},
+    onSelectCompressVideoPreset: (VideoCompressionPreset) -> Unit = {},
 ) {
     var toolboxOpen by remember(isActive) { mutableStateOf(false) }
     val sortedMedia = remember(media, mode) {
         // This is a stable two-way partition. Avoid repeatedly calling audioMode from a comparator.
         val (audio, other) = media.partition(audioMode)
         if (audio.isEmpty() || other.isEmpty()) media else other + audio
+    }
+    // Collapse multi-asset single-work platforms (e.g., osu! beatmapset) into one card with a file-type dropdown.
+    val displayCards = remember(sortedMedia) {
+        val out = ArrayList<Pair<String, List<MediaItem>>>(sortedMedia.size)
+        val osuIndexByKey = HashMap<String, Int>()
+        for (item in sortedMedia) {
+            if (item.externalPlatform == BridgePlatform.Osu) {
+                val groupKey = "osu:${item.sourceUrl ?: item.title}"
+                val existingIdx = osuIndexByKey[groupKey]
+                if (existingIdx != null) {
+                    val (k, list) = out[existingIdx]
+                    out[existingIdx] = k to (list + item)
+                } else {
+                    osuIndexByKey[groupKey] = out.size
+                    out += groupKey to listOf(item)
+                }
+            } else {
+                out += item.id to listOf(item)
+            }
+        }
+        out
     }
     val hasModeChoice = remember(media) {
         media.any { it.netease == null && !it.isExternalDirectMedia && !it.isExternalAudioItem && (it.x == null || it.x.audio) }
@@ -285,6 +312,7 @@ internal fun HomeScreen(
         HomeToolboxSheet(
             canImport = !importingLinkFile && !loading,
             onImport = onImportLinkFile,
+            onCompressVideos = onCompressVideos,
             localAudio = localAudio,
             onDismiss = { toolboxOpen = false },
         )
@@ -649,7 +677,20 @@ internal fun HomeScreen(
 
         if (search.active && search.noResults && !loading) {
             item(key = "home_empty_search", contentType = "search_status") {
-                Text("没有找到匹配的结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SaltCard(modifier = Modifier.animateItem()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "没有找到匹配的结果",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         if (search.active && search.expandedTitle == null) {
@@ -715,10 +756,41 @@ internal fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(search.expandedTitle ?: if (search.active) "搜索结果" else "解析结果",
-                                        modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (showCountBadge) SaltStatusBadge(text = "找到 ${media.size} 项", tone = BadgeTone.Accent)
+                                    val summaryTitle = search.expandedTitle ?: if (search.active) "搜索结果" else "解析结果"
+                                    AnimatedContent(
+                                        targetState = summaryTitle,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        transitionSpec = {
+                                            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                                slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 4 })
+                                                .togetherWith(
+                                                    fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                                                        slideOutVertically(tween(120, easing = FastOutSlowInEasing)) { -it / 4 },
+                                                )
+                                                .using(SizeTransform(clip = false))
+                                        },
+                                        label = "homeSummaryTitle",
+                                    ) { titleText ->
+                                        Text(
+                                            titleText,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (showCountBadge) {
+                                        AnimatedContent(
+                                            targetState = media.size,
+                                            transitionSpec = {
+                                                (fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.90f))
+                                                    .togetherWith(fadeOut(tween(110)))
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            label = "homeSummaryBadge",
+                                        ) { count ->
+                                            SaltStatusBadge(text = "找到 $count 项", tone = BadgeTone.Accent)
+                                        }
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -799,6 +871,25 @@ internal fun HomeScreen(
                             )
                         }
 
+                        AnimatedVisibility(
+                            visible = !search.active && hasVideo,
+                            enter = HomeHeroExpand,
+                            exit = HomeHeroShrink,
+                        ) {
+                            HomeVideoCompressSplitRow(
+                                enabled = compressVideo,
+                                preset = compressVideoPreset,
+                                onToggleEnabled = {
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onToggleCompressVideo()
+                                },
+                                onSelectPreset = { next ->
+                                    haptics.perform(AppHapticKind.Toggle)
+                                    onSelectCompressVideoPreset(next)
+                                },
+                            )
+                        }
+
                         val estimateText = remember(
                             media,
                             selected,
@@ -813,6 +904,8 @@ internal fun HomeScreen(
                             biliDanmakuFormat,
                             includeRegularDanmaku,
                             includeAdvancedDanmaku,
+                            compressVideo,
+                            compressVideoPreset,
                         ) {
                             if (sizeLoading) {
                                 "正在估算大小…"
@@ -843,7 +936,23 @@ internal fun HomeScreen(
                                         }
                                     }
                                 }
-                                MediaSize.formatSelectionSummary(entries)
+                                val base = MediaSize.formatSelectionSummary(entries)
+                                if (compressVideo && media.any { it.id in selected && videoMode(it) }) {
+                                    val videoOrig = entries.filter { !it.isBurn && (it.normalBytes ?: 0L) > 0L }
+                                        .sumOf { it.normalBytes ?: 0L }
+                                    val range = VideoCompressionPolicy.estimateCompressedRange(
+                                        videoOrig.takeIf { it > 0L },
+                                        compressVideoPreset,
+                                        AndroidGpuVideoCompressor.isHevcHardwareEncoderAvailable,
+                                    )
+                                    if (range != null) {
+                                        "$base · ${compressVideoPreset.label}压缩约 ${MediaSize.formatRange(range.first, range.second)}"
+                                    } else {
+                                        "$base · 已开启${compressVideoPreset.label}压缩"
+                                    }
+                                } else {
+                                    base
+                                }
                             }
                         }
                         val estimateAlpha by animateFloatAsState(
@@ -942,8 +1051,16 @@ internal fun HomeScreen(
                 }
             }
 
-            items(sortedMedia, key = { it.id }, contentType = { "media_card" }) { item ->
-                val isSelected = item.id in selected
+            items(displayCards, key = { it.first }, contentType = { "media_card" }) { (cardKey, groupItems) ->
+                val isAssetGroup = groupItems.size > 1
+                var rememberedAssetId by remember(cardKey) { mutableStateOf(groupItems.first().id) }
+                val selectedGroupAssets = if (isAssetGroup) groupItems.filter { it.id in selected } else emptyList()
+                val activeFromSelected = selectedGroupAssets.firstOrNull()
+                if (activeFromSelected != null && rememberedAssetId != activeFromSelected.id) {
+                    rememberedAssetId = activeFromSelected.id
+                }
+                val item = activeFromSelected ?: groupItems.firstOrNull { it.id == rememberedAssetId } ?: groupItems.first()
+                val isSelected = if (isAssetGroup) selectedGroupAssets.isNotEmpty() else item.id in selected
                 val enabled = item.x?.available != false
                 val customName = customNames[item.id]
                 val output = outputFor(item)
@@ -982,7 +1099,14 @@ internal fun HomeScreen(
                 SaltCard(
                     modifier = Modifier.animateItem(),
                     highlighted = isSelected,
-                    onClick = if (enabled) ({ onToggleItem(item.id, !isSelected) }) else null,
+                    onClick = if (enabled) ({
+                        if (isAssetGroup) {
+                            if (isSelected) groupItems.forEach { if (it.id in selected) onToggleItem(it.id, false) }
+                            else onToggleItem(item.id, true)
+                        } else {
+                            onToggleItem(item.id, !isSelected)
+                        }
+                    }) else null,
                 ) {
                     Column {
                         if (item.cover.isNotBlank()) {
@@ -1021,13 +1145,30 @@ internal fun HomeScreen(
                             SaltCheckbox(
                                 checked = isSelected,
                                 enabled = enabled,
-                                onCheckedChange = { onToggleItem(item.id, it) },
+                                onCheckedChange = { checked ->
+                                    if (isAssetGroup) {
+                                        if (checked) onToggleItem(item.id, true)
+                                        else groupItems.forEach { if (it.id in selected) onToggleItem(it.id, false) }
+                                    } else {
+                                        onToggleItem(item.id, checked)
+                                    }
+                                },
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(item.title, style = MaterialTheme.typography.titleMedium)
-                                if (item.partTitle.isNotBlank() && item.partTitle != item.title) {
+                                if (isAssetGroup) {
+                                    OsuAssetMultiSelectChips(
+                                        groupItems = groupItems,
+                                        selected = selected,
+                                        onToggleAsset = { opt, checked ->
+                                            if (checked) rememberedAssetId = opt.id
+                                            onToggleItem(opt.id, checked)
+                                        },
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
+                                } else if (item.partTitle.isNotBlank() && item.partTitle != item.title) {
                                     Text(
                                         text = item.partTitle,
                                         style = MaterialTheme.typography.bodySmall,
@@ -1181,25 +1322,35 @@ internal fun HomeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val displaySummary = if (isAssetGroup && selectedGroupAssets.size > 1) {
+                                        val parts = selectedGroupAssets.joinToString("、") { opt ->
+                                            opt.partTitle.ifBlank { opt.externalExtension.orEmpty() }
+                                        }
+                                        "已选 ${selectedGroupAssets.size} 项：$parts"
+                                    } else {
+                                        renderedName
+                                    }
                                     Text(
-                                        text = renderedName,
+                                        text = displaySummary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    SaltTextButton(
-                                        onClick = { onRenameItem(item, renderedName.substringBeforeLast('.')) },
-                                        compact = true,
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_edit),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("改名", style = MaterialTheme.typography.labelMedium)
+                                    if (!(isAssetGroup && selectedGroupAssets.size > 1)) {
+                                        SaltTextButton(
+                                            onClick = { onRenameItem(item, renderedName.substringBeforeLast('.')) },
+                                            compact = true,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_edit),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("改名", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                             }
@@ -1655,6 +1806,77 @@ private fun HomeDanmakuSplitRow(
 }
 
 @Composable
+private fun HomeVideoCompressSplitRow(
+    enabled: Boolean,
+    preset: VideoCompressionPreset,
+    onToggleEnabled: () -> Unit,
+    onSelectPreset: (VideoCompressionPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val splitProgress by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
+        label = "homeCompressSplitProgress",
+    )
+    val density = LocalDensity.current
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val rowHeightPx = with(density) { 38.dp.roundToPx() }
+    val presets = listOf(
+        VideoCompressionPreset.Light,
+        VideoCompressionPreset.Balanced,
+        VideoCompressionPreset.Compact,
+    )
+
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            HomeOptionToggleBox(
+                label = if (enabled) "压缩体积" else "压缩视频体积（尽量保持原画质）",
+                checked = enabled,
+                animateLabel = true,
+                onClick = onToggleEnabled,
+            )
+            for (option in presets) {
+                HomeOptionToggleBox(
+                    label = option.label,
+                    checked = enabled && preset == option,
+                    enabled = enabled,
+                    onClick = {
+                        if (enabled && splitProgress > 0.35f) onSelectPreset(option)
+                    },
+                    modifier = Modifier.graphicsLayer {
+                        val t = splitProgress.coerceIn(0f, 1f)
+                        alpha = ((t - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                        scaleY = 0.94f + 0.06f * t
+                        clip = true
+                    },
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val totalW = constraints.maxWidth.coerceAtLeast(0)
+        val t = splitProgress.coerceIn(0f, 1f)
+        val wFour = ((totalW - 3 * gapPx) / 4f).coerceAtLeast(0f)
+        val wToggle = (totalW + (wFour - totalW) * t).roundToInt().coerceAtLeast(0)
+        val gapScaled = (gapPx * t).roundToInt().coerceAtLeast(0)
+        val remaining = (totalW - wToggle - gapScaled).coerceAtLeast(0)
+        val wPreset = if (t > 0.01f) ((remaining - 2 * gapScaled) / 3).coerceAtLeast(0) else 0
+
+        val pToggle = measurables[0].measure(Constraints.fixed(wToggle, rowHeightPx))
+        val pPresets = if (t > 0.01f && wPreset > 1) {
+            listOf(1, 2, 3).map { idx -> measurables[idx].measure(Constraints.fixed(wPreset, rowHeightPx)) }
+        } else emptyList()
+
+        layout(totalW, rowHeightPx) {
+            pToggle.placeRelative(0, 0)
+            pPresets.forEachIndexed { idx, placeable ->
+                placeable.placeRelative(wToggle + gapScaled + idx * (wPreset + gapScaled), 0)
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeOptionToggleBox(
     label: String,
     checked: Boolean,
@@ -1765,6 +1987,7 @@ private fun HomeCheersFooter() {
 private fun HomeToolboxSheet(
     canImport: Boolean,
     onImport: () -> Unit,
+    onCompressVideos: () -> Unit,
     localAudio: AudioToolboxActions,
     onDismiss: () -> Unit,
 ) {
@@ -1816,6 +2039,13 @@ private fun HomeToolboxSheet(
                         onClick = if (canImport) ({ dismissThen { if (latestCanImport) onImport() } }) else null,
                     )
                 }
+                SaltInsetDivider()
+                SaltItemRow(
+                    iconRes = R.drawable.ic_video_placeholder,
+                    title = "视频文件大小压缩",
+                    subtitle = "尽量保持原画质音质，硬件加速压缩本地视频体积",
+                    onClick = { dismissThen(onCompressVideos) },
+                )
                 SaltInsetDivider()
                 SaltItemRow(
                     iconRes = R.drawable.ic_folder,
@@ -1874,6 +2104,85 @@ private fun HomeHeroSubmitButton(
                     Text(if (searching) "加载中…" else "解析中…")
                 } else {
                     Text(if (searching) "搜索" else "解析链接")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OsuAssetMultiSelectChips(
+    groupItems: List<MediaItem>,
+    selected: Set<String>,
+    onToggleAsset: (MediaItem, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val salt = saltColors()
+    val haptics = LocalAppHaptics.current
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        groupItems.forEach { opt ->
+            val checked = opt.id in selected
+            val interactionSource = remember(opt.id) { MutableInteractionSource() }
+            val bg by animateColorAsState(
+                targetValue = if (checked) salt.accentSoftBg else salt.subCard,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "osuChipBg",
+            )
+            val border by animateColorAsState(
+                targetValue = if (checked) MaterialTheme.colorScheme.primary else salt.subtleBorder,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "osuChipBorder",
+            )
+            val borderWidth by animateDpAsState(
+                targetValue = if (checked) 1.5.dp else 1.dp,
+                animationSpec = tween(160, easing = FastOutSlowInEasing),
+                label = "osuChipBorderWidth",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (checked) salt.accentSoftFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "osuChipFg",
+            )
+            val compactTitle = opt.partTitle.ifBlank { opt.title }
+                .removePrefix("谱面")
+                .ifBlank { "谱面" }
+                .let { if (it == "文件") "谱面" else it }
+            val ext = opt.externalExtension.orEmpty()
+            val label = if (ext.isNotBlank() && !compactTitle.contains(ext, ignoreCase = true)) "$compactTitle ($ext)" else compactTitle
+            val shape = RoundedCornerShape(9.dp)
+            Surface(
+                shape = shape,
+                color = bg,
+                border = BorderStroke(borderWidth, border),
+                modifier = Modifier
+                    .saltPressBounce(
+                        interactionSource = interactionSource,
+                        pressedScale = 0.93f,
+                    )
+                    .clip(shape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(bounded = true),
+                    ) {
+                        haptics.perform(AppHapticKind.SubtleTick)
+                        onToggleAsset(opt, !checked)
+                    },
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = fg,
+                        maxLines = 1,
+                    )
                 }
             }
         }

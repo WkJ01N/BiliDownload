@@ -11,7 +11,13 @@ data class XLink(val id: String, val index: Int? = null, val selector: String? =
     val url get() = "https://x.com/i/status/$id"
 
     companion object {
-        private val hosts = setOf("x.com", "www.x.com", "mobile.x.com", "m.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
+        private val hosts = setOf(
+            "x.com", "www.x.com", "mobile.x.com", "m.x.com",
+            "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com",
+            "fxtwitter.com", "www.fxtwitter.com", "vxtwitter.com", "www.vxtwitter.com",
+            "fixupx.com", "www.fixupx.com", "fixvx.com", "www.fixvx.com",
+            "twittervx.com", "www.twittervx.com",
+        )
         private val status = Regex("/(?:[A-Za-z0-9_]{1,15}/status(?:es)?|i/web/status)/([1-9][0-9]{0,19})(?:/(photo|video)/([1-9][0-9]?))?/?")
         private fun uri(text: String) = runCatching { URI(text) }.getOrNull()?.takeIf {
             it.scheme in setOf("http", "https") && it.port == -1 && it.userInfo == null
@@ -104,16 +110,28 @@ data class XContent(val postId: String, val handle: String, val attachment: Stri
 data class XDestination(val grouped: Boolean, val tree: String?, val dependencies: List<String> = emptyList())
 fun xMime(extension: String): String = when(extension.lowercase()) {
     ".jpg",".jpeg" -> "image/jpeg"; ".png" -> "image/png"; ".webp" -> "image/webp"; ".gif" -> "image/gif"
-    ".md" -> "text/markdown"; else -> "video/mp4"
+    ".mp3" -> "audio/mpeg"; ".m4a",".aac" -> "audio/mp4"; ".ogg",".opus" -> "audio/ogg"
+    ".flac" -> "audio/flac"; ".wav" -> "audio/wav"; ".wma" -> "audio/x-ms-wma"
+    ".mkv" -> MKV_VIDEO_MIME; ".webm" -> "video/webm"; ".avi" -> "video/x-msvideo"; ".flv" -> "video/x-flv"
+    ".osz" -> "application/x-osu-beatmap-archive"
+    ".md" -> "text/markdown"; ".txt" -> "text/plain"; else -> "video/mp4"
 }
 fun DownloadEntry.waitsForAttachments(rows: List<DownloadEntry>): Boolean {
     val dependencies = xDestination?.dependencies.orEmpty()
     return dependencies.isNotEmpty() && rows.any { it.id in dependencies && it.state in setOf("Queued","Downloading","Merging") }
 }
+val DownloadEntry.isAudioFile: Boolean
+    get() {
+        if (audioOutput != null || item.music || item.externalMediaKind == "audio") return true
+        val ext = (finalFileName ?: outputFileName)?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return ext in setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma")
+    }
+val DownloadEntry.canOpenFromCompleted: Boolean
+    get() = isAudioFile || item.x != null || item.isExternalDirectMedia
 val DownloadEntry.mime: String
     get() {
         audioOutput?.let { return it.mime }
         val filename = if (item.x == null) finalFileName ?: outputFileName else outputFileName
         if (item.x == null && filename?.endsWith(".mkv", ignoreCase = true) == true) return MKV_VIDEO_MIME
-        return xMime(filename?.substringAfterLast('.')?.let { ".$it" } ?: ".mp4")
+        return xMime(filename?.substringAfterLast('.')?.let { ".$it" } ?: item.externalExtension ?: ".mp4")
     }

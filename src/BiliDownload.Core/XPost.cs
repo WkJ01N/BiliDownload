@@ -11,7 +11,12 @@ public sealed record XLink(string PostId, string? Selector = null, int? Index = 
     private static bool Valid(Uri u) => u.IsAbsoluteUri && u.Scheme is "http" or "https" && u.IsDefaultPort && u.UserInfo == "";
     public static XLink? Parse(Uri uri)
     {
-        if (!Valid(uri) || uri.IdnHost is not ("x.com" or "www.x.com" or "mobile.x.com" or "m.x.com" or "twitter.com" or "www.twitter.com" or "mobile.twitter.com" or "m.twitter.com")) return null;
+        if (!Valid(uri) || uri.IdnHost is not (
+            "x.com" or "www.x.com" or "mobile.x.com" or "m.x.com" or
+            "twitter.com" or "www.twitter.com" or "mobile.twitter.com" or "m.twitter.com" or
+            "fxtwitter.com" or "www.fxtwitter.com" or "vxtwitter.com" or "www.vxtwitter.com" or
+            "fixupx.com" or "www.fixupx.com" or "fixvx.com" or "www.fixvx.com" or
+            "twittervx.com" or "www.twittervx.com")) return null;
         var match = PathPattern.Match(uri.AbsolutePath);
         if (!match.Success) return null;
         return new(match.Groups[1].Value, match.Groups[2].Success ? match.Groups[2].Value : null,

@@ -227,6 +227,8 @@
           <TextBlock Text="{Binding FileName}" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
 
           <controls:SaltWrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,2,0,0">
+            <Button Content="{Binding AssetChoiceLabel}" Visibility="{Binding AssetChoiceVisibility}"
+                    Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding}" Click="AssetChoice_Click"/>
             <Button Content="{Binding GifLabel}" Visibility="{Binding GifVisibility}"
                     Style="{StaticResource SaltCompactButtonStyle}" Tag="{Binding Id}" Click="GifFormat_Click"/>
             <Button Content="{Binding AudioChoice}" Visibility="{Binding AudioVisibility}"
@@ -490,6 +492,38 @@
                           AutomationProperties.Name="原视频 BV 号"
                           Click="HomeIncludeBvidIntro_Click">
                     <TextBlock x:Name="HomeIncludeBvidIntroLabel" Text="原视频 BV 号" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                  </Button>
+                </Canvas>
+
+                <Canvas x:Name="HomeCompressOptionsRow" Height="36" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                        SizeChanged="HomeCompressOptionsRow_SizeChanged">
+                  <Button x:Name="HomeCompressToggle" Height="36" Padding="8,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          AutomationProperties.Name="压缩视频体积"
+                          Click="HomeCompressToggle_Click">
+                    <TextBlock x:Name="HomeCompressToggleLabel" Text="压缩视频体积（尽量保持原画质）" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                  </Button>
+                  <Button x:Name="HomeCompressLightBtn" Height="36" Padding="6,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          Tag="Light" Visibility="Collapsed" AutomationProperties.Name="画质优先压缩"
+                          Click="HomeCompressPreset_Click">
+                    <TextBlock x:Name="HomeCompressLightLabel" Text="画质优先" FontSize="12"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                  </Button>
+                  <Button x:Name="HomeCompressBalancedBtn" Height="36" Padding="6,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          Tag="Balanced" Visibility="Collapsed" AutomationProperties.Name="智能均衡压缩"
+                          Click="HomeCompressPreset_Click">
+                    <TextBlock x:Name="HomeCompressBalancedLabel" Text="智能均衡" FontSize="12"
+                               TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                  </Button>
+                  <Button x:Name="HomeCompressCompactBtn" Height="36" Padding="6,5" CornerRadius="9"
+                          BorderThickness="1" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          Tag="Compact" Visibility="Collapsed" AutomationProperties.Name="高压缩率"
+                          Click="HomeCompressPreset_Click">
+                    <TextBlock x:Name="HomeCompressCompactLabel" Text="高压缩率" FontSize="12"
                                TextTrimming="CharacterEllipsis" MaxLines="1"/>
                   </Button>
                 </Canvas>

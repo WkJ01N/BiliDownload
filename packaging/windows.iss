@@ -8,7 +8,10 @@
   #error FullFfmpegDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.3"
+#endif
+#ifndef OutputBaseName
+  #define OutputBaseName "BiliDownload-" + AppVersion + "-windows-x64-setup"
 #endif
 #ifndef DirectoryHelper
   #error DirectoryHelper is required
@@ -31,7 +34,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallFilesDir={app}\app\uninstall
 UninstallDisplayIcon={app}\BiliDownload.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=BiliDownload-{#AppVersion}-windows-x64-setup
+OutputBaseFilename={#OutputBaseName}
 SetupIconFile={#PackageDir}\app\Assets\AppIcon.ico
 LicenseFile={#PackageDir}\docs\LICENSE
 Compression=lzma2/max
@@ -114,6 +117,7 @@ Name: "{autodesktop}\BiliDownload"; Filename: "{app}\BiliDownload.exe"; Tasks: d
 #endif
 [Run]
 Filename: "{app}\BiliDownload.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\BiliDownload.exe"; Flags: nowait runasoriginaluser; Check: ShouldAutoRelaunch
 #ifndef TestMode
 [UninstallRun]
 Filename: "{app}\app\BiliDownload.exe"; Parameters: "--uninstall-cleanup"; Flags: runhidden waituntilterminated skipifdoesntexist
@@ -132,6 +136,18 @@ function MonitorFromWindow(Window: HWND; Flags: Cardinal): THandle;
   external 'MonitorFromWindow@user32.dll stdcall';
 function GetMonitorInfo(Monitor: THandle; var Data: TMonitorData): Boolean;
   external 'GetMonitorInfoW@user32.dll stdcall';
+
+function ShouldAutoRelaunch: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do begin
+    if CompareText(ParamStr(I), '/AUTORELAUNCH') = 0 then begin
+      Result := True;
+      exit;
+    end;
+  end;
+end;
 
 function DefaultInstallDirectory(Param: String): String;
 begin

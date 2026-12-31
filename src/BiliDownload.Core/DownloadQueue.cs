@@ -15,6 +15,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     private readonly Func<AppSettings>? settings;
     private readonly MediaDownloader downloader;
     private readonly IDanmakuMuxer danmakuMuxer;
+    private readonly IVideoCompressor videoCompressor;
     private readonly Func<string, CancellationToken, Task> checkFfmpeg;
     private readonly Func<string, IReadOnlyList<string>, string?, string, CancellationToken, Task>? customMergeVideo;
     private Task MergeVideoAsync(string executable, IReadOnlyList<string> videos, string? audio, string output,
@@ -88,19 +89,21 @@ public sealed class DownloadQueue : IAsyncDisposable
     public event Action<DownloadTaskData>? TaskCompleted;
 
     public DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease = null,
-        Func<AppSettings>? settings = null, DanmakuMuxer? danmakuMuxer = null)
-        : this(media, store, cache, ffmpeg, netease, settings, (IDanmakuMuxer)(danmakuMuxer ?? new DanmakuMuxer())) { }
+        Func<AppSettings>? settings = null, DanmakuMuxer? danmakuMuxer = null, IVideoCompressor? videoCompressor = null)
+        : this(media, store, cache, ffmpeg, netease, settings, (IDanmakuMuxer)(danmakuMuxer ?? new DanmakuMuxer()), videoCompressor: videoCompressor) { }
 
     internal DownloadQueue(IMediaService media, TaskStore store, string cache, Func<string> ffmpeg, INeteaseService? netease,
         Func<AppSettings>? settings, IDanmakuMuxer danmakuMuxer, MediaDownloader? downloader = null,
         Func<string, IReadOnlyList<string>, string?, string, CancellationToken, Task>? mergeVideo = null,
-        Func<string, CancellationToken, Task>? checkFfmpeg = null)
+        Func<string, CancellationToken, Task>? checkFfmpeg = null,
+        IVideoCompressor? videoCompressor = null)
     {
         this.media = media; this.store = store; this.cache = cache; this.ffmpeg = ffmpeg; this.netease = netease;
         this.settings = settings;
         Func<NetworkSettings>? network = settings == null ? null : () => settings().EffectiveNetwork;
         this.downloader = downloader ?? new(network: network);
         this.danmakuMuxer = danmakuMuxer;
+        this.videoCompressor = videoCompressor ?? new VideoCompressor();
         this.checkFfmpeg = checkFfmpeg ?? MediaDownloader.CheckFfmpegAsync;
         this.customMergeVideo = mergeVideo;
         coverRequests = network == null ? null : AudioExporter.CreateCoverClient(network);
@@ -247,13 +250,16 @@ public sealed class DownloadQueue : IAsyncDisposable
 
     public Task AddAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
         string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null,
-        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null) =>
+        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null,
+        VideoCompressionPreset? videoCompression = null) =>
         EnqueueAsync(items, quality, directory, fileNames, formatId, audio, allowCompletedDuplicate, fileNameTemplate,
-            danmakuFormatOverride, danmakuShowBvidIntroOverride, danmakuIncludeRegularOverride, danmakuIncludeAdvancedOverride);
+            danmakuFormatOverride, danmakuShowBvidIntroOverride, danmakuIncludeRegularOverride, danmakuIncludeAdvancedOverride,
+            videoCompression);
 
     public async Task<int> EnqueueAsync(IEnumerable<MediaItem> items, int quality, string directory, IReadOnlyDictionary<string, string>? fileNames = null, string? formatId = null, AudioOutput? audio = null, bool allowCompletedDuplicate = false,
         string? fileNameTemplate = null, BiliDanmakuFormat? danmakuFormatOverride = null, bool? danmakuShowBvidIntroOverride = null,
-        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null)
+        bool? danmakuIncludeRegularOverride = null, bool? danmakuIncludeAdvancedOverride = null,
+        VideoCompressionPreset? videoCompression = null)
     {
         using var command = EnterCommand();
         var preferences = settings?.Invoke();
@@ -280,7 +286,8 @@ public sealed class DownloadQueue : IAsyncDisposable
                 DanmakuFormatOverride: danmakuFormatOverride,
                 DanmakuShowBvidIntroOverride: danmakuShowBvidIntroOverride,
                 DanmakuIncludeRegularOverride: danmakuIncludeRegularOverride,
-                DanmakuIncludeAdvancedOverride: danmakuIncludeAdvancedOverride);
+                DanmakuIncludeAdvancedOverride: danmakuIncludeAdvancedOverride,
+                VideoCompression: videoCompression is > VideoCompressionPreset.None ? videoCompression : null);
             if (await CommitAsync(async () =>
             {
                 lock (sync)
@@ -767,7 +774,8 @@ public sealed class DownloadQueue : IAsyncDisposable
             var related = item.Item.X?.Related ?? [];
             var executable = (item.Item.X != null && item.AudioOutput == null && !item.Item.X.ExportGif) || item.Item.IsExternalImage || item.Item.IsExternalFile ? "" : ffmpeg();
             if (item.AudioOutput is { } output) await AudioExporter.CheckAsync(executable, output, ct);
-            else if (item.Item.X?.ExportGif == true || item.Item.IsExternalUgoira) await AudioExporter.CheckGifAsync(executable, ct);
+            else if (item.Item.X?.ExportGif == true || (item.Item.IsExternalUgoira && UgoiraGifEncoder.DefaultFrameDecoder == null))
+                await AudioExporter.CheckGifAsync(executable, ct);
             else if (inVideoDanmaku)
             {
                 await danmakuMuxer.CheckCapabilitiesAsync(executable, effectiveDanmakuFormat, ct);
@@ -837,18 +845,38 @@ public sealed class DownloadQueue : IAsyncDisposable
                 {
                     await UpdateAsync(id, revision, t => t with { State = DownloadState.Merging, Progress = 2, Message = "合成动图 GIF" });
                     temporary = Path.Combine(work, "ugoira.gif");
-                    var ugoiraTracker = new FfmpegProgressTracker(frac =>
+                    var canUseFfmpegUgoira = !string.IsNullOrWhiteSpace(executable) &&
+                        await AudioExporter.Supports(executable, "-decoders", "mjpeg", ct) &&
+                        await AudioExporter.Supports(executable, "-encoders", "gif", ct) &&
+                        await AudioExporter.Supports(executable, "-filters", "palettegen", ct) &&
+                        await AudioExporter.Supports(executable, "-filters", "paletteuse", ct);
+                    if (canUseFfmpegUgoira)
                     {
-                        var pct = (int)Math.Round(Math.Clamp(frac, 0, 1) * 100);
-                        Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 2 + Math.Clamp(frac, 0, 1) * 93), Message = $"合成动图 GIF ({pct}%)" });
-                        return Task.CompletedTask;
-                    });
-                    await MediaDownloader.RunWithDiagnosticsAsync(executable,
-                        ["-hide_banner", "-loglevel", "info", "-nostdin", "-y", "-protocol_whitelist", "file",
-                         "-f", "concat", "-safe", "0", "-i", tracks.DirectFile,
-                         "-filter_complex", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
-                         "-loop", "0", "-nostats", "-progress", "pipe:1", temporary],
-                        ct, workingDirectory: work, onOutputLine: ugoiraTracker.ReportAsync, onDiagnosticLine: ugoiraTracker.ReadDiagnostic);
+                        var ugoiraTracker = new FfmpegProgressTracker(frac =>
+                        {
+                            var pct = (int)Math.Round(Math.Clamp(frac, 0, 1) * 100);
+                            Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 2 + Math.Clamp(frac, 0, 1) * 93), Message = $"合成动图 GIF ({pct}%)" });
+                            return Task.CompletedTask;
+                        });
+                        await MediaDownloader.RunWithDiagnosticsAsync(executable,
+                            ["-hide_banner", "-loglevel", "info", "-nostdin", "-y", "-protocol_whitelist", "file",
+                             "-f", "concat", "-safe", "0", "-i", tracks.DirectFile,
+                             "-filter_complex", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
+                             "-loop", "0", "-nostats", "-progress", "pipe:1", temporary],
+                            ct, workingDirectory: work, onOutputLine: ugoiraTracker.ReportAsync, onDiagnosticLine: ugoiraTracker.ReadDiagnostic);
+                    }
+                    else if (UgoiraGifEncoder.DefaultFrameDecoder is { } frameDecoder)
+                    {
+                        await UgoiraGifEncoder.EncodeFromConcatAsync(tracks.DirectFile, temporary, frameDecoder, frac =>
+                        {
+                            var pct = (int)Math.Round(Math.Clamp(frac, 0, 1) * 100);
+                            Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 2 + Math.Clamp(frac, 0, 1) * 93), Message = $"合成动图 GIF ({pct}%)" });
+                        }, ct);
+                    }
+                    else
+                    {
+                        throw new BiliException("导出动图 GIF 需要完整版 FFmpeg，请在设置中安装后重试。", BiliErrorKind.AudioComponent);
+                    }
                     externalDirectFile = temporary;
                     externalDirectExt = ".gif";
                     Report(id, revision, t => t with { Progress = Math.Max(t.Progress, 96), Message = "正在保存文件…" });
@@ -1117,7 +1145,67 @@ public sealed class DownloadQueue : IAsyncDisposable
                 });
             }
             ct.ThrowIfCancellationRequested();
-            var publishStart = burnDanmaku ? 97.0 : (hasDanmaku || item.AudioOutput != null) ? 94.0 : 65.0;
+            string? compressionNote = null;
+            var compressionPreset = item.VideoCompression ?? VideoCompressionPreset.None;
+            var shouldCompressVideo = compressionPreset > VideoCompressionPreset.None &&
+                item.AudioOutput == null &&
+                externalDirectFile == null &&
+                (item.Item.X == null || item.Item.X.Kind == "video") &&
+                item.Item.Netease == null &&
+                File.Exists(temporary) &&
+                VideoCompressionPolicy.IsVideoExtension(temporary) &&
+                !Path.GetExtension(temporary).Equals(".mkv", StringComparison.OrdinalIgnoreCase);
+            if (shouldCompressVideo)
+            {
+                var compressedTemp = Path.Combine(work, "compressed.mp4");
+                await UpdateAsync(id, revision, t => t with
+                {
+                    State = DownloadState.Merging,
+                    Progress = Math.Max(t.Progress, 66),
+                    Message = "正在分析并智能压缩视频…",
+                });
+                try
+                {
+                    var compressOutcome = await videoCompressor.CompressAsync(
+                        temporary,
+                        compressedTemp,
+                        executable,
+                        new VideoCompressionOptions(compressionPreset, PreferHevc: true, ReplaceOriginal: false),
+                        progress: (frac, stage) =>
+                        {
+                            var mapped = frac is { } f ? 66.0 + Math.Clamp(f, 0, 1) * 30.0 : 66.0;
+                            Report(id, revision, t => t with
+                            {
+                                Progress = Math.Max(t.Progress, mapped),
+                                Message = stage,
+                            });
+                            return Task.CompletedTask;
+                        },
+                        ct: ct);
+                    if (compressOutcome.Compressed && File.Exists(compressedTemp))
+                    {
+                        temporary = compressedTemp;
+                        compressionNote = $"已压缩（节省 {compressOutcome.SavedPercent:F0}%）";
+                    }
+                    else
+                    {
+                        DeleteOptionalStaging(compressedTemp);
+                        compressionNote = "原视频已紧凑，保留原画质";
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    DeleteOptionalStaging(compressedTemp);
+                    throw;
+                }
+                catch (Exception)
+                {
+                    DeleteOptionalStaging(compressedTemp);
+                    compressionNote = "跳过压缩，已保留原视频";
+                }
+            }
+            ct.ThrowIfCancellationRequested();
+            var publishStart = shouldCompressVideo ? 96.5 : burnDanmaku ? 97.0 : (hasDanmaku || item.AudioOutput != null) ? 94.0 : 65.0;
             if (externalDirectFile == null && (item.Item.X == null || item.AudioOutput != null))
                 Report(id, revision, t => t with { Progress = Math.Max(t.Progress, publishStart), Message = "正在保存文件…" });
             var externalExt = externalDirectExt ?? item.AudioOutput?.Extension ?? item.Item.ExternalExtension ?? ".mp4";
@@ -1146,7 +1234,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                     Message = "正在保存文件…"
                 })
                 : null;
-            await PublishAsync(item, revision, temporary, filename, extras, ct, publishProgress);
+            await PublishAsync(item, revision, temporary, filename, extras, ct, publishProgress, compressionNote);
             ct.ThrowIfCancellationRequested();
             // Only this task's generated cache is removed; user output is never deleted.
             try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -1298,7 +1386,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     private async Task PublishAsync(DownloadTaskData item, int revision, string temporary, string filename,
-        DownloadExtras extras, CancellationToken ct, Action<double>? onStageProgress = null)
+        DownloadExtras extras, CancellationToken ct, Action<double>? onStageProgress = null, string? completionNote = null)
     {
         var lyrics = extras.EmbeddedLyrics.Content;
         var staged = new Dictionary<string, string>();
@@ -1342,8 +1430,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                 var results = extras.Results(embedded, published);
                 long? finalSize = null;
                 try { finalSize = new FileInfo(destination).Length; } catch { }
+                var baseMessage = results?.HasFailure == true ? "下载完成，部分附加内容保存失败。" : "下载完成";
+                var finalMessage = string.IsNullOrWhiteSpace(completionNote) ? baseMessage : $"{baseMessage} · {completionNote}";
                 return t with { State = DownloadState.Completed, Progress = 100, Extras = results,
-                    Message = results?.HasFailure == true ? "下载完成，部分附加内容保存失败。" : "下载完成",
+                    Message = finalMessage,
                     FilePath = destination, FinalFileName = Path.GetFileName(destination), FileIdentity = identity,
                     FileSizeBytes = finalSize };
             });
@@ -1980,6 +2070,95 @@ public sealed class DownloadQueue : IAsyncDisposable
         {
             try { Directory.Delete(work, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
+    }
+
+    public async Task RecordCompressedVideoAsync(
+        string sourcePath,
+        string outputPath,
+        bool replacedOriginal,
+        long finalSizeBytes,
+        string summary)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath) || !File.Exists(outputPath)) return;
+        var fullSource = Path.GetFullPath(sourcePath);
+        var fullOutput = Path.GetFullPath(outputPath);
+        var fileName = Path.GetFileName(fullOutput);
+        var stem = Path.GetFileNameWithoutExtension(fullOutput);
+        var dir = Path.GetDirectoryName(fullOutput) ?? "";
+        var actualSize = finalSizeBytes > 0 ? finalSizeBytes : new FileInfo(fullOutput).Length;
+        var identity = FileIdentity.Capture(fullOutput);
+
+        DownloadTaskData? existing = null;
+        lock (sync)
+        {
+            existing = tasks.Values
+                .Select(c => c.Data)
+                .FirstOrDefault(t => t.State == DownloadState.Completed &&
+                    !string.IsNullOrWhiteSpace(t.FilePath) &&
+                    string.Equals(Path.GetFullPath(t.FilePath), fullSource, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (replacedOriginal && existing != null)
+        {
+            var updated = existing with
+            {
+                FilePath = fullOutput,
+                FinalFileName = fileName,
+                FileSizeBytes = actualSize > 0 ? actualSize : existing.FileSizeBytes,
+                FileIdentity = identity,
+                Message = string.IsNullOrWhiteSpace(summary) ? "已完成压缩" : summary,
+            };
+            await CommitAsync(async () =>
+            {
+                await store.SaveAsync(updated).ConfigureAwait(false);
+                lock (sync)
+                {
+                    if (tasks.TryGetValue(existing.Id, out var ctx) && ctx.Data.State == DownloadState.Completed)
+                        ctx.Data = updated;
+                }
+                return true;
+            }).ConfigureAwait(false);
+            NotifyChanged();
+            return;
+        }
+
+        var item = existing != null
+            ? existing.Item with { Id = $"compressed:{Guid.NewGuid():N}", Title = stem }
+            : new MediaItem(
+                Id: $"local-video:{Guid.NewGuid():N}",
+                Title: stem,
+                PartTitle: "",
+                Cover: "",
+                Kind: MediaKind.Video,
+                Aid: 0,
+                Bvid: "",
+                Cid: 0,
+                EpisodeId: 0,
+                Index: 0,
+                PageUrl: "");
+
+        var entry = new DownloadTaskData(
+            Id: Guid.NewGuid(),
+            Item: item,
+            Quality: existing?.Quality ?? 0,
+            Directory: dir,
+            State: DownloadState.Completed,
+            Progress: 100,
+            Message: string.IsNullOrWhiteSpace(summary) ? "已完成压缩" : summary,
+            FilePath: fullOutput,
+            CreatedAt: DateTimeOffset.UtcNow,
+            OutputFileName: fileName,
+            FinalFileName: fileName,
+            FileIdentity: identity,
+            FileSizeBytes: actualSize > 0 ? actualSize : null);
+
+        await CommitAsync(async () =>
+        {
+            await store.SaveAsync(entry).ConfigureAwait(false);
+            lock (sync) tasks[entry.Id] = new TaskContext(entry);
+            return true;
+        }).ConfigureAwait(false);
+        NotifyChanged();
     }
 
     public ValueTask DisposeAsync()

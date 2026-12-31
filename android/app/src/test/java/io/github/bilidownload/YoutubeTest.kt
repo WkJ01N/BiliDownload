@@ -6,7 +6,14 @@ import org.junit.Test
 
 class YoutubeTest {
     @Test fun linksAndPlaylists() {
-        for (link in listOf("https://youtu.be/jNQXAC9IVRw", "https://m.youtube.com/shorts/jNQXAC9IVRw", "https://www.youtube.com/watch?v=jNQXAC9IVRw")) {
+        for (link in listOf(
+            "https://youtu.be/jNQXAC9IVRw",
+            "https://youtu.be/shorts/jNQXAC9IVRw",
+            "https://m.youtube.com/shorts/jNQXAC9IVRw",
+            "https://www.youtube.com/embed/jNQXAC9IVRw",
+            "https://www.youtube.com/v/jNQXAC9IVRw",
+            "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        )) {
             assertEquals("jNQXAC9IVRw", YoutubeLink.parse(link)?.video)
             assertEquals(listOf(link), Links.supported("分享 $link"))
             assertTrue(Links.extract(link).isEmpty())

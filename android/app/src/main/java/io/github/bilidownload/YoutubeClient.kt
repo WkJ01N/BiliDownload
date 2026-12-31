@@ -2,6 +2,7 @@ package io.github.bilidownload
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -20,6 +21,49 @@ data class PlaylistPage(
 data class YoutubeCatalog(val items: List<MediaItem>, val target: String? = null, val more: PlaylistPage? = null, val variants: List<Variant>? = null, val audio: List<AudioTrack>? = null, val defaults: List<String> = target?.let(::listOf).orEmpty(),
     val collectionTitle: String? = null)
 
+internal object BandcampVerifiedCache {
+    private const val TTL_MS = 10L * 60L * 1000L
+    private const val MAX_ENTRIES = 16
+    private data class Entry(val tralbumJson: String, val expiresAtMs: Long)
+    private val lock = Any()
+    private val map = LinkedHashMap<String, Entry>(16, 0.75f, true)
+
+    private fun normalize(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        return runCatching {
+            val uri = URI(url.trim())
+            val host = uri.host?.lowercase() ?: return@runCatching null
+            val path = (uri.path ?: "").trimEnd('/')
+            if (path.isEmpty()) null else "$host$path"
+        }.getOrNull()
+    }
+
+    fun put(url: String?, tralbumJson: String?) {
+        val key = normalize(url) ?: return
+        val clean = tralbumJson?.trim()?.takeIf { it.startsWith("{") && it.endsWith("}") && it.length <= 2_000_000 } ?: return
+        synchronized(lock) {
+            map[key] = Entry(clean, SystemClock.elapsedRealtime() + TTL_MS)
+            while (map.size > MAX_ENTRIES) {
+                val eldest = map.entries.firstOrNull()?.key ?: break
+                map.remove(eldest)
+            }
+        }
+    }
+
+    fun get(url: String?): String? {
+        val key = normalize(url) ?: return null
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            val entry = map[key] ?: return null
+            if (entry.expiresAtMs <= now) {
+                map.remove(key)
+                return null
+            }
+            return entry.tralbumJson
+        }
+    }
+}
+
 class YoutubeClient(context: Context, val session: Session) {
     private val engine = LocalMediaEngine(context.applicationContext)
     private val contentResolver = context.applicationContext.contentResolver
@@ -33,6 +77,8 @@ class YoutubeClient(context: Context, val session: Session) {
     val facebookSession = Session(context, "facebook-session", "BiliDownloadFacebookSession")
     val tiktokSession = Session(context, "tiktok-session", "BiliDownloadTikTokSession")
     val twitchSession = Session(context, "twitch-session", "BiliDownloadTwitchSession")
+    val redditSession = Session(context, "reddit-session", "BiliDownloadRedditSession")
+    val bandcampSession = Session(context, "bandcamp-session", "BiliDownloadBandcampSession")
 
     fun externalSession(platform: BridgePlatform): Session? = when (platform) {
         BridgePlatform.Douyin -> douyinSession
@@ -44,6 +90,8 @@ class YoutubeClient(context: Context, val session: Session) {
         BridgePlatform.Facebook -> facebookSession
         BridgePlatform.TikTok -> tiktokSession
         BridgePlatform.Twitch -> twitchSession
+        BridgePlatform.Reddit -> redditSession
+        BridgePlatform.Bandcamp -> bandcampSession
         else -> null
     }
     private data class MetadataKey(val request: String, val generation: Long, val proxy: String)
@@ -84,7 +132,7 @@ class YoutubeClient(context: Context, val session: Session) {
         "SessionExpired" -> BiliException("YouTube 会话已失效或账号无权访问，请检查账号或替换会话。", BiliErrorKind.YoutubeSession)
         "Membership" -> BiliException("该账号没有此视频所需的频道会员资格。", BiliErrorKind.YoutubeSession)
         "Restricted" -> BiliException("YouTube 暂时限制了请求，请稍后重试。")
-        "Protected" -> BiliException("此视频受 DRM 保护，无法保存为 MP4。")
+        "Protected" -> BiliException("此视频受 DRM 保护，无法直接下载。如需保存，可使用系统录屏等方式录制。")
         "Live" -> BiliException("回放尚未发布，请稍后重新解析。")
         "ReplayProcessing" -> BiliException("直播已结束，YouTube 正在处理回放，请稍后重新解析。")
         "TrackChanged" -> BiliException("所选音轨已不可用，请重新解析并选择音质。", BiliErrorKind.TrackChanged)
@@ -121,13 +169,33 @@ class YoutubeClient(context: Context, val session: Session) {
             val extCookies = externalSession(external)?.get().orEmpty()
             if (extCookies.isNotEmpty()) request.put("platformCookies", extCookies)
         }
+        if (platform == "bandcamp") {
+            BandcampVerifiedCache.get(request.optString("url"))?.let {
+                request.put("verifiedTralbum", it)
+            }
+        }
         val net = BiliApplication.networkSettings.current
-        request.put("proxy", proxy ?: proxyFor(request))
+        val resolvedProxy = proxy ?: proxyFor(request)
+        request.put("proxy", resolvedProxy)
         if (net.preferIpv4) request.put("preferIpv4", true)
         request.put("connectTimeout", net.connectTimeoutSeconds)
         request.put("retryCount", net.retryCount)
-        engine.run(request, directory, progress, transfer) { code ->
-            if (external != null) bridgeError(external, code) else if (platform == "x") xBridgeError(code) else error(code)
+        val op = request.optString("op")
+        val hasCookies = request.has("cookies") || request.has("platformCookies")
+        val t0 = System.currentTimeMillis()
+        AppDiagnosticsLog.info("Bridge", "start op=$op platform=${platform.ifEmpty { "youtube" }} hasCookies=$hasCookies proxyMode=${net.mode}")
+        return@withContext try {
+            engine.run(request, directory, progress, transfer) { code ->
+                AppDiagnosticsLog.warn("Bridge", "error op=$op platform=${platform.ifEmpty { "youtube" }} code=$code ms=${System.currentTimeMillis() - t0}")
+                if (external != null) bridgeError(external, code) else if (platform == "x") xBridgeError(code) else error(code)
+            }.also {
+                AppDiagnosticsLog.info("Bridge", "ok op=$op platform=${platform.ifEmpty { "youtube" }} ms=${System.currentTimeMillis() - t0}")
+            }
+        } catch (e: Exception) {
+            if (e !is BiliException) {
+                AppDiagnosticsLog.error("Bridge", "exception op=$op platform=${platform.ifEmpty { "youtube" }}", e)
+            }
+            throw e
         }
     }
     suspend fun xPost(link: XLink): YoutubeCatalog {
@@ -210,11 +278,11 @@ class YoutubeClient(context: Context, val session: Session) {
             val title = info.optString("title").takeIf { it.isNotBlank() }
             return YoutubeCatalog(
                 items = items,
-                target = single?.id,
+                target = single?.id ?: items.first().id.takeIf { link.platform == BridgePlatform.Osu },
                 variants = video,
                 audio = audio,
-                defaults = items.map { it.id },
-                collectionTitle = if (items.size > 1) title else null,
+                defaults = if (link.platform == BridgePlatform.Osu) listOf(items.first().id) else items.map { it.id },
+                collectionTitle = if (items.size > 1 && link.platform != BridgePlatform.Osu) title else null,
             )
         }
         val item = bridgeItem(info, link)

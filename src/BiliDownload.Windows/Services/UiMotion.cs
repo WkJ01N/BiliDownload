@@ -277,7 +277,7 @@ public static class UiMotion
         var transform = element.RenderTransform as ScaleTransform ?? new ScaleTransform();
         element.RenderTransform = transform;
 
-        var ease = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 };
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var sb = new Storyboard();
 
         var sx = new DoubleAnimation { From = 0.86, To = 1.0, Duration = TimeSpan.FromMilliseconds(240), EasingFunction = ease };

@@ -152,9 +152,9 @@ class DownloadEngine(private val context: Application) {
                 BiliApplication.store.updateProgress(id, entry.runGeneration, state, progress, message)?.let(notifications::offer)
             }
             var publication: Publication? = null
-            fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput, fileSizeBytes: Long? = null) {
+            fun complete(uri: Uri, filename: String, output: AudioOutput? = entry.audioOutput, fileSizeBytes: Long? = null, message: String = "下载完成") {
                 val finalName = runCatching { publisher.displayName(uri) }.getOrNull() ?: filename
-                val result = BiliApplication.store.complete(entry, uri.toString(), finalName, output, fileSizeBytes)
+                val result = BiliApplication.store.complete(entry, uri.toString(), finalName, output, fileSizeBytes, message)
                 publication = result
                 notifications.offer(result.entry)
             }
@@ -165,7 +165,7 @@ class DownloadEngine(private val context: Application) {
                 val selection = entry.audioOutput
                 if (entry.item.isExternalAudioItem && entry.item.externalAttachment != "bgm" && selection == null)
                     throw BiliException("请选择 ${entry.item.externalPlatform?.label ?: "音频"} 音轨后再下载。")
-                if (selection?.needsProcessor == true || entry.item.isExternalUgoira) BiliApplication.audio.requireInstalled()
+                if (selection?.needsProcessor == true) BiliApplication.audio.requireInstalled()
                 if(entry.item.x != null) {
                     val x = entry.item.x
                     val name = requireNotNull(entry.outputFileName)
@@ -196,8 +196,41 @@ class DownloadEngine(private val context: Application) {
                         }
                     }
                     currentCoroutineContext().ensureActive()
-                    val xSize = file.length().takeIf { it > 0L }
-                    publisher.publish(file, name, entry.mime, entry.xDestination, x) { complete(it, name, fileSizeBytes = xSize) }
+                    var finalXFile = file
+                    var xCompleteMessage = "下载完成"
+                    val xCompressionPreset = VideoCompressionPreset.fromSetting(entry.videoCompression)
+                    if (xCompressionPreset != VideoCompressionPreset.None && document == null && selection == null &&
+                        x.kind == "video" && !name.endsWith(".gif", ignoreCase = true) && file.isFile
+                    ) {
+                        val compressedOut = File(directory, "x-compressed.mp4")
+                        update("Merging", 0.05f, "正在分析并智能压缩视频…")
+                        try {
+                            val outcome = AndroidGpuVideoCompressor.compress(
+                                inputFile = file,
+                                outputFile = compressedOut,
+                                options = VideoCompressionOptions(preset = xCompressionPreset, preferHevc = true),
+                            ) { frac, stage ->
+                                update("Merging", 0.05f + frac.coerceIn(0f, 1f) * 0.90f, stage)
+                            }
+                            if (outcome.compressed && compressedOut.isFile) {
+                                finalXFile = compressedOut
+                                xCompleteMessage = "下载完成 · 已压缩（节省 ${outcome.savedPercent.toInt()}%）"
+                            } else {
+                                runCatching { compressedOut.delete() }
+                                xCompleteMessage = "下载完成 · 原视频已紧凑，保留原画质"
+                            }
+                        } catch (e: CancellationException) {
+                            runCatching { compressedOut.delete() }
+                            throw e
+                        } catch (_: Exception) {
+                            runCatching { compressedOut.delete() }
+                            xCompleteMessage = "下载完成 · 跳过压缩，已保留原视频"
+                        }
+                    }
+                    val xSize = finalXFile.length().takeIf { it > 0L }
+                    publisher.publish(finalXFile, name, entry.mime, entry.xDestination, x) {
+                        complete(it, name, fileSizeBytes = xSize, message = xCompleteMessage)
+                    }
                     return@coroutineScope
                 }
                 val song = entry.item.netease
@@ -250,6 +283,7 @@ class DownloadEngine(private val context: Application) {
                     val fetchLabel = when {
                         entry.item.isExternalImage -> "正在下载 $platform 图片"
                         entry.item.isExternalUgoira -> "正在下载 $platform 动图帧包"
+                        entry.item.externalMediaKind == "video" -> "正在下载 $platform 视频"
                         entry.item.isExternalFile -> "正在下载 $platform 文件"
                         else -> "正在下载 $platform 音频"
                     }
@@ -429,7 +463,11 @@ class DownloadEngine(private val context: Application) {
                         embedDanmaku = format == BiliDanmakuFormat.EmbedMkv,
                         burnDanmakuComments = burnComments?.takeIf { it.isNotEmpty() },
                         danmakuStyle = danmakuStyle,
-                        onSaved = { uri, actualName, sizeBytes -> complete(uri, actualName, fileSizeBytes = sizeBytes) },
+                        compressionPreset = VideoCompressionPreset.fromSetting(entry.videoCompression),
+                        onSaved = { uri, actualName, sizeBytes, completionNote ->
+                            val msg = if (completionNote.isNullOrBlank()) "下载完成" else "下载完成 · $completionNote"
+                            complete(uri, actualName, fileSizeBytes = sizeBytes, message = msg)
+                        },
                         onBurnProgress = { frac ->
                             val pct = (frac.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
                             update("Merging", 0.04f + frac.coerceIn(0f, 1f) * 0.86f, "正在 GPU 硬件烧录弹幕 ($pct%)")
@@ -590,7 +628,8 @@ class DownloadEngine(private val context: Application) {
                                      embedDanmaku: Boolean = false,
                                      burnDanmakuComments: List<DanmakuComment>? = null,
                                      danmakuStyle: DanmakuStyleSettings = DanmakuStyleSettings.DEFAULT,
-                                     onSaved: (Uri, String, Long?) -> Unit = { _, _, _ -> },
+                                     compressionPreset: VideoCompressionPreset = VideoCompressionPreset.None,
+                                     onSaved: (Uri, String, Long?, String?) -> Unit = { _, _, _, _ -> },
                                      onBurnProgress: (Float) -> Unit = {},
                                      status: (Float, String) -> Unit = { _, _ -> }): Uri {
         val tree = publisher.selectedTree()
@@ -668,9 +707,40 @@ class DownloadEngine(private val context: Application) {
         val name = videoContainerFilename(filename, if (mkv == null) ".mp4" else ".mkv")
         val mime = if (mkv == null) "video/mp4" else MKV_VIDEO_MIME
         val publishedSidecars = if (mkv == null) fallbackSidecars else fallbackSidecars.filterNot { it.format == SidecarFormat.DanmakuAss }
-        val finalFile = burnedMp4 ?: mkv ?: mp4
+        var finalFile = burnedMp4 ?: mkv ?: mp4
+        var compressionNote: String? = null
+        val wantCompress = compressionPreset != VideoCompressionPreset.None && mkv == null && finalFile.isFile
+        if (wantCompress) {
+            val compressStart = if (hasBurn) 0.90f else if (preMerged) 0.56f else 0.08f
+            val compressSpan = (0.95f - compressStart).coerceAtLeast(0.05f)
+            val compressedTarget = File(work, "compressed.mp4")
+            status(compressStart, "正在分析并智能压缩视频…")
+            try {
+                val outcome = AndroidGpuVideoCompressor.compress(
+                    inputFile = finalFile,
+                    outputFile = compressedTarget,
+                    options = VideoCompressionOptions(preset = compressionPreset, preferHevc = true),
+                ) { frac, stage ->
+                    status(compressStart + frac.coerceIn(0f, 1f) * compressSpan, stage)
+                }
+                if (outcome.compressed && compressedTarget.isFile) {
+                    finalFile = compressedTarget
+                    compressionNote = "已压缩（节省 ${outcome.savedPercent.toInt()}%）"
+                } else {
+                    runCatching { compressedTarget.delete() }
+                    compressionNote = "原视频已紧凑，保留原画质"
+                }
+            } catch (e: CancellationException) {
+                runCatching { compressedTarget.delete() }
+                throw e
+            } catch (_: Exception) {
+                runCatching { compressedTarget.delete() }
+                compressionNote = "跳过压缩，已保留原视频"
+            }
+        }
         val finalSize = finalFile.length().takeIf { it > 0L }
         val publishStart = when {
+            wantCompress -> 0.96f
             hasBurn -> 0.90f
             mkv != null -> 0.75f
             preMerged -> 0.55f
@@ -679,7 +749,7 @@ class DownloadEngine(private val context: Application) {
         status(publishStart, "保存视频")
         return publisher.publish(finalFile, name, mime, null, null, tree, publishedSidecars, collectionDirectory,
             onProgress = { frac -> status(publishStart + frac * (0.99f - publishStart), "保存视频") }) { uri ->
-            onSaved(uri, name, finalSize)
+            onSaved(uri, name, finalSize, compressionNote)
         }
     }
 

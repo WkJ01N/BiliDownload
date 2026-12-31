@@ -25,6 +25,19 @@ class XPostTest {
         assertEquals("https://x.com/i/status/97531/video/2", PortableLinks.canonical(url))
         assertNull(XLink.parse("https://m.x.com.evil.test/sample/status/97531"))
     }
+    @Test fun mirrorShareHostsNormalizeToCanonicalXPost() {
+        for (url in listOf(
+            "https://fxtwitter.com/sample/status/97531/photo/2",
+            "https://vxtwitter.com/sample/status/97531/photo/2?s=20",
+            "https://fixupx.com/sample/status/97531/photo/2",
+            "https://fixvx.com/sample/status/97531/photo/2",
+            "https://www.twittervx.com/sample/status/97531/photo/2",
+        )) {
+            assertEquals(listOf(url), Links.supported("分享 $url"))
+            assertEquals(XLink("97531", 2, "photo"), XLink.parse(url))
+            assertEquals("https://x.com/i/status/97531/photo/2", PortableLinks.canonical(url))
+        }
+    }
     @Test fun changedAttachmentOffersReparse() {
         val error = xBridgeError("TrackChanged")
         assertEquals(BiliErrorKind.TrackChanged, error.kind)
@@ -71,5 +84,30 @@ class XPostTest {
         assertNull(previous.xDestination)
         assertNull(previous.item.x)
         assertEquals("video/mp4",previous.mime)
+    }
+    @Test fun completedOsuAudioAndFilesExposeProperMimeAndAudioFlag() {
+        val osuAudioItem = MediaItem(
+            id = "osu:osu_33651_audio", title = "Song", partTitle = "谱面音乐", kind = "video",
+            aid = 0, bvid = "", cid = 0, episodeId = 0, index = 2, music = true,
+            externalPlatform = BridgePlatform.Osu, externalAttachment = "audio",
+            externalMediaKind = "audio", externalExtension = ".mp3",
+        )
+        val mp3Entry = DownloadEntry("osu-a", osuAudioItem, 0, state = "Completed", finalFileName = "Song.mp3")
+        assertTrue(mp3Entry.isAudioFile)
+        assertTrue(mp3Entry.canOpenFromCompleted)
+        assertEquals("audio/mpeg", mp3Entry.mime)
+
+        val oggEntry = mp3Entry.copy(finalFileName = "Song.ogg")
+        assertTrue(oggEntry.isAudioFile)
+        assertEquals("audio/ogg", oggEntry.mime)
+
+        val oszItem = osuAudioItem.copy(
+            id = "osu:osu_33651_osz", partTitle = "谱面文件", music = false,
+            externalAttachment = "osz", externalMediaKind = "file", externalExtension = ".osz",
+        )
+        val oszEntry = DownloadEntry("osu-osz", oszItem, 0, state = "Completed", finalFileName = "Song.osz")
+        assertFalse(oszEntry.isAudioFile)
+        assertTrue(oszEntry.canOpenFromCompleted)
+        assertEquals("application/x-osu-beatmap-archive", oszEntry.mime)
     }
 }

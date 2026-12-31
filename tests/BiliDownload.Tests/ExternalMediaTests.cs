@@ -351,6 +351,125 @@ public sealed class ExternalMediaTests
         Assert.Equal("123456", PlatformProfileProbe.ExtractOsuUserIdFromHtml(osuHomeScript));
     }
 
+    [Fact]
+    public void MainstreamPlatformsParseExtendedLinkFormsAndContext()
+    {
+        // Douyin: modal_id, slides, iesdouyin/m.douyin direct paste
+        var dyModal = ExternalMediaLink.Parse("https://www.douyin.com/discover?modal_id=7563114321900000000");
+        Assert.Equal(BridgePlatform.Douyin, dyModal?.Platform);
+        Assert.Equal("https://www.douyin.com/video/7563114321900000000", dyModal?.Canonical);
+
+        var dySlides = ExternalMediaLink.Parse("https://www.douyin.com/slides/7563114321900000000");
+        Assert.Equal("https://www.douyin.com/note/7563114321900000000", dySlides?.Canonical);
+
+        var dyIes = ExternalMediaLink.Parse("https://www.iesdouyin.com/share/video/7563114321900000000/");
+        Assert.Equal("https://www.douyin.com/video/7563114321900000000", dyIes?.Canonical);
+        Assert.Single(LinkParser.ExtractSupported("分享 https://www.iesdouyin.com/share/video/7563114321900000000/"));
+
+        // Xiaohongshu: user profile note, xhslink/e, xsec_token + xsec_source preserved
+        var xhsProfile = ExternalMediaLink.Parse("https://www.xiaohongshu.com/user/profile/5f1234560000000001001234/65abcdefabcdefabcdef1234?xsec_token=Tok_1&xsec_source=pc_user");
+        Assert.Equal(Note, xhsProfile?.Canonical);
+        Assert.Equal(Note + "?xsec_token=Tok_1&xsec_source=pc_user", xhsProfile?.SourceUrl);
+        Assert.Equal("https://xhslink.com/e/AbCdEf", ExternalMediaLink.Parse("https://xhslink.com/e/AbCdEf")?.Canonical);
+
+        // NicoNico: m.nicovideo.jp, numeric watch, mylist, series
+        Assert.Equal("https://www.nicovideo.jp/watch/12345678", ExternalMediaLink.Parse("https://m.nicovideo.jp/watch/12345678")?.Canonical);
+        Assert.Equal("https://www.nicovideo.jp/mylist/555666", ExternalMediaLink.Parse("https://www.nicovideo.jp/user/99/mylist/555666")?.Canonical);
+        Assert.Equal("https://www.nicovideo.jp/series/777888", ExternalMediaLink.Parse("https://www.nicovideo.jp/series/777888")?.Canonical);
+
+        // Reddit: sh.reddit.com, /u/ & /user/, v.redd.it, i.redd.it
+        Assert.Equal("https://www.reddit.com/user/alice/comments/1abc2de", ExternalMediaLink.Parse("https://sh.reddit.com/u/alice/comments/1abc2de/title/")?.Canonical);
+        Assert.Equal("https://v.redd.it/xyz123456", ExternalMediaLink.Parse("https://v.redd.it/xyz123456")?.Canonical);
+        Assert.Equal("https://i.redd.it/abc12345.png", ExternalMediaLink.Parse("https://i.redd.it/abc12345.png")?.Canonical);
+
+        // Pixiv: touch.pixiv.net, /zh-cn/artworks/, /i/<id>
+        Assert.Equal("https://www.pixiv.net/artworks/12345678", ExternalMediaLink.Parse("https://touch.pixiv.net/zh-cn/artworks/12345678")?.Canonical);
+        Assert.Equal("https://www.pixiv.net/artworks/87654321", ExternalMediaLink.Parse("https://www.pixiv.net/i/87654321")?.Canonical);
+    }
+
+    [Fact]
+    public void RedditAndBandcampSessionsDrmCopyAndNativeUgoiraGifEncoderWork()
+    {
+        Assert.True(ExternalMediaLink.SupportsLoginSession(BridgePlatform.Reddit));
+        Assert.True(ExternalMediaLink.SupportsLoginSession(BridgePlatform.Bandcamp));
+
+        var redditCookies = YoutubeCookies.FilterExternal(BridgePlatform.Reddit,
+            "# Netscape HTTP Cookie File\n.reddit.com\tTRUE\t/\tTRUE\t0\treddit_session\t123456,2026-01-01,abcdef123456\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tforeign\n");
+        Assert.Contains("123456,2026-01-01,abcdef123456", redditCookies);
+        Assert.DoesNotContain("foreign", redditCookies);
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Reddit,
+            [new BrowserCookie(".reddit.com", "/", true, true, 0, "reddit_session", "123456,2026-01-01,abcdef123456")]));
+        // Anonymous Reddit guest token_v2 (logged_in=false or sub=t2_0) must NOT be treated as logged in
+        var guestJwtPayload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("""{"sub":"t2_0","logged_in":false,"loid":"0001"}""")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var authJwtPayload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("""{"sub":"t2_abc123","logged_in":true}""")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Reddit,
+            [new BrowserCookie(".reddit.com", "/", true, true, 0, "token_v2", $"eyJhbGciOiJIUzI1NiJ9.{guestJwtPayload}.sig")]));
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Reddit,
+            [new BrowserCookie(".reddit.com", "/", true, true, 0, "token_v2", $"eyJhbGciOiJIUzI1NiJ9.{authJwtPayload}.sig")]));
+        // Bandcamp strict login requires identity cookie; human-verification cookies are accepted via webViewConfirmedLogin
+        Assert.False(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Bandcamp,
+            [new BrowserCookie(".bandcamp.com", "/", true, true, 0, "client_id", "guest_client_1234")]));
+        Assert.True(YoutubeCookies.HasExternalAuthCookies(BridgePlatform.Bandcamp,
+            [new BrowserCookie(".bandcamp.com", "/", true, true, 0, "identity", "7%09token_123456")]));
+        var bcVerify = YoutubeCookies.FromExternalBrowserCookies(BridgePlatform.Bandcamp,
+            [new BrowserCookie(".bandcamp.com", "/", true, true, 0, "_fs_token", "verified_token_1234")],
+            webViewConfirmedLogin: true);
+        Assert.Contains("_fs_token", bcVerify);
+        Assert.Equal(BiliErrorKind.BandcampVerify, YoutubeEngine.ExternalFailure(BridgePlatform.Bandcamp, "PlatformRestricted").Kind);
+        Assert.Equal("u/spez", PlatformProfileProbe.ParseRedditMeJsonUsername("""{"name":"spez","id":"123"}"""));
+        Assert.Equal("c418fan", PlatformProfileProbe.ParseBandcampCollectionSummaryUsername("""{"collection_summary":{"username":"c418fan","url":"https://bandcamp.com/c418fan"}}"""));
+        Assert.Contains("token=<redacted>", AppDiagnosticsLog.Sanitize("auth token=secret123 ok"));
+
+        var drmError = YoutubeEngine.ExternalFailure(BridgePlatform.Vimeo, "Protected");
+        Assert.Contains("DRM", drmError.Message);
+        Assert.Contains("录屏", drmError.Message);
+
+        // Native Ugoira concat parsing (ignores ffmpeg trailing duplicate frame)
+        var tmpDir = Path.Combine(Path.GetTempPath(), "bili-ugoira-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var concatPath = Path.Combine(tmpDir, "ugoira_concat.txt");
+            File.WriteAllText(concatPath, "file 'f0.jpg'\nduration 0.0400\nfile 'f1.jpg'\nduration 0.0800\nfile 'f1.jpg'\n");
+            var specs = UgoiraGifEncoder.ParseConcatFile(concatPath);
+            Assert.Equal(2, specs.Count);
+            Assert.Equal(40, specs[0].DelayMs);
+            Assert.Equal(80, specs[1].DelayMs);
+        }
+        finally { Directory.Delete(tmpDir, recursive: true); }
+
+        // Native Ugoira GIF89a encoding across multiple frames with rich colors (>512 LZW codes)
+        var w = 48;
+        var h = 48;
+        var frame1 = new byte[w * h * 4];
+        var frame2 = new byte[w * h * 4];
+        for (var y = 0; y < h; y++)
+        {
+            for (var x = 0; x < w; x++)
+            {
+                var off = (y * w + x) * 4;
+                frame1[off] = (byte)(x * 5);
+                frame1[off + 1] = (byte)(y * 5);
+                frame1[off + 2] = (byte)((x + y) * 2);
+                frame1[off + 3] = 255;
+
+                frame2[off] = (byte)(255 - x * 5);
+                frame2[off + 1] = (byte)(y * 5);
+                frame2[off + 2] = (byte)((x * 3 + y) % 255);
+                frame2[off + 3] = 255;
+            }
+        }
+        using var gifStream = new MemoryStream();
+        UgoiraGifEncoder.EncodeRgbaFrames(
+            [new UgoiraRgbaFrame(w, h, frame1, 40), new UgoiraRgbaFrame(w, h, frame2, 80)],
+            gifStream);
+        var bytes = gifStream.ToArray();
+        Assert.True(bytes.Length > 1600);
+        Assert.Equal("GIF89a", System.Text.Encoding.ASCII.GetString(bytes, 0, 6));
+        Assert.Equal((byte)0x3B, bytes[^1]);
+        Assert.Contains("NETSCAPE2.0", System.Text.Encoding.ASCII.GetString(bytes, 0, 40));
+    }
+
     private sealed class UnexpectedBiliRequests : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 class BiliApplication : Application() {
     override fun onCreate() {
         super.onCreate(); app = this
+        AppDiagnosticsLog.recordLaunch()
         networkSettings = NetworkSettingsStore(getSharedPreferences("settings", MODE_PRIVATE))
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("downloads", "媒体下载", NotificationManager.IMPORTANCE_LOW))
         components = MediaComponents(this)
@@ -374,6 +375,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         name: String,
         output: AudioOutput?,
         fileSizeBytes: Long? = null,
+        message: String = "下载完成",
     ): Publication {
         val current = get(entry.id)
         // A provider may finish publishing just as a newer run starts. Keep its URI separately.
@@ -382,7 +384,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         val completed = source.copy(
             state = "Completed",
             progress = 1f,
-            message = "下载完成",
+            message = message,
             uri = uri,
             audioOutput = output,
             finalFileName = name,
@@ -441,6 +443,71 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 
         }
         persistLocked(updated)
         replaceInMemory(updated)
+    }
+
+    @Synchronized internal fun updateCompressedVideoEntry(
+        id: String,
+        savedUri: String,
+        finalName: String,
+        sizeBytes: Long?,
+        summary: String,
+    ) {
+        ensureLoadedLocked()
+        val current = mutable.value.firstOrNull { it.id == id } ?: return
+        if (current.state != "Completed") return
+        val validSize = sizeBytes?.takeIf { it > 0L }
+        val updated = current.copy(
+            uri = savedUri,
+            finalFileName = finalName,
+            fileSizeBytes = validSize ?: current.fileSizeBytes,
+            completedAtMs = System.currentTimeMillis(),
+            message = summary.ifBlank { "已完成压缩" },
+        )
+        persistLocked(updated)
+        replaceInMemory(updated)
+    }
+
+    @Synchronized internal fun recordCompressedVideoEntry(
+        sourceEntry: DownloadEntry?,
+        savedUri: String,
+        finalName: String,
+        sizeBytes: Long?,
+        summary: String,
+    ) {
+        ensureLoadedLocked()
+        val now = System.currentTimeMillis()
+        val stem = finalName.substringBeforeLast('.').ifBlank { finalName }
+        val baseItem = sourceEntry?.item?.copy(
+            id = "compressed:${UUID.randomUUID()}",
+            title = stem,
+        ) ?: MediaItem(
+            id = "local-video:${UUID.randomUUID()}",
+            title = stem,
+            partTitle = "",
+            kind = "video",
+            aid = 0L,
+            bvid = "",
+            cid = 0L,
+            episodeId = 0L,
+            index = 0,
+        )
+        val entry = DownloadEntry(
+            id = UUID.randomUUID().toString(),
+            item = baseItem,
+            quality = sourceEntry?.quality ?: 0,
+            state = "Completed",
+            progress = 1f,
+            message = summary.ifBlank { "已完成压缩" },
+            uri = savedUri,
+            outputFileName = finalName,
+            finalFileName = finalName,
+            collectionDirectory = sourceEntry?.collectionDirectory,
+            createdAtMs = now,
+            completedAtMs = now,
+            fileSizeBytes = sizeBytes?.takeIf { it > 0L },
+        )
+        val result = journal.record(entry, ::persistLocked)
+        replaceInMemory(result.entry)
     }
 
     @Synchronized internal fun applyLocalFileDeletion(

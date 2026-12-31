@@ -206,4 +206,98 @@ class BridgeLinkTest {
         assertEquals("Cookiezi_CN", PlatformProfileProbe.parseOsuHomeHtmlUsername(osuHomeScript))
         assertEquals("123456", PlatformProfileProbe.extractOsuUserIdFromHtml(osuHomeScript))
     }
+
+    @Test fun mainstreamPlatformsParseExtendedLinksAndContext() {
+        // Douyin
+        assertEquals("https://www.douyin.com/video/7359099606373231907", BridgeLink.parse("https://www.douyin.com/discover?modal_id=7359099606373231907")?.url)
+        assertEquals("https://www.douyin.com/note/7359099606373231907", BridgeLink.parse("https://www.douyin.com/slides/7359099606373231907")?.url)
+        assertEquals("https://www.douyin.com/video/7359099606373231907", BridgeLink.parse("https://www.iesdouyin.com/share/video/7359099606373231907/")?.url)
+        assertEquals(listOf("https://www.douyin.com/video/7359099606373231907"), Links.supported("分享 https://www.iesdouyin.com/share/video/7359099606373231907/"))
+
+        // Xiaohongshu
+        val xhsProfile = BridgeLink.parse("https://www.xiaohongshu.com/user/profile/5f1234560000000001001234/$noteId?xsec_token=Tok_1&xsec_source=pc_user")
+        assertEquals(noteUrl, xhsProfile?.url)
+        assertEquals("$noteUrl?xsec_token=Tok_1&xsec_source=pc_user", xhsProfile?.requestUrl)
+        assertEquals("https://xhslink.com/e/AbCdEf", BridgeLink.parse("https://xhslink.com/e/AbCdEf")?.url)
+
+        // NicoNico
+        assertEquals("https://www.nicovideo.jp/watch/12345678", BridgeLink.parse("https://m.nicovideo.jp/watch/12345678")?.url)
+        assertEquals("https://www.nicovideo.jp/mylist/555666", BridgeLink.parse("https://www.nicovideo.jp/user/99/mylist/555666")?.url)
+        assertEquals("https://www.nicovideo.jp/series/777888", BridgeLink.parse("https://www.nicovideo.jp/series/777888")?.url)
+
+        // Reddit
+        assertEquals("https://www.reddit.com/user/alice/comments/1abc2de", BridgeLink.parse("https://sh.reddit.com/u/alice/comments/1abc2de/title/")?.url)
+        assertEquals("https://v.redd.it/xyz123456", BridgeLink.parse("https://v.redd.it/xyz123456")?.url)
+        assertEquals("https://i.redd.it/abc12345.png", BridgeLink.parse("https://i.redd.it/abc12345.png")?.url)
+
+        // Pixiv
+        assertEquals("https://www.pixiv.net/artworks/12345678", BridgeLink.parse("https://touch.pixiv.net/zh-cn/artworks/12345678")?.url)
+        assertEquals("https://www.pixiv.net/artworks/87654321", BridgeLink.parse("https://www.pixiv.net/i/87654321")?.url)
+    }
+
+    @Test fun redditBandcampSessionsDrmCopyCoverRefererAndNativeUgoiraGifEncoderWork() {
+        assertTrue(BridgePlatform.Reddit.supportsLoginSession)
+        assertTrue(BridgePlatform.Bandcamp.supportsLoginSession)
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Reddit, listOf("reddit_session=123456,2026-01-01,abcdef123456")))
+        val guestPayload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"sub":"t2_0","logged_in":false,"loid":"0001"}""".toByteArray(Charsets.UTF_8))
+        val authPayload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"sub":"t2_abc123","logged_in":true}""".toByteArray(Charsets.UTF_8))
+        assertFalse(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Reddit, listOf("token_v2=eyJhbGciOiJIUzI1NiJ9.$guestPayload.sig")))
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Reddit, listOf("token_v2=eyJhbGciOiJIUzI1NiJ9.$authPayload.sig")))
+        assertFalse(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Bandcamp, listOf("client_id=guest_client_1234")))
+        assertTrue(YoutubeCookies.hasExternalAuthCookies(BridgePlatform.Bandcamp, listOf("identity=7%09token_123456")))
+        val bcVerify = YoutubeCookies.fromExternalWebViewCookies(
+            BridgePlatform.Bandcamp,
+            listOf("bandcamp.com" to "_fs_token=verified_token_1234"),
+            webViewConfirmedLogin = true,
+        )
+        assertTrue("_fs_token" in bcVerify)
+        assertEquals(BiliErrorKind.BandcampVerify, bridgeError(BridgePlatform.Bandcamp, "PlatformRestricted").kind)
+        assertEquals("u/spez", PlatformProfileProbe.parseRedditMeJsonUsername("""{"name":"spez","id":"123"}"""))
+        assertEquals("c418fan", PlatformProfileProbe.parseBandcampCollectionSummaryUsername("""{"collection_summary":{"username":"c418fan","url":"https://bandcamp.com/c418fan"}}"""))
+        assertTrue("token=<redacted>" in AppDiagnosticsLog.sanitize("auth token=secret123 ok"))
+
+        val drmMsg = bridgeError(BridgePlatform.Vimeo, "Protected").message.orEmpty()
+        assertTrue("DRM" in drmMsg && "录屏" in drmMsg)
+
+        assertEquals("https://www.pixiv.net/", externalCoverReferer("i.pximg.net"))
+        assertEquals("https://www.xiaohongshu.com/", externalCoverReferer("sns-webpic-qc.xhscdn.com"))
+        assertEquals(null, externalCoverReferer("i0.hdslb.com"))
+
+        // Concat parsing skips ffmpeg's trailing duplicate frame
+        val tmpDir = kotlin.io.path.createTempDirectory("bili-ugoira-kt-").toFile()
+        try {
+            val concat = java.io.File(tmpDir, "ugoira_concat.txt")
+            concat.writeText("file 'f0.jpg'\nduration 0.0400\nfile 'f1.jpg'\nduration 0.0800\nfile 'f1.jpg'\n")
+            val specs = UgoiraGifEncoder.parseConcatFile(concat)
+            assertEquals(2, specs.size)
+            assertEquals(40, specs[0].delayMs)
+            assertEquals(80, specs[1].delayMs)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // Pure-Kotlin GIF89a encoder with >512 LZW codes
+        val w = 48
+        val h = 48
+        val f1 = IntArray(w * h)
+        val f2 = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                f1[y * w + x] = (0xFF shl 24) or ((x * 5) shl 16) or ((y * 5) shl 8) or ((x + y) * 2)
+                f2[y * w + x] = (0xFF shl 24) or ((255 - x * 5) shl 16) or ((y * 5) shl 8) or ((x * 3 + y) % 255)
+            }
+        }
+        val out = java.io.ByteArrayOutputStream()
+        UgoiraGifEncoder.encodeRgbaFrames(
+            listOf(UgoiraRgbaFrame(w, h, f1, 40), UgoiraRgbaFrame(w, h, f2, 80)),
+            out,
+        )
+        val bytes = out.toByteArray()
+        assertTrue(bytes.size > 1600)
+        assertEquals("GIF89a", String(bytes, 0, 6, Charsets.US_ASCII))
+        assertEquals(0x3B.toByte(), bytes.last())
+        assertTrue("NETSCAPE2.0" in String(bytes, 0, 40, Charsets.US_ASCII))
+    }
 }

@@ -218,9 +218,7 @@ public sealed class DownloadTaskViewModel(DownloadTaskData data) : INotifyProper
             if (string.Equals(url, coverUrl, StringComparison.Ordinal)) return coverImage;
 
             coverUrl = url;
-            if (string.IsNullOrWhiteSpace(url)) return coverImage = null;
-            var normalized = url.StartsWith("//", StringComparison.Ordinal) ? "https:" + url : url;
-            return coverImage = Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? new BitmapImage(uri) : null;
+            return coverImage = BiliDownload_Windows.Services.CoverImageLoader.Create(url);
         }
     }
 

@@ -1,0 +1,104 @@
+<UserControl x:Class="BiliDownload_Windows.Controls.LocalVideoCompressDialog"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:BiliDownload_Windows.Controls"
+             MinWidth="420">
+  <StackPanel Spacing="12">
+    <StackPanel x:Name="OptionsPanel" Spacing="10">
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="InputCount" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+        <Border x:Name="HardwareBadge" Style="{StaticResource SaltAccentPillBadgeStyle}" Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock x:Name="HardwareBadgeText" Text="GPU 硬件加速" FontSize="11" FontWeight="SemiBold"
+                     Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+        </Border>
+      </Grid>
+
+      <StackPanel Spacing="6">
+        <TextBlock Text="压缩强度" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource RadixSecondaryTextBrush}"/>
+        <Border x:Name="PresetSegment" Style="{StaticResource SaltSubCardStyle}" Padding="4" CornerRadius="12"
+                SizeChanged="PresetSegment_SizeChanged" AutomationProperties.Name="视频压缩强度">
+          <Grid>
+            <Border x:Name="PresetPill" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                    Background="{ThemeResource SaltCardBackgroundBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="9" IsHitTestVisible="False"/>
+            <Grid x:Name="PresetButtonsGrid" ColumnSpacing="2">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Button x:Name="LightPresetBtn" Content="画质优先" Tag="Light" Padding="6,7"
+                      Style="{StaticResource SaltSegmentButtonStyle}" Click="Preset_Click"/>
+              <Button x:Name="BalancedPresetBtn" Grid.Column="1" Content="智能均衡" Tag="Balanced" Padding="6,7"
+                      Style="{StaticResource SaltSegmentButtonStyle}" Click="Preset_Click"/>
+              <Button x:Name="CompactPresetBtn" Grid.Column="2" Content="高压缩率" Tag="Compact" Padding="6,7"
+                      Style="{StaticResource SaltSegmentButtonStyle}" Click="Preset_Click"/>
+            </Grid>
+          </Grid>
+        </Border>
+        <Border Style="{StaticResource SaltSubCardStyle}" Padding="10,8" CornerRadius="10">
+          <TextBlock x:Name="PresetHint" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+        </Border>
+      </StackPanel>
+
+      <StackPanel Spacing="4">
+        <CheckBox x:Name="PreferHevcCheck" Content="优先使用 HEVC (H.265) 编码（同画质体积更小）" IsChecked="True"
+                  AutomationProperties.AutomationId="LocalVideoPreferHevc"/>
+        <CheckBox x:Name="ReplaceOriginalCheck" Content="压缩后替换原文件（默认另存为 [已压缩] 副本）" IsChecked="False"
+                  AutomationProperties.AutomationId="LocalVideoReplaceOriginal"/>
+      </StackPanel>
+    </StackPanel>
+
+    <StackPanel x:Name="ProgressPanel" Spacing="8" Visibility="Collapsed">
+      <Grid ColumnSpacing="10">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="CurrentFileText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="FileCountText" Grid.Column="1" Style="{StaticResource SaltCaptionStyle}" VerticalAlignment="Center"/>
+      </Grid>
+      <ProgressBar x:Name="CompressProgressBar" Minimum="0" Maximum="100" Value="0" IsIndeterminate="True"
+                   AutomationProperties.Name="视频压缩进度"/>
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="StageText" Style="{StaticResource SaltCaptionStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <Border x:Name="LiveSavedBadge" Style="{StaticResource SaltAccentPillBadgeStyle}" Grid.Column="1" Visibility="Collapsed">
+          <TextBlock x:Name="LiveSavedText" FontSize="11" FontWeight="SemiBold"
+                     Foreground="{ThemeResource SaltAccentSoftForegroundBrush}"/>
+        </Border>
+      </Grid>
+    </StackPanel>
+
+    <Border x:Name="SummaryCard" Style="{StaticResource SaltSubCardStyle}" Padding="12,10" CornerRadius="12" Visibility="Collapsed">
+      <StackPanel Spacing="4">
+        <TextBlock x:Name="SummaryTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="SummaryDetail" Style="{StaticResource SaltCaptionStyle}" TextWrapping="Wrap"/>
+      </StackPanel>
+    </Border>
+
+    <ListView x:Name="ResultsList" Visibility="Collapsed" MaxHeight="260" SelectionMode="None"
+              AutomationProperties.Name="视频压缩结果列表">
+      <ListView.ItemTemplate>
+        <DataTemplate x:DataType="controls:LocalVideoCompressRow">
+          <StackPanel Spacing="3" Padding="0,6" ToolTipService.ToolTip="{x:Bind SourcePath}">
+            <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{x:Bind Outcome}" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListView.ItemTemplate>
+    </ListView>
+
+    <TextBlock x:Name="FolderError" Text="无法打开输出目录。" Visibility="Collapsed" TextWrapping="Wrap"
+               Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+  </StackPanel>
+</UserControl>

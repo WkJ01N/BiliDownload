@@ -598,6 +598,8 @@ public static partial class PlatformProfileProbe
         BridgePlatform.Facebook => FetchFacebookUsernameAsync(netscapeCookies, network, ct),
         BridgePlatform.TikTok => FetchTikTokUsernameAsync(netscapeCookies, network, ct),
         BridgePlatform.Twitch => FetchTwitchUsernameAsync(netscapeCookies, network, ct),
+        BridgePlatform.Reddit => FetchRedditUsernameAsync(netscapeCookies, network, ct),
+        BridgePlatform.Bandcamp => FetchBandcampUsernameAsync(netscapeCookies, network, ct),
         _ => Task.FromResult<string?>(null),
     };
 
@@ -1443,6 +1445,116 @@ public static partial class PlatformProfileProbe
 
     [GeneratedRegex("\"viewer\"\\s*:\\s*\\{\\s*\"actor\"\\s*:\\s*\\{[^\\}]{0,400}\"name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\]){1,80})\"", RegexOptions.CultureInvariant)]
     private static partial Regex FacebookViewerActorRegex();
+
+    public static async Task<string?> FetchRedditUsernameAsync(
+        string netscapeCookies,
+        Func<NetworkSettings>? network = null,
+        CancellationToken ct = default)
+    {
+        var cookies = ParseNetscapeCookies(netscapeCookies);
+        if (cookies.Count == 0) return null;
+        var cookieHeader = string.Join("; ", cookies.Select(kv => $"{kv.Key}={kv.Value}"));
+        try
+        {
+            using var client = CreateClient(network, TimeSpan.FromSeconds(8));
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://old.reddit.com/api/me.json");
+            req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+            req.Headers.TryAddWithoutValidation("User-Agent", "BiliDownload/0.6 (+https://github.com/WkJ01N/BiliDownload)");
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return ParseRedditMeJsonUsername(body);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public static string? ParseRedditMeJsonUsername(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var target = doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == System.Text.Json.JsonValueKind.Object
+                ? data
+                : doc.RootElement;
+            if (target.ValueKind == System.Text.Json.JsonValueKind.Object
+                && target.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var name = CleanUsername(nameEl.GetString());
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name.StartsWith("u/", StringComparison.OrdinalIgnoreCase) ? name : "u/" + name;
+            }
+        }
+        catch (Exception) { }
+        return null;
+    }
+
+    public static async Task<string?> FetchBandcampUsernameAsync(
+        string netscapeCookies,
+        Func<NetworkSettings>? network = null,
+        CancellationToken ct = default)
+    {
+        var cookies = ParseNetscapeCookies(netscapeCookies);
+        if (cookies.Count == 0) return null;
+        var cookieHeader = string.Join("; ", cookies.Select(kv => $"{kv.Key}={kv.Value}"));
+        try
+        {
+            using var client = CreateClient(network, TimeSpan.FromSeconds(8));
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://bandcamp.com/api/fan/2/collection_summary");
+            req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Referer", "https://bandcamp.com/");
+            req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+            using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var parsed = ParseBandcampCollectionSummaryUsername(body);
+                if (!string.IsNullOrWhiteSpace(parsed)) return parsed;
+            }
+        }
+        catch (Exception) { }
+        return null;
+    }
+
+    public static string? ParseBandcampCollectionSummaryUsername(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var target = doc.RootElement.TryGetProperty("collection_summary", out var summary) &&
+                summary.ValueKind == System.Text.Json.JsonValueKind.Object
+                ? summary
+                : doc.RootElement;
+            if (target.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                if (target.TryGetProperty("username", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var name = CleanUsername(u.GetString());
+                    if (!string.IsNullOrWhiteSpace(name)) return name;
+                }
+                if (target.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var name = CleanUsername(n.GetString());
+                    if (!string.IsNullOrWhiteSpace(name)) return name;
+                }
+                if (target.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    Uri.TryCreate(urlEl.GetString(), UriKind.Absolute, out var uri))
+                {
+                    var seg = uri.AbsolutePath.Trim('/').Split('/')[0];
+                    var name = CleanUsername(seg);
+                    if (!string.IsNullOrWhiteSpace(name)) return name;
+                }
+            }
+        }
+        catch (Exception) { }
+        return null;
+    }
 
     [GeneratedRegex("<title[^>]*>(.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex HtmlTitleRegex();

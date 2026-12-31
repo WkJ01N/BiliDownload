@@ -235,49 +235,8 @@ public sealed partial class SettingsPage : Page
     private Task ShowAppUpdateDialogAsync(AppUpdateCheckResult result) =>
         !IsLoaded || XamlRoot is not { } root ? Task.CompletedTask : ShowAppUpdateDialogAsync(root, result);
 
-    internal static async Task ShowAppUpdateDialogAsync(XamlRoot root, AppUpdateCheckResult result)
-    {
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"当前版本 v{result.CurrentVersion} → 最新版本 v{result.Latest.Version}",
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-        });
-        var notesText = string.IsNullOrWhiteSpace(result.Latest.Notes)
-            ? "暂无更新说明，可前往 GitHub Release 页面查看详情。"
-            : result.Latest.Notes;
-        panel.Children.Add(new ScrollViewer
-        {
-            MaxHeight = 280,
-            Content = new TextBlock
-            {
-                Text = notesText,
-                TextWrapping = TextWrapping.Wrap,
-                IsTextSelectionEnabled = true,
-            },
-        });
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = $"发现新版本 v{result.Latest.Version}",
-            Content = panel,
-            PrimaryButtonText = "前往下载",
-            SecondaryButtonText = result.Latest.DownloadUrl != result.Latest.ReleaseUrl ? "查看发布页" : "",
-            CloseButtonText = "稍后再说",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        var outcome = await DialogCoordinator.ShowAsync(dialog);
-        var url = outcome switch
-        {
-            ContentDialogResult.Primary => result.Latest.DownloadUrl,
-            ContentDialogResult.Secondary => result.Latest.ReleaseUrl,
-            _ => null,
-        };
-        if (url != null && Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            await Windows.System.Launcher.LaunchUriAsync(uri);
-        }
-    }
+    internal static Task ShowAppUpdateDialogAsync(XamlRoot root, AppUpdateCheckResult result) =>
+        Controls.AppUpdateDialog.ShowAsync(root, result);
 
     private void UpdateCategoryTabs(bool animate, bool updatePill = true)
     {
@@ -1517,6 +1476,8 @@ public sealed partial class SettingsPage : Page
         Apply(FacebookIconContainer, FacebookIconPath, "Facebook");
         Apply(TikTokIconContainer, TikTokIconPath, "TikTok");
         Apply(TwitchIconContainer, TwitchIconPath, "Twitch");
+        Apply(RedditIconContainer, RedditIconPath, "Reddit");
+        Apply(BandcampIconContainer, BandcampIconPath, "Bandcamp");
 
         if (SupportedPlatformsPanel != null)
         {
@@ -1711,6 +1672,10 @@ public sealed partial class SettingsPage : Page
             "登录后可绕过风控并解析受限视频");
         RefreshExternalRow(BridgePlatform.Twitch, TwitchStatus, TwitchLoginButton, TwitchRemoveMenuItem,
             "登录后可减少广告并访问订阅者回放");
+        RefreshExternalRow(BridgePlatform.Reddit, RedditStatus, RedditLoginButton, RedditRemoveMenuItem,
+            "登录后可避免匿名访问限制并解析受限帖子");
+        RefreshExternalRow(BridgePlatform.Bandcamp, BandcampStatus, BandcampLoginButton, BandcampRemoveMenuItem,
+            "登录后可访问已购专辑与受限音频");
     }
 
     private static void RefreshExternalRow(BridgePlatform platform, TextBlock status, Button loginBtn, MenuFlyoutItem removeItem, string signedOutHint)
@@ -1745,6 +1710,7 @@ public sealed partial class SettingsPage : Page
         {
             BridgePlatform.Douyin, BridgePlatform.Xiaohongshu, BridgePlatform.Instagram, BridgePlatform.Pixiv,
             BridgePlatform.Osu, BridgePlatform.NicoNico, BridgePlatform.Facebook, BridgePlatform.TikTok, BridgePlatform.Twitch,
+            BridgePlatform.Reddit, BridgePlatform.Bandcamp,
         })
         {
             if (App.Services.HasExternalSession(ext))
@@ -1803,6 +1769,8 @@ public sealed partial class SettingsPage : Page
     private async void FacebookLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Facebook);
     private async void TikTokLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.TikTok);
     private async void TwitchLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Twitch);
+    private async void RedditLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Reddit);
+    private async void BandcampLogin_Click(object sender, RoutedEventArgs e) => await StartWebLoginAsync(WebLoginPlatform.Bandcamp);
 
     private async Task<bool> ConfirmPlatformLoginNoticeAsync(WebLoginPlatform platform)
     {
@@ -1868,6 +1836,8 @@ public sealed partial class SettingsPage : Page
                     WebLoginPlatform.Facebook => BridgePlatform.Facebook,
                     WebLoginPlatform.TikTok => BridgePlatform.TikTok,
                     WebLoginPlatform.Twitch => BridgePlatform.Twitch,
+                    WebLoginPlatform.Reddit => BridgePlatform.Reddit,
+                    WebLoginPlatform.Bandcamp => BridgePlatform.Bandcamp,
                     _ => (BridgePlatform?)null,
                 };
                 if (ext is { } bp && string.IsNullOrWhiteSpace(App.Services.GetExternalSessionUsername(bp)))
@@ -1891,6 +1861,8 @@ public sealed partial class SettingsPage : Page
     private async void FacebookImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Facebook);
     private async void TikTokImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.TikTok);
     private async void TwitchImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Twitch);
+    private async void RedditImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Reddit);
+    private async void BandcampImport_Click(object sender, RoutedEventArgs e) => await ImportExternalCookiesFileAsync(BridgePlatform.Bandcamp);
 
     private async Task ImportExternalCookiesFileAsync(BridgePlatform platform)
     {
@@ -1916,6 +1888,8 @@ public sealed partial class SettingsPage : Page
     private void FacebookRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Facebook);
     private void TikTokRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.TikTok);
     private void TwitchRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Twitch);
+    private void RedditRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Reddit);
+    private void BandcampRemove_Click(object sender, RoutedEventArgs e) => ClearExternalPlatformSession(BridgePlatform.Bandcamp);
 
     private void ClearExternalPlatformSession(BridgePlatform platform)
     {

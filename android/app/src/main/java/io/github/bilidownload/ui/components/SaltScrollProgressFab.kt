@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -290,20 +291,22 @@ internal fun SaltScrollProgressFab(
     if (!mounted) return
 
     val isRightSide = position != "Left"
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
     val floatingBarHeightPx = with(density) { LocalFloatingBarHeight.current.toPx() }
+    val audioPlayerHeightPx = with(density) { LocalAudioPlayerHeight.current.toPx() }
     val bottomExtraPx = with(density) { bottomExtraOffset.toPx() }
     val edgeMarginPx = with(density) { 18.dp.toPx() }
     val fabSizePx = with(density) { ScrubberFabSize.toPx() }
     val fabRadiusPx = fabSizePx / 2f
-    val linearHeightPx = with(density) { 226.dp.toPx() }
+    val baseLinearHeightPx = with(density) { 226.dp.toPx() }
     val linearWidthPx = with(density) { 26.dp.toPx() }
     val radialExpandedRadiusPx = with(density) { 74.dp.toPx() }
     // Lift 360° ring high enough that its bottom edge stays cleanly 20dp+ above the floating dock!
     val radialLiftYPx = radialExpandedRadiusPx - fabRadiusPx + with(density) { 12.dp.toPx() }
     val focusWheelSpanPx = with(density) { 260.dp.toPx() }
     val maxRevealDropPx = with(density) { 22.dp.toPx() }
-    val domeVisibleHeightPx = with(density) { 172.dp.toPx() } + navBarBottomPx
+    val baseDomeVisibleHeightPx = with(density) { 172.dp.toPx() } + navBarBottomPx + audioPlayerHeightPx
 
     val liveIndicator = if (isExpanded) {
         latestIndicator(scrubProgress).also { if (it != null) cachedIndicator = it }
@@ -349,6 +352,10 @@ internal fun SaltScrollProgressFab(
         val anchorCenterX = lerpFloat(minCenterX, maxCenterX, (horizontalBias + 1f) / 2f)
         val bottomInsetPx = navBarBottomPx + floatingBarHeightPx + with(density) { 10.dp.toPx() } + bottomExtraPx
         val anchorCenterY = (heightPx - bottomInsetPx - fabRadiusPx).coerceAtLeast(fabRadiusPx + edgeMarginPx)
+        val maxLinearAboveAnchorPx = (anchorCenterY + fabRadiusPx - statusBarTopPx - with(density) { 64.dp.toPx() })
+            .coerceAtLeast(with(density) { 128.dp.toPx() })
+        val linearHeightPx = minOf(baseLinearHeightPx, maxLinearAboveAnchorPx)
+        val domeVisibleHeightPx = minOf(baseDomeVisibleHeightPx, heightPx * 0.56f)
 
         // 1. Visual Morph Layer — draw-phase Animatables, zero full-screen FBO allocation
         Box(modifier = Modifier.fillMaxSize()) {
@@ -557,11 +564,16 @@ internal fun SaltScrollProgressFab(
 
                 QuickScrubberStyle.FocusDial -> {
                     val domeHeightDp = with(density) { domeVisibleHeightPx.toDp() }
+                    val playerClearanceDp = with(density) {
+                        if (audioPlayerHeightPx > 0f) (navBarBottomPx + floatingBarHeightPx).toDp() else 0.dp
+                    }
+                    val interactiveHeightDp = (domeHeightDp - playerClearanceDp).coerceAtLeast(96.dp)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .padding(bottom = playerClearanceDp)
                             .fillMaxWidth()
-                            .height(domeHeightDp)
+                            .height(interactiveHeightDp)
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)

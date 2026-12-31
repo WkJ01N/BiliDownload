@@ -889,7 +889,7 @@ public sealed partial class MainWindow : Window
         updateNoticeCts = cts;
 
         UpdateNotice.Title = $"发现新版本 v{result.Latest.Version}";
-        UpdateNotice.Message = "点击查看更新详情或前往下载";
+        UpdateNotice.Message = "点击查看更新详情并在应用内下载安装";
         UpdateNotice.Severity = InfoBarSeverity.Informational;
         UpdateNotice.IsOpen = true;
 
@@ -962,6 +962,8 @@ public sealed partial class MainWindow : Window
             PersistDismissedUpdateVersion(result.Latest.Version);
         DismissStartupUpdateBannerVisual();
     }
+
+    internal Task RequestExitForUpdateAsync() => RequestExitAsync();
 
     private async void ViewUpdate_Click(object sender, RoutedEventArgs e)
     {
